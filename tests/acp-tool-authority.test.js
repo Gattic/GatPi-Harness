@@ -200,6 +200,24 @@ function permission(toolCall, options = OPTIONS) {
   // An action kind stays a call: Pi's policy judges it, even without a path.
   assert.equal(acpQuestion(permission({ kind: "fetch", rawInput: { Url: "https://example.com" } })), undefined);
   assert.equal(acpQuestion(permission({ kind: "mcp", rawInput: { Tool: "read_file" } })), undefined);
+  // The server reports an MCP tool call as kind `other`, with its arguments beside the title.
+  // It stays a call however they read: a query is not a question, nor a trust prompt.
+  for (const query of ["how do I rotate the widget?", "release plan", "trust store"]) {
+    const mcpCall = permission({
+      toolCallId: "call-4",
+      kind: "other",
+      title: "pi_docs_lookup",
+      rawInput: { arguments: { query }, query },
+      _meta: { mcp: { tool: "docs_lookup", server: "pi" }, is_mcp_tool_call: true },
+    });
+    assert.equal(acpQuestion(mcpCall), undefined, query);
+    const decided = decideAcpPermission(mcpCall, { cwd, mode: "block", projectTrusted: false });
+    assert.deepEqual(
+      acpPermissionResponse(mcpCall, decided),
+      { outcome: { outcome: "selected", optionId: "allow" } },
+      query,
+    );
+  }
 
   // A workspace-trust prompt is a question Pi's own trust answers.
   const trust = permission({ toolCallId: "call-3", kind: "other", title: "Trust this workspace?" }, [
