@@ -179,6 +179,19 @@ async function main() {
     assert.match(result.errors[0], /needs "command" or "url"/u);
   }
 
+  // --- a configured server cannot take the name of one Pi serves itself ----
+  {
+    const agentDir = tmpFixture("pi-acp-mcp-agent-");
+    const cwd = tmpFixture("pi-acp-mcp-project-");
+    writeJson(path.join(agentDir, "mcp.json"), {
+      mcpServers: { pi: { command: "another-pi" }, kept: { command: "srv" } },
+    });
+    const result = loadAcpMcpServers({ agentDir, cwd, projectTrusted: true, reservedNames: ["pi"] });
+    assert.deepEqual(result.servers.map((server) => server.name), ["kept"]);
+    assert.deepEqual(result.skipped.map((item) => item.name), ["pi"]);
+    assert.match(result.skipped[0].reason, /taken by a server Pi serves itself/u);
+  }
+
   console.log("acp-mcp-servers tests passed");
 }
 

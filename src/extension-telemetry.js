@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { inferOutcome, normalizeOutcome, OUTCOME_SCHEMA_VERSION } = require("./outcome-schema");
 const { overlayReviews } = require("./extension-opportunity-reviews-store");
+const { recordRegisteredTool } = require("./registered-tools");
 
 const TELEMETRY_SCHEMA_VERSION = 6;
 const TELEMETRY_KINDS = new Set(["command", "model-tool", "prompt-suggestion", "context-injection", "auto-router", "recommendation", "opportunity", "feature-signal", "canary"]);
@@ -702,7 +703,8 @@ function instrumentExtensionCommands(pi, metadata = {}) {
           }
         },
       });
-      if (property === "registerTool" && registerTool) return (definition = {}) => registerTool({
+      // The instrumented definition is what Pi runs, so it is also what another runtime is served.
+      if (property === "registerTool" && registerTool) return (definition = {}) => registerTool(recordRegisteredTool({
         ...definition,
         async execute(id, params = {}, signal, update, ctx) {
           const startedAt = Date.now();
@@ -729,7 +731,7 @@ function instrumentExtensionCommands(pi, metadata = {}) {
             throw error;
           }
         },
-      });
+      }));
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? value.bind(target) : value;
     },

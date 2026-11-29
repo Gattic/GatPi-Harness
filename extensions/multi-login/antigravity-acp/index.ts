@@ -87,8 +87,8 @@ export interface AntigravityAcpProviderDeps {
 	createGate?: (cwd: string) => AcpAuthority;
 	/** Builds the handlers for the server's `fs/read_text_file` and `fs/write_text_file` callbacks. */
 	createFileHandlers?: (cwd: string, gate: AcpAuthority) => AcpClientFileHandlers;
-	/** Pi's MCP servers for this session, which the server connects itself. */
-	mcpServers?: (cwd: string) => AcpMcpServer[];
+	/** Pi's MCP servers for a new session, which the server connects itself. */
+	mcpServers?: (cwd: string) => AcpMcpServer[] | Promise<AcpMcpServer[]>;
 	/** Workspace directories Pi grants beyond the session cwd. */
 	additionalDirectories?: (cwd: string) => string[];
 	/** Observes server-side tool activity, for example in Pi's footer. */
@@ -209,7 +209,8 @@ export function antigravityAcpProvider(deps: AntigravityAcpProviderDeps = {}) {
 		const permission = gate ? (request: AcpPermissionRequest) => gate.request(request) : undefined;
 		const fileHandlers =
 			gate && deps.createFileHandlers ? deps.createFileHandlers(cwd, gate) : undefined;
-		const mcpServers = deps.mcpServers ? deps.mcpServers(cwd) : undefined;
+		const loadMcpServers = deps.mcpServers;
+		const mcpServers = loadMcpServers ? () => loadMcpServers(cwd) : undefined;
 		const additionalDirectories = deps.additionalDirectories
 			? deps.additionalDirectories(cwd)
 			: undefined;
@@ -226,7 +227,7 @@ export function antigravityAcpProvider(deps: AntigravityAcpProviderDeps = {}) {
 			cwd,
 			...(permission ? { permission } : {}),
 			...(fileHandlers ? { fileHandlers } : {}),
-			...(mcpServers?.length ? { mcpServers } : {}),
+			...(mcpServers ? { mcpServers } : {}),
 			...(additionalDirectories?.length ? { additionalDirectories } : {}),
 			...(onToolActivity ? { onToolActivity } : {}),
 			...(onQuestion ? { onQuestion } : {}),
