@@ -120,9 +120,10 @@ a one-line prompt.
 ### Tool authority and approvals
 
 An ACP model runs on Antigravity's own harness, not Pi's agent loop. Pi sends
-the transcript as text and never hands the model Pi's tools; the server owns
-its file and shell tools and executes them inside its runtime. Pi keeps the
-*authority* over them:
+the transcript as text; the server owns its file and shell tools and executes
+them inside its runtime. Pi's own tools reach the model only through the MCP
+server Pi serves for them, described below. Pi keeps the *authority* over all of
+them:
 
 - **Pi serves the server's file callbacks.** Pi advertises the ACP client
   capabilities `fs.readTextFile` and `fs.writeTextFile`, so the server stops
@@ -145,6 +146,21 @@ its file and shell tools and executes them inside its runtime. Pi keeps the
   (`!cmd`), entries that rely on Pi's OAuth login, and values naming an unset
   variable. The forwarded servers connect inside the ACP runtime, so their
   tools belong to the ACP agent and are **not** gated by Pi.
+- **Pi serves its harness tools.** `session/new` also carries a stdio MCP
+  server named `pi` (`src/acp-harness-tools.js`). It gives the model
+  `code_context`, `codegraph_query`, `semgrep_scan`, `semgrep_codegraph`,
+  `test_runner`, `docs_lookup` and `repo_context`, each one when Pi has it
+  registered; with none registered the server is not offered. The process the
+  ACP server spawns (`src/acp-harness-tools-stdio.js`) only relays its stdio to
+  a socket in Pi's process, in a directory under the temp dir that only the
+  user can enter. The tools therefore run in Pi and are the instances Pi's own
+  models call: one index freshness state, one code-context session, one record
+  of failing tests, the same telemetry. Pi is the executor, so each call is
+  validated against the tool's schema and decided by the same gate, under the
+  tool's own name and arguments, before it runs; a refused or failed call comes
+  back to the model as the tool's error, with the policy reasons and the
+  approval key. A server in `mcp.json` that is also named `pi` is skipped and
+  reported.
 - **Every permission request is a Pi policy decision.** When the server asks
   `session/request_permission`, `src/acp-permission-gate.js` maps the tool call
   onto Pi's policy: `execute` becomes a Pi `bash` command, `edit`/`write`/
@@ -170,7 +186,9 @@ its file and shell tools and executes them inside its runtime. Pi keeps the
   key makes that call conform, and it is approved without further prompting.
 - **ACP tools Pi has no rule for are not blocked.** A tool kind such as
   `fetch` follows Pi's convention for unknown tools: policy decides, and a
-  missing tool-allowlist entry is only an advisory warning.
+  missing tool-allowlist entry is only an advisory warning. The server asks
+  about every MCP tool call this way, as kind `other`, before it makes the
+  call; the call's arguments are never read as a question for the person.
 - **A write or command Pi cannot see is refused.** If an `execute` or
   `edit`/`write`/`delete` request arrives without a command or path, there is
   no request shape to judge or to grant, so the call is refused outright.
@@ -234,6 +252,11 @@ Boundaries worth knowing:
 - Forwarded MCP servers run in the ACP runtime. Their tools are declared to the
   ACP agent, not to Pi, so Pi's policy, tool hooks and tool search never see
   them; only the server's own policy applies.
+- A call to one of Pi's harness tools runs in Pi under the ACP gate, but outside
+  Pi's agent loop: Pi's `before`/`after` tool hooks do not apply to it. The
+  transcript records it as an `acp_other` call with the tool's arguments, and
+  the server reports only a label as its output, so the tool's result reaches
+  the model but is not in Pi's transcript.
 - ACP sessions provision `skills/system/run-workflow/SKILL.md` inside the
   session cwd; that directory is not a Pi skill and is untracked in Git.
 
