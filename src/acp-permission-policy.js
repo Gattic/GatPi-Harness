@@ -130,6 +130,9 @@ function acpQuestion(request) {
   if (mapped.missing) return undefined;
   if (["bash", "write", "edit"].includes(mapped.toolName)) return undefined;
   if (mapped.toolName === "read" && mapped.input.path) return undefined;
+  // So is a call to an MCP tool, which the server reports as kind `other`: its
+  // arguments are free text that can read like a question or a trust prompt.
+  if (toolCall?._meta?.is_mcp_tool_call === true) return undefined;
   const text = questionText(toolCall);
   if (!text) return undefined;
   const kind = String(toolCall?.kind || "other").trim().toLowerCase();
@@ -288,6 +291,13 @@ function formatAcpPermissionDecision(decision) {
   return lines.join("\n");
 }
 
+/** What a call Pi refused to execute carries back through the server to the model. */
+function formatAcpRefusal(decision) {
+  const keys = (decision.missingApprovals || []).map((item) => item.key);
+  const hint = keys.length ? `\nApprove once with: /policy-approve ${keys[0]}` : "";
+  return `${formatAcpPermissionDecision(decision)}${hint}`;
+}
+
 module.exports = {
   EXECUTE_KINDS,
   WRITE_KINDS,
@@ -299,4 +309,5 @@ module.exports = {
   decideAcpPermission,
   acpPermissionResponse,
   formatAcpPermissionDecision,
+  formatAcpRefusal,
 };

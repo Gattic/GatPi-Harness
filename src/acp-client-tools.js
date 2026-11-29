@@ -19,14 +19,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const { formatAcpPermissionDecision } = require("./acp-permission-policy");
-
-/** The message a refused callback carries back through the server to the model. */
-function refusalMessage(decision) {
-  const keys = (decision.missingApprovals || []).map((item) => item.key);
-  const hint = keys.length ? `\nApprove once with: /policy-approve ${keys[0]}` : "";
-  return `${formatAcpPermissionDecision(decision)}${hint}`;
-}
+const { formatAcpRefusal } = require("./acp-permission-policy");
 
 /** ACP paths are absolute; a relative one is resolved against the session cwd. */
 function absolutePath(value, cwd) {
@@ -59,7 +52,7 @@ function createAcpClientFileHandlers(options = {}) {
       throw new Error("ACP file callbacks need Pi's policy gate");
     }
     const decision = gate.enforce(toolName, input);
-    if (!decision.allow) throw new Error(refusalMessage(decision));
+    if (!decision.allow) throw new Error(formatAcpRefusal(decision));
   }
 
   return {
