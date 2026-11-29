@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import { validateToolArguments } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { ANTIGRAVITY_PROVIDER_ID, antigravityProvider } from "./antigravity/index";
 import { ANTIGRAVITY_ACP_PROVIDER_ID, antigravityAcpProvider } from "./antigravity-acp/index";
@@ -27,6 +28,7 @@ const { withAnthropicOAuth } = require(join(LIB_ROOT, "src", "anthropic-oauth.js
 const { instrumentExtensionCommands } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
 const { createAcpPermissionGate } = require(join(LIB_ROOT, "src", "acp-permission-gate.js"));
 const { createAcpClientFileHandlers } = require(join(LIB_ROOT, "src", "acp-client-tools.js"));
+const { createAcpHarnessTools } = require(join(LIB_ROOT, "src", "acp-harness-tools.js"));
 const { projectScope } = require(join(LIB_ROOT, "src", "project-scope.js"));
 
 const EXTENSION_VERSION = "multi-login-2026-10-12.1";
@@ -77,23 +79,37 @@ export default function multiLogin(pi: ExtensionAPI) {
     }
   };
 
+  // Every ACP tool call the server asks about is decided by Pi's own policy:
+  // same policy file, approval store and mode as Pi's tool calls. The same
+  // gate decides the calls Pi executes itself: the file callbacks and its own
+  // harness tools.
+  const createGate = (cwd: string) => createAcpPermissionGate({ cwd, getContext });
+  // An ACP model is not handed Pi's tools, so Pi serves its harness tools to the
+  // server over MCP and runs them itself, validated like its own model's calls.
+  const harnessTools = createAcpHarnessTools({
+    createGate,
+    getContext,
+    validateArguments: (tool: any, args: any) =>
+      validateToolArguments(tool, { type: "toolCall", id: "", name: tool.name, arguments: args }),
+  });
+
   const acp = antigravityAcpProvider({
-    // Every ACP tool call the server asks about is decided by Pi's own policy:
-    // same policy file, approval store and mode as Pi's tool calls. The same
-    // gate decides the file callbacks Pi executes itself.
-    createGate: (cwd: string) => createAcpPermissionGate({ cwd, getContext }),
+    createGate,
     createFileHandlers: (cwd: string, gate: any) => createAcpClientFileHandlers({ gate, cwd }),
     // The server connects Pi's MCP servers itself, so their configuration is
     // forwarded to `session/new`. Their tools then belong to the ACP agent and
-    // are not gated by Pi; only the file callbacks stay under Pi's policy.
-    mcpServers: (cwd: string) => {
+    // are not gated by Pi. The server of Pi's own harness tools is the
+    // exception: it relays to this process, where Pi's policy decides.
+    mcpServers: async (cwd: string) => {
+      const tools = await harnessTools.mcpServer(cwd);
       const result = loadAcpMcpServers({
         agentDir: AGENT_DIR,
         cwd,
         projectTrusted: Boolean(getContext()?.isProjectTrusted?.()),
+        reservedNames: tools ? [tools.name] : [],
       });
       reportAcpMcpServers(result);
-      return result.servers;
+      return tools ? [...result.servers, tools] : result.servers;
     },
     // The ACP server confines itself to the session cwd; Pi hands it exactly
     // the extra directories Pi's own project scope already authorizes.
@@ -160,9 +176,10 @@ export default function multiLogin(pi: ExtensionAPI) {
   });
 
   // The ACP provider keeps its server and session alive between turns, so a
-  // shutting-down session is what ends them.
+  // shutting-down session is what ends them, and the tool server Pi keeps for them.
   pi.on("session_shutdown", async () => {
     await closeAcpConversations();
+    await harnessTools.close();
   });
 
   pi.on("session_start", async (event, ctx) => {

@@ -55,6 +55,7 @@ declare module "@earendil-works/pi-ai" {
   export const getCurrentTools: any;
   export const getInitialSystemMessage: any;
   export const getSystemMessageText: any;
+  export const validateToolArguments: any;
   export const withoutInitialSystemMessage: any;
   export type AssistantMessageEventStream = any;
   export type Model<T = any> = any;

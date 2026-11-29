@@ -13,8 +13,8 @@
  *   silently dropped: a stdio entry with its own `cwd` (ACP stdio has no such
  *   field), an entry whose env or header value is a shell command (`!cmd`), an
  *   entry that relies on Pi's OAuth login (the server has no access to that
- *   credential), and an entry whose env or header names a variable that is not
- *   set.
+ *   credential), an entry whose env or header names a variable that is not
+ *   set, and an entry named like a server Pi serves to the session itself.
  *
  * Configuration is read the way Pi reads it: `mcp.json` in the agent directory,
  * then `<project>/.pi/mcp.json` when the project is trusted. A project entry
@@ -41,6 +41,8 @@ export interface AcpMcpServersOptions {
 	/** Session working directory, whose `.pi/mcp.json` applies when trusted. */
 	cwd: string;
 	projectTrusted: boolean;
+	/** Names of the servers Pi serves to the session itself, which a configured server cannot take. */
+	reservedNames?: string[];
 }
 
 export interface AcpMcpServersResult {
@@ -275,6 +277,10 @@ export function loadAcpMcpServers(options: AcpMcpServersOptions): AcpMcpServersR
 	const env = process.env;
 	const result: AcpMcpServersResult = { servers: [], skipped: [], errors };
 	for (const entry of servers.values()) {
+		if (options.reservedNames?.includes(entry.name)) {
+			result.skipped.push({ name: entry.name, reason: "the name is taken by a server Pi serves itself" });
+			continue;
+		}
 		const translated = toAcpServer(entry, env);
 		if ("reason" in translated) result.skipped.push({ name: entry.name, reason: translated.reason });
 		else result.servers.push(translated.server);

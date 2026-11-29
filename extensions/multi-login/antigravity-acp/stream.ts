@@ -84,8 +84,11 @@ export interface AcpStreamDeps {
 	onQuestion?: (question: AcpQuestion, cwd: string) => void;
 	/** Serves the server's file callbacks; without them Pi advertises no fs capability. */
 	fileHandlers?: AcpClientFileHandlers;
-	/** Pi's MCP servers, which the server connects itself. */
-	mcpServers?: AcpMcpServer[];
+	/**
+	 * Pi's MCP servers, which the server connects itself. Resolved when a session
+	 * opens, because an entry can be a server Pi starts for that session.
+	 */
+	mcpServers?: () => AcpMcpServer[] | Promise<AcpMcpServer[]>;
 	/** Additional workspace directories for the session (Pi's project scope). */
 	additionalDirectories?: string[];
 	/** Reports server-side tool activity so Pi can show what the ACP agent is doing. */
@@ -911,6 +914,7 @@ async function openConversation(
 	writer: PiEventWriter,
 ): Promise<AcpConversation> {
 	const launch = await deps.resolveRuntime();
+	const mcpServers = await deps.mcpServers?.();
 	const conversation = {
 		key: cwd,
 		delivered: [] as string[],
@@ -964,7 +968,7 @@ async function openConversation(
 			return outcome.response;
 		},
 		...(fileHandlers ? { fileHandlers } : {}),
-		...(deps.mcpServers?.length ? { mcpServers: deps.mcpServers } : {}),
+		...(mcpServers?.length ? { mcpServers } : {}),
 	});
 	conversation.client = client;
 	try {
