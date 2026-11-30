@@ -237,8 +237,28 @@ them:
   keeps the whole user message — the session's appended system prompt plus the
   transcript — under 160 KB (`REPLAY_MAX_BYTES` in
   `extensions/multi-login/antigravity-acp/stream.ts`): the oldest messages are
-  dropped and announced as omitted, the newest message is always sent, and a
-  live session still receives only the messages it does not have.
+  dropped and announced as omitted, and the newest message is always sent. The
+  same cap applies to the replay of a resumed turn, which carries only the
+  messages the session does not have yet plus the instructions the server
+  re-adds to every step.
+- **A turn's end is reported as the server said it.** The harness owns the loop
+  and ends a turn with `end_turn` (finished), `max_tokens` or
+  `max_turn_requests` (its own budget, which Pi records as `length` so the
+  overflow recovery still applies), or `refusal`, which is how the server
+  reports a refused turn such as an exhausted quota. A refusal and any stop
+  reason Pi cannot read now fail the turn with that reason in the transcript,
+  instead of being recorded as a finished turn.
+- **Pi's instructions describe this session's tools.** An ACP model is handed
+  the harness's own file, shell and editing tools; Pi's tool list names calls
+  this session cannot make. Pi sends its prompt with the `<tools>` section
+  replaced by the surface the session really has: the harness's tools by their
+  declared names, plus the harness tools Pi serves over MCP when it has any
+  registered (`src/acp-harness-tools.js`). The rest of Pi's prompt — rules,
+  project instructions, documentation — is unchanged.
+- **A concurrent turn gets its own server.** Pi reuses a workspace's server and
+  session only while that conversation is idle. A second turn for the same
+  workspace opens its own process and session rather than sharing the one that
+  is streaming, so neither turn's stream is left without its server.
 
 Boundaries worth knowing:
 

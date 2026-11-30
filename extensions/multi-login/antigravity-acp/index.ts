@@ -91,6 +91,8 @@ export interface AntigravityAcpProviderDeps {
 	mcpServers?: (cwd: string) => AcpMcpServer[] | Promise<AcpMcpServer[]>;
 	/** Workspace directories Pi grants beyond the session cwd. */
 	additionalDirectories?: (cwd: string) => string[];
+	/** The harness tools Pi serves to a session over MCP, by name. */
+	harnessTools?: () => string[] | Promise<string[]>;
 	/** Observes server-side tool activity, for example in Pi's footer. */
 	onToolActivity?: (activity: AcpToolActivity, cwd: string) => void;
 	/** Shows a question the server asked instead of a call Pi could judge. */
@@ -231,6 +233,7 @@ export function antigravityAcpProvider(deps: AntigravityAcpProviderDeps = {}) {
 			...(additionalDirectories?.length ? { additionalDirectories } : {}),
 			...(onToolActivity ? { onToolActivity } : {}),
 			...(onQuestion ? { onQuestion } : {}),
+			...(deps.harnessTools ? { harnessTools: deps.harnessTools } : {}),
 		});
 	};
 

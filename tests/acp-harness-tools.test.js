@@ -140,7 +140,13 @@ async function toolServerTests() {
 
   // --- nothing is served until Pi has one of the tools registered ----------
   assert.equal(await harnessTools.mcpServer(workspace), undefined);
+  assert.deepEqual(harnessTools.names(), [], "no harness tool is named before Pi registers one");
   registerFixtureTools();
+  assert.deepEqual(
+    harnessTools.names(),
+    ["code_context", "test_runner", "docs_lookup"],
+    "Pi's instructions name exactly the harness tools a session is offered",
+  );
 
   // --- the session/new entry ------------------------------------------------
   const entry = await harnessTools.mcpServer(workspace);
