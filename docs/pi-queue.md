@@ -27,7 +27,10 @@ Pi (any machine) ── join queue ──> Redis (queue-host) ── "your turn"
   are never stored.**
 - **States:** `waiting`, `running`, `completed`, `failed`, `cancelled` (aborted,
   for example with Esc), and `abandoned` (the requesting Pi stopped renewing its
-  30-second lease, for example because it was killed; its slot is freed).
+  30-second lease, for example because it was killed; its slot is freed). A live
+  requester that has **never started** can reclaim an abandoned request using
+  the same ID and original FIFO position. A reaped running request is never
+  revived, because its model call may already be in progress.
 - **Retention:** finished records expire after 30 days, and at most 10,000 are
   kept. Redis persists with an append-only file (`appendfsync always`), so queue
   state and history survive broker restarts.
@@ -40,6 +43,21 @@ The queue fails closed: if the client is not installed, not configured, or Redis
 is unreachable, the `local` request is **not** sent and Pi reports an error
 naming the cause. Nothing silently bypasses the limit. To call DeepSeek directly,
 start Pi with `PI_QUEUE=0` (or set it in the environment).
+
+Once a request has joined the queue, a transport disconnection does not discard
+it. Pi keeps waiting while Redis reconnects, with retry delays increasing by
+100 ms up to a maximum of one second. Pending Redis operations have a ten-second
+socket-response timeout so a silent connection stall triggers reconnection.
+After recovery, a never-started request renews or reclaims its lease and resumes
+its original FIFO place; it still needs a free concurrency slot before sending
+anything to the model. Esc cancels the wait, including during reconnection.
+Script/configuration errors and a permanently closed client still fail the
+request rather than being retried as transport interruptions.
+
+Lease renewal happens before expired leases are reaped, so a delayed requester
+or heartbeat does not reap itself. Other clients can still reap a disconnected
+request after 30 seconds. Increasing the lease duration is not required, and dead
+requesters still release their slots.
 
 A machine without a `local` provider is not affected.
 If the provider's models use more than one API, the extension cannot wrap all of
@@ -104,7 +122,7 @@ password; rotating it means updating `users.acl` and every `connection.env`.
 ```bash
 node tests/pi-queue-adapter.test.js   # configuration, fail-closed behavior, no secret leakage
 node tests/extension-load.test.js     # extension registration and the local wrapper
-scripts/check-pi-queue.sh             # FIFO, limit, cancellation, lease recovery, persistence
+scripts/check-pi-queue.sh             # FIFO, limit, reconnect/stall recovery, cancellation, leases, persistence
 PI_CHECK_QUEUE=1 scripts/check-all.sh # include the queue gate in the full gate
 ```
 

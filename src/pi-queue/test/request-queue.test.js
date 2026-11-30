@@ -6,6 +6,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
+const { createServer, createConnection } = require("node:net");
 const { setTimeout: sleep } = require("node:timers/promises");
 const { QUEUE_USER_PERMISSIONS } = require("../acl.js");
 
@@ -34,11 +35,56 @@ const queues = [];
 // Clients authenticate as a user with the broker's exact queue ACL.
 const password = randomBytes(16).toString("hex");
 const connection = () => ({ host: "127.0.0.1", port, username: "queue", password });
-const open = (options = {}) => {
-  const queue = createRequestQueue(connection(), { prefix: "piq:test", pollMs: 20, ...options });
+const open = (options = {}, redisOptions = {}) => {
+  const queue = createRequestQueue({ ...connection(), ...redisOptions }, { prefix: "piq:test", pollMs: 20, ...options });
   queues.push(queue);
   return queue;
 };
+// Drop only a test client's connections; Redis and the other clients stay live.
+async function networkLink(t) {
+  let online = true;
+  let silent = false;
+  const sockets = new Set();
+  const server = createServer((socket) => {
+    if (!online) return socket.destroy();
+    const upstream = createConnection({ host: "127.0.0.1", port });
+    for (const stream of [socket, upstream]) {
+      sockets.add(stream);
+      stream.on("error", () => { socket.destroy(); upstream.destroy(); });
+      stream.on("close", () => { sockets.delete(stream); socket.destroy(); upstream.destroy(); });
+    }
+    socket.pipe(upstream).pipe(socket);
+    if (silent) { socket.pause(); upstream.pause(); }
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    const closed = new Promise((resolve) => server.close(resolve));
+    for (const socket of sockets) socket.destroy();
+    await closed;
+  });
+  return {
+    port: server.address().port,
+    setOnline(value) {
+      online = value;
+      if (!online) for (const socket of sockets) socket.destroy();
+    },
+    setSilent(value) {
+      silent = value;
+      for (const socket of sockets) {
+        if (silent) socket.pause(); else socket.resume();
+      }
+    },
+  };
+}
+
+async function waitUntil(check) {
+  for (let i = 0; i < 250; i++) {
+    if (await check()) return;
+    await sleep(20);
+  }
+  assert.fail("Queue did not recover within five seconds");
+}
+
 async function waitForRedis() {
   // A restart can publish the container on a different ephemeral host port.
   port = Number(docker("port", name, "6379/tcp").split(":").pop());
@@ -123,6 +169,127 @@ testCase("a requester that stops renewing its lease frees its slot", async () =>
   assert.equal((await survivor.show(lost.id)).state, "abandoned");
   await ticket.finish("completed");
   assert.ok((await survivor.status()).counts.abandoned >= 1);
+});
+
+testCase("a waiting requester renews after a pause longer than its lease", async (t) => {
+  const prefix = "piq:paused-waiter";
+  const observer = open({ prefix });
+  const paused = open({ prefix, leaseMs: 150, pollMs: 400 });
+  await observer.setLimit(1);
+  const holder = await observer.acquire({});
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  let id;
+  const waiting = paused.acquire({}, { signal: controller.signal, onWaiting: (entry) => { id = entry.id; } })
+    .then((ticket) => ({ ticket }), (error) => ({ error }));
+  await waitUntil(() => Boolean(id));
+  await sleep(500);
+  await holder.finish("completed");
+  const result = await waiting;
+  assert.ifError(result.error);
+  assert.equal(result.ticket.id, id, "renewal preserves the queued request identity");
+  await result.ticket.finish("completed");
+  assert.equal((await observer.status()).counts.abandoned, 0);
+});
+
+for (const outage of ["disconnected", "silent"]) {
+  testCase(`a ${outage} queued requester recovers its reaped lease and FIFO position`, async (t) => {
+    const prefix = `piq:${outage}-waiter`;
+    const link = await networkLink(t);
+    const observer = open({ prefix });
+    const reconnecting = open({ prefix, leaseMs: 300 }, { port: link.port, socketTimeout: 150 });
+    await observer.setLimit(1);
+    const holder = await observer.acquire({});
+    const controller = new AbortController();
+    t.after(() => controller.abort());
+    let id;
+    let nextId;
+    const waiting = reconnecting.acquire({}, { signal: controller.signal, onWaiting: (entry) => { id = entry.id; } })
+      .then((ticket) => ({ ticket }), (error) => ({ error }));
+    await waitUntil(() => Boolean(id));
+    const next = observer.acquire({}, { signal: controller.signal, onWaiting: (entry) => { nextId = entry.id; } })
+      .then((ticket) => ({ ticket }), (error) => ({ error }));
+    await waitUntil(() => Boolean(nextId));
+    if (outage === "silent") link.setSilent(true); else link.setOnline(false);
+    await sleep(1_000);
+    assert.equal((await observer.status()).counts.abandoned, 1);
+    assert.equal((await observer.show(id)).state, "abandoned");
+    link.setSilent(false);
+    link.setOnline(true);
+    await waitUntil(async () => (await observer.show(id)).state !== "abandoned");
+    const status = await observer.status();
+    assert.deepEqual(status.waiting.map((entry) => entry.id), [id, nextId]);
+    assert.equal(status.counts.abandoned, 0, "recovery reconciles the abandoned total");
+    const recovered = await observer.show(id);
+    assert.equal(recovered.finishedAt, undefined);
+    assert.equal(recovered.error, undefined);
+    assert.equal(status.counts.running, 1, "recovery does not bypass the occupied slot");
+    await holder.finish("completed");
+    const result = await waiting;
+    assert.ifError(result.error);
+    assert.equal(result.ticket.id, id);
+    await result.ticket.finish("completed");
+    const nextResult = await next;
+    assert.ifError(nextResult.error);
+    await nextResult.ticket.finish("completed");
+  });
+}
+
+testCase("a delayed running heartbeat renews before reaping its own lease", async () => {
+  const prefix = "piq:delayed-heartbeat";
+  const observer = open({ prefix });
+  const delayed = open({ prefix, leaseMs: 500, heartbeatMs: 700 });
+  const ticket = await delayed.acquire({});
+  await sleep(850);
+  assert.equal((await observer.status()).running[0]?.id, ticket.id);
+  await ticket.finish("completed");
+  assert.equal((await observer.status()).counts.abandoned, 0);
+});
+
+testCase("reconnecting heartbeats do not revive a reaped running request", async (t) => {
+  const prefix = "piq:lost-running";
+  const link = await networkLink(t);
+  const observer = open({ prefix });
+  const disconnected = open({ prefix, leaseMs: 150, heartbeatMs: 40 }, { port: link.port });
+  await observer.setLimit(1);
+  const lost = await disconnected.acquire({});
+  link.setOnline(false);
+  await sleep(300);
+  assert.equal((await observer.status()).counts.abandoned, 1);
+  const replacement = await observer.acquire({});
+  link.setOnline(true);
+  await sleep(1_200);
+  const status = await observer.status();
+  assert.deepEqual(status.running.map((entry) => entry.id), [replacement.id]);
+  assert.equal((await observer.show(lost.id)).state, "abandoned");
+  await lost.finish("cancelled");
+  await replacement.finish("completed");
+});
+
+testCase("cancelling during reconnect never grants a model slot", async (t) => {
+  const prefix = "piq:cancel-reconnect";
+  const link = await networkLink(t);
+  const observer = open({ prefix });
+  const reconnecting = open({ prefix }, { port: link.port });
+  await observer.setLimit(1);
+  const holder = await observer.acquire({});
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  let id;
+  const waiting = reconnecting.acquire({}, { signal: controller.signal, onWaiting: (entry) => { id = entry.id; } })
+    .then((ticket) => ({ ticket }), (error) => ({ error }));
+  await waitUntil(() => Boolean(id));
+  link.setOnline(false);
+  await sleep(100);
+  controller.abort();
+  await holder.finish("completed");
+  link.setOnline(true);
+  const result = await waiting;
+  assert.equal(result.error?.name, "AbortError");
+  assert.equal(result.ticket, undefined);
+  assert.equal((await observer.show(id)).state, "cancelled");
+  const status = await observer.status();
+  assert.equal(status.counts.running + status.counts.waiting, 0);
 });
 
 testCase("records and totals persist across a Redis restart", async () => {

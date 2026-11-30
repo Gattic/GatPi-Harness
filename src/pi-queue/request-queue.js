@@ -53,13 +53,25 @@ redis.call('ZADD', p .. ':all', seq, id)
 return id`,
   // ARGV[3]=id, ARGV[4]=lease ms, ARGV[5]=default limit. Returns {state, position}.
   pqAcquire: `${prelude}
-reap()
 local id = ARGV[3]
 local h = p .. ':req:' .. id
 local state = redis.call('HGET', h, 'state')
+-- Only a request that never started can safely reclaim its original FIFO place.
+if state == 'abandoned' and redis.call('HEXISTS', h, 'startedAt') == 0 then
+  redis.call('HSET', h, 'state', 'waiting')
+  redis.call('HDEL', h, 'finishedAt', 'error')
+  redis.call('PERSIST', h)
+  redis.call('HINCRBY', p .. ':counts', 'abandoned', -1)
+  redis.call('ZADD', p .. ':waiting', tonumber(redis.call('HGET', h, 'seq')), id)
+  state = 'waiting'
+end
+-- Renew before reaping: a delayed but live requester must not reap itself.
+if state == 'waiting' or state == 'running' then
+  redis.call('ZADD', p .. ':lease', now + tonumber(ARGV[4]), id)
+end
+reap()
 local rank = redis.call('ZRANK', p .. ':waiting', id)
 if state ~= 'waiting' or not rank then return {state or 'missing', 0} end
-redis.call('ZADD', p .. ':lease', 'XX', now + tonumber(ARGV[4]), id)
 local limit = tonumber(redis.call('GET', p .. ':limit') or ARGV[5])
 if rank < limit - redis.call('ZCARD', p .. ':running') then
   redis.call('ZREM', p .. ':waiting', id)
@@ -70,9 +82,13 @@ end
 return {'waiting', rank + 1}`,
   // ARGV[3]=id, ARGV[4]=lease ms
   pqHeartbeat: `${prelude}
+local id = ARGV[3]
+local state = redis.call('HGET', p .. ':req:' .. id, 'state')
+if state == 'running' then
+  redis.call('ZADD', p .. ':lease', 'XX', now + tonumber(ARGV[4]), id)
+end
 reap()
-redis.call('ZADD', p .. ':lease', 'XX', now + tonumber(ARGV[4]), ARGV[3])
-return redis.call('HGET', p .. ':req:' .. ARGV[3], 'state') or 'missing'`,
+return state or 'missing'`,
   // ARGV[3]=id, ARGV[4]=final state, ARGV[5]=max records, ARGV[6..]=field/value pairs
   pqFinish: `${prelude}
 local id = ARGV[3]
@@ -138,7 +154,13 @@ function createRequestQueue(redisOptions, options = {}) {
   const retention = Math.round((options.retentionDays ?? 30) * 86400);
   const maxRecords = options.maxRecords ?? 10_000;
   const defaultLimit = options.defaultLimit ?? 4;
-  const redis = new Redis({ maxRetriesPerRequest: 1, connectTimeout: 5_000, ...redisOptions });
+  const redis = new Redis({
+    maxRetriesPerRequest: 1,
+    connectTimeout: 5_000,
+    socketTimeout: 10_000,
+    retryStrategy: (times) => Math.min(times * 100, 1_000),
+    ...redisOptions,
+  });
   // Command promises carry connection failures to callers; without a listener
   // ioredis would also print every reconnect error to the terminal.
   redis.on("error", () => {});
@@ -156,7 +178,17 @@ function createRequestQueue(redisOptions, options = {}) {
       let reported;
       for (;;) {
         if (signal?.aborted) throw abortError();
-        const [state, position] = await redis.pqAcquire(base, retention, id, leaseMs, defaultLimit);
+        let state, position;
+        try {
+          [state, position] = await redis.pqAcquire(base, retention, id, leaseMs, defaultLimit);
+        } catch (error) {
+          // Once enqueued, keep our identity through transport reconnects. New
+          // enqueues and Redis script/configuration errors still fail closed.
+          if (error.name === "ReplyError" || redis.status === "ready" || redis.status === "end") throw error;
+          await sleep(pollMs, undefined, { signal }).catch(() => {});
+          continue;
+        }
+        if (signal?.aborted) throw abortError();
         if (state === "running") break;
         if (state !== "waiting") throw new Error(`Queued model request ${id} is ${state}`);
         if (position !== reported) onWaiting?.({ id, position: (reported = position) });
