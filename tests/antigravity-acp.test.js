@@ -448,8 +448,12 @@ async function main() {
     await streamToolCallTests();
     await streamToolFidelityTests();
     await promptFidelityTests();
+    await instructionTests();
     await replayBoundTests();
     await sessionContinuityTests();
+    await resumedReplayTests();
+    await concurrentTurnTests();
+    await stopReasonTests();
     await questionAuthorityTests();
     console.log("antigravity-acp runtime, zip, install, auth, login, model and provider tests passed");
   } finally {
@@ -2051,10 +2055,11 @@ async function promptFidelityTests() {
 
   const withAppend = await run(true);
   const appendNew = withAppend.lines.find((line) => line.method === "session/new");
-  assert.deepEqual(
-    appendNew.params._meta,
-    { antigravity: { systemPrompt: { append: "Pi's rules" } } },
-    "Pi's system prompt is offered as session metadata",
+  const appended = appendNew.params._meta?.antigravity?.systemPrompt?.append;
+  assert(appended?.startsWith("Pi's rules"), "Pi's rules are offered as session metadata");
+  assert(
+    appended.includes("Antigravity harness's own tools"),
+    "the session is told which tools it actually has instead of Pi's tool list",
   );
   const appendPrompt = withAppend.lines.find((line) => line.method === "session/prompt");
   assert(
@@ -2246,6 +2251,52 @@ rl.on("line", (line) => {
 });
 `;
 
+// One server, one session and a log of every request it received, so a test can
+// see which turns share the session and what each turn sent.
+function continuityHarness(streamModule, acpModule, neon, prefix) {
+  const workspace = tempDir(`pi-acp-${prefix}-`);
+  const mockPath = path.join(workspace, "mock-continuity.cjs");
+  fs.writeFileSync(mockPath, MOCK_CONTINUITY_SERVER);
+  const logPath = path.join(workspace, "log.jsonl");
+  const state = { clients: 0 };
+  return {
+    state,
+    async turn(context) {
+      const events = [];
+      const stream = streamModule.createAcpStream(neon, context, { cwd: workspace }, {
+        resolveRuntime: async () => ({ command: process.execPath, args: [mockPath], source: "env" }),
+        createClient: (clientOptions) => {
+          state.clients++;
+          return new acpModule.AcpClient({
+            ...clientOptions,
+            initializeTimeoutMs: 5_000,
+            operationTimeoutMs: 5_000,
+            promptTimeoutMs: 5_000,
+            env: { ...process.env, ACP_CONTINUITY_LOG: logPath },
+          });
+        },
+        cwd: workspace,
+      });
+      for await (const event of stream) events.push(event);
+      return events;
+    },
+    log() {
+      if (!fs.existsSync(logPath)) return [];
+      return fs
+        .readFileSync(logPath, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+    },
+    prompts() {
+      return this.log().filter((line) => line.method === "session/prompt");
+    },
+    newSessions() {
+      return this.log().filter((line) => line.method === "session/new");
+    },
+  };
+}
+
 // A workspace keeps one server and one session between Pi turns, and a turn sends only what the
 // session has not seen. A transcript Pi rewrote (a compaction, a branch edit) no longer matches
 // what the session holds, so that turn starts a fresh session with the whole transcript.
@@ -2254,52 +2305,22 @@ async function sessionContinuityTests() {
   const modelsModule = await jiti.import(path.join(EXT, "models.ts"));
   const acpModule = await jiti.import(path.join(EXT, "acp.ts"));
   const neon = modelsModule.FALLBACK_MODELS.find((model) => model.id === "gemini-4-neon");
-  const workspace = tempDir("pi-acp-continuity-");
-  const mockPath = path.join(workspace, "mock-continuity.cjs");
-  fs.writeFileSync(mockPath, MOCK_CONTINUITY_SERVER);
-  const logPath = path.join(workspace, "log.jsonl");
-  let clients = 0;
-
-  async function turn(context) {
-    const events = [];
-    const stream = streamModule.createAcpStream(neon, context, { cwd: workspace }, {
-      resolveRuntime: async () => ({ command: process.execPath, args: [mockPath], source: "env" }),
-      createClient: (clientOptions) => {
-        clients++;
-        return new acpModule.AcpClient({
-          ...clientOptions,
-          initializeTimeoutMs: 5_000,
-          operationTimeoutMs: 5_000,
-          promptTimeoutMs: 5_000,
-          env: { ...process.env, ACP_CONTINUITY_LOG: logPath },
-        });
-      },
-      cwd: workspace,
-    });
-    for await (const event of stream) events.push(event);
-    return events;
-  }
-
-  const readLog = () =>
-    fs
-      .readFileSync(logPath, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-  const prompts = () => readLog().filter((line) => line.method === "session/prompt");
-  const newSessions = () => readLog().filter((line) => line.method === "session/new");
+  const harness = continuityHarness(streamModule, acpModule, neon, "continuity");
+  const turn = harness.turn;
+  const prompts = () => harness.prompts();
+  const newSessions = () => harness.newSessions();
 
   const userOne = { role: "user", content: "first task" };
   const first = await turn({ systemPrompt: "Pi's rules", messages: [userOne] });
   const assistantOne = first.at(-1).message;
   assert.equal(assistantOne.stopReason, "stop");
-  assert.equal(clients, 1, "the first turn starts the server");
+  assert.equal(harness.state.clients, 1, "the first turn starts the server");
   assert.equal(newSessions().length, 1, "the first turn creates the session");
   assert.equal(prompts().length, 1);
 
   const userTwo = { role: "user", content: "second task" };
   await turn({ systemPrompt: "Pi's rules", messages: [userOne, assistantOne, userTwo] });
-  assert.equal(clients, 1, "the next turn reuses the running server");
+  assert.equal(harness.state.clients, 1, "the next turn reuses the running server");
   assert.equal(newSessions().length, 1, "the next turn reuses the session");
   const secondPrompt = prompts()[1].params.prompt;
   assert.equal(secondPrompt.length, 1, "only the new message is sent");
@@ -2313,7 +2334,7 @@ async function sessionContinuityTests() {
   const summary = { role: "user", content: "Summary of the conversation so far" };
   const userThree = { role: "user", content: "third task" };
   await turn({ systemPrompt: "Pi's rules", messages: [summary, userThree] });
-  assert.equal(clients, 2, "a rewritten transcript starts a fresh server");
+  assert.equal(harness.state.clients, 2, "a rewritten transcript starts a fresh server");
   assert.equal(newSessions().length, 2, "a rewritten transcript starts a fresh session");
   const thirdPrompt = prompts()[2].params.prompt;
   assert(
@@ -2514,6 +2535,250 @@ async function questionAuthorityTests() {
     untrusted.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.outcome,
     "cancelled",
     "an untrusted workspace is never accepted on the person's behalf",
+  );
+  await streamModule.closeAcpConversations();
+}
+
+// An ACP model runs on the Antigravity harness and is handed the harness's own
+// file, shell and editing tools. Pi's tool list would name calls this session
+// cannot make, so the session gets Pi's prompt with that list replaced.
+async function instructionTests() {
+  const streamModule = await jiti.import(path.join(EXT, "stream.ts"));
+  const prompt = [
+    "You are a coding assistant running inside pi.",
+    "<tools>",
+    "- read: Read file contents",
+    "- bash: Execute bash commands",
+    "",
+    "Additional tools may be available.",
+    "</tools>",
+    "<rules>",
+    "- Use bash for file operations like ls, rg, find",
+    "</rules>",
+  ].join("\n");
+
+  const replaced = streamModule.acpInstructions(prompt, ["code_context", "test_runner"]);
+  assert(replaced.startsWith("You are a coding assistant running inside pi."), "the preamble stays");
+  assert(!replaced.includes("- read: Read file contents"), "Pi's tool list is not sent to the harness");
+  assert(
+    replaced.includes("<rules>\n- Use bash for file operations like ls, rg, find\n</rules>"),
+    "the rest of Pi's prompt stays",
+  );
+  assert(replaced.includes("Antigravity harness's own tools"), "the model is told which tools it really has");
+  assert(replaced.includes('MCP server "pi"'), "the tools Pi serves over MCP are named");
+  assert(replaced.includes("code_context, test_runner"), "every served tool is named");
+
+  const appended = streamModule.acpInstructions("Pi's rules");
+  assert(appended.startsWith("Pi's rules"), "a prompt without a tool list keeps its text");
+  assert(appended.includes("Antigravity harness's own tools"), "the tool surface is added to it");
+  assert(!appended.includes('MCP server "pi"'), "no MCP server is named when Pi serves no tool");
+
+  assert(
+    streamModule.acpInstructions("").startsWith("<tools>"),
+    "a session without a system prompt still learns its tools",
+  );
+
+  const built = streamModule.buildPrompt(
+    { systemPrompt: "Pi's rules", messages: [{ role: "user", content: "Do it" }] },
+    { instructions: replaced },
+  );
+  assert.equal(built[0].text, `System instructions:\n${replaced}`, "the prompt carries the session's instructions");
+  assert.equal(built.at(-1).text, "User:\nDo it", "the transcript still follows the instructions");
+}
+
+// A server that answers every prompt with the stop reason its test asks for.
+const MOCK_STOP_SERVER = String.raw`
+const readline = require("node:readline");
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+const stopReason = process.env.ACP_STOP_REASON;
+const rl = readline.createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  const message = JSON.parse(line);
+  switch (message.method) {
+    case "initialize":
+      send({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          protocolVersion: 1,
+          agentInfo: { name: "antigravity-acp", version: "1.5.2" },
+          authMethods: [{ id: "oauth", name: "Google OAuth" }],
+          agentCapabilities: {},
+        },
+      });
+      break;
+    case "session/new":
+      send({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: {
+          sessionId: "session-1",
+          models: { currentModelId: "gemini-4-neon", availableModels: [] },
+          configOptions: [],
+        },
+      });
+      break;
+    case "session/set_config_option":
+    case "session/set_model":
+      send({ jsonrpc: "2.0", id: message.id, result: {} });
+      break;
+    case "session/prompt":
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "session-1",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working" } },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { stopReason, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+      });
+      break;
+    case "session/cancel":
+      break;
+    default:
+      if (message.id !== undefined) {
+        send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } });
+      }
+  }
+});
+`;
+
+// The harness owns its loop and reports how it ended: a finished turn, its own
+// budget, or a refusal it maps an exhausted quota to. Only a finished turn is a
+// stop; the budget is a turn Pi can continue; a refusal must not look complete.
+async function stopReasonTests() {
+  const streamModule = await jiti.import(path.join(EXT, "stream.ts"));
+  const modelsModule = await jiti.import(path.join(EXT, "models.ts"));
+  const acpModule = await jiti.import(path.join(EXT, "acp.ts"));
+  const neon = modelsModule.FALLBACK_MODELS.find((model) => model.id === "gemini-4-neon");
+
+  async function turn(stopReason) {
+    const workspace = tempDir("pi-acp-stop-");
+    const mockPath = path.join(workspace, "mock-stop.cjs");
+    fs.writeFileSync(mockPath, MOCK_STOP_SERVER);
+    const events = [];
+    const stream = streamModule.createAcpStream(
+      neon,
+      { systemPrompt: "Pi's rules", messages: [{ role: "user", content: "Do the thing" }] },
+      { cwd: workspace },
+      {
+        resolveRuntime: async () => ({ command: process.execPath, args: [mockPath], source: "env" }),
+        createClient: (clientOptions) =>
+          new acpModule.AcpClient({
+            ...clientOptions,
+            initializeTimeoutMs: 5_000,
+            operationTimeoutMs: 5_000,
+            promptTimeoutMs: 5_000,
+            env: { ...process.env, ACP_STOP_REASON: stopReason },
+          }),
+        cwd: workspace,
+      },
+    );
+    for await (const event of stream) events.push(event);
+    return events;
+  }
+
+  const finished = await turn("end_turn");
+  assert.equal(finished.at(-1).type, "done", "a finished turn ends the stream");
+  assert.equal(finished.at(-1).message.stopReason, "stop");
+
+  for (const reason of ["max_tokens", "max_turn_requests"]) {
+    const budget = await turn(reason);
+    assert.equal(budget.at(-1).type, "done", `${reason} still ends the turn`);
+    assert.equal(budget.at(-1).message.stopReason, "length", `${reason} is an unfinished turn Pi can continue`);
+  }
+
+  const refused = await turn("refusal");
+  assert.equal(refused.at(-1).type, "error", "a refused turn is not reported as a finished one");
+  assert.equal(refused.at(-1).error.stopReason, "error");
+  assert.match(refused.at(-1).error.errorMessage, /refusal/u, "the server's reason reaches the person");
+  assert.match(refused.at(-1).error.errorMessage, /quota/u, "the person is told what a refusal can mean");
+  assert(
+    refused.some((event) => event.type === "text_delta" && event.delta === "Working"),
+    "what the server said before refusing stays in the transcript",
+  );
+
+  const unknown = await turn("something-new");
+  assert.equal(unknown.at(-1).type, "error", "a stop reason Pi cannot read fails instead of looking complete");
+  assert.match(unknown.at(-1).error.errorMessage, /something-new/u, "the unreadable reason is reported");
+  await streamModule.closeAcpConversations();
+}
+
+// A resumed turn sends only the new messages, and that replay needs the same
+// cap as a fresh one: the harness cuts the end of an oversized user message,
+// where the request is, and the model then answers a transcript with no task.
+async function resumedReplayTests() {
+  const streamModule = await jiti.import(path.join(EXT, "stream.ts"));
+  const modelsModule = await jiti.import(path.join(EXT, "models.ts"));
+  const acpModule = await jiti.import(path.join(EXT, "acp.ts"));
+  const neon = modelsModule.FALLBACK_MODELS.find((model) => model.id === "gemini-4-neon");
+  const harness = continuityHarness(streamModule, acpModule, neon, "resumed");
+  const turn = harness.turn;
+
+  const userOne = { role: "user", content: "first task" };
+  const first = await turn({ systemPrompt: "Pi's rules", messages: [userOne] });
+  assert.equal(harness.state.clients, 1, "the first turn starts the server");
+
+  const oversized = "x".repeat(200_000);
+  const request = "the request";
+  await turn({
+    systemPrompt: "Pi's rules",
+    messages: [
+      userOne,
+      first.at(-1).message,
+      { role: "user", content: oversized },
+      { role: "user", content: request },
+    ],
+  });
+  assert.equal(harness.state.clients, 1, "the resumed turn reuses the running server");
+
+  const replay = harness.prompts()[1].params.prompt;
+  assert.equal(replay.at(-1).text, `User:\n${request}`, "the request still ends the replay");
+  assert(!replay.some((block) => block.text?.includes(oversized)), "the oversized message is dropped instead");
+  const notice = replay.find((block) => block.text?.startsWith("Earlier transcript omitted"));
+  assert(notice, "the dropped message is announced");
+  assert(notice.text.includes("Antigravity prompt limit"), "the notice names the limit");
+  const bytes = replay.reduce((total, block) => total + Buffer.byteLength(block.text ?? block.data ?? ""), 0);
+  assert(bytes <= 192 * 1024, `the replay stays under the harness cut (${bytes} bytes)`);
+  await streamModule.closeAcpConversations();
+}
+
+// A second turn for a workspace Pi is already streaming must not take over that
+// turn's conversation: it opens its own process and session instead.
+async function concurrentTurnTests() {
+  const streamModule = await jiti.import(path.join(EXT, "stream.ts"));
+  const modelsModule = await jiti.import(path.join(EXT, "models.ts"));
+  const acpModule = await jiti.import(path.join(EXT, "acp.ts"));
+  const neon = modelsModule.FALLBACK_MODELS.find((model) => model.id === "gemini-4-neon");
+  const harness = continuityHarness(streamModule, acpModule, neon, "concurrent");
+
+  const userOne = { role: "user", content: "task one" };
+  const first = await harness.turn({ systemPrompt: "Pi's rules", messages: [userOne] });
+  assert.equal(first.at(-1).message.stopReason, "stop");
+  assert.equal(harness.state.clients, 1, "the first turn starts the server");
+
+  // The workspace now has an idle conversation both turns are a continuation of.
+  // One claims it; the other must not share the session it is streaming into.
+  const assistantOne = first.at(-1).message;
+  const userA = { role: "user", content: "task A" };
+  const userB = { role: "user", content: "task B" };
+  const [a, b] = await Promise.all([
+    harness.turn({ systemPrompt: "Pi's rules", messages: [userOne, assistantOne, userA] }),
+    harness.turn({ systemPrompt: "Pi's rules", messages: [userOne, assistantOne, userB] }),
+  ]);
+  assert.equal(a.at(-1).message.stopReason, "stop", "the turn that claimed the conversation finishes");
+  assert.equal(b.at(-1).message.stopReason, "stop", "the turn that found it in use finishes");
+  assert.equal(harness.state.clients, 2, "the turn that finds the conversation in use opens its own server");
+  assert.equal(harness.newSessions().length, 2, "it opens its own session too");
+  const sent = harness.prompts().map((line) => line.params.prompt.map((block) => block.text ?? "").join("\n"));
+  assert(sent.some((text) => text === "User:\ntask A"), "the claimed conversation gets only the new message");
+  assert(
+    sent.some((text) => text.includes("User:\ntask B") && text.includes("Assistant:\nDone")),
+    "the new conversation gets the transcript it was opened with",
   );
   await streamModule.closeAcpConversations();
 }

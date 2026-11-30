@@ -231,6 +231,11 @@ function createAcpHarnessTools(options = {}) {
   }
 
   return {
+    /** The names of the harness tools an ACP session is offered. */
+    names() {
+      return available().map((tool) => tool.name);
+    },
+
     /**
      * The `mcpServers` entry of `session/new` that hands a workspace's ACP
      * session Pi's tools, or nothing when Pi has none of them registered.

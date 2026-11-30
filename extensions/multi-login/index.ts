@@ -117,6 +117,9 @@ export default function multiLogin(pi: ExtensionAPI) {
       projectScope(cwd)
         .roots.map((root: any) => root.path)
         .filter((directory: string) => directory !== cwd),
+    // The ACP model is handed the harness's own tools, so Pi's instructions
+    // name the tools this session really has.
+    harnessTools: () => harnessTools.names(),
     onToolActivity: (activity: any) => {
       const ui = activeContext?.ui;
       if (!ui?.setStatus) return;

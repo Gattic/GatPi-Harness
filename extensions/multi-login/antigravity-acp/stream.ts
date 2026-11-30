@@ -91,6 +91,8 @@ export interface AcpStreamDeps {
 	mcpServers?: () => AcpMcpServer[] | Promise<AcpMcpServer[]>;
 	/** Additional workspace directories for the session (Pi's project scope). */
 	additionalDirectories?: string[];
+	/** The harness tools Pi serves to this session over MCP, by name. */
+	harnessTools?: () => string[] | Promise<string[]>;
 	/** Reports server-side tool activity so Pi can show what the ACP agent is doing. */
 	onToolActivity?: (activity: AcpToolActivity) => void;
 }
@@ -676,6 +678,8 @@ export interface BuildPromptOptions {
 	omitSystemPrompt?: boolean;
 	/** Bytes the server accepts as one user message; defaults to the harness cap. */
 	maxBytes?: number;
+	/** The prompt's system text; defaults to Pi's own system prompt. */
+	instructions?: string;
 }
 
 /**
@@ -729,6 +733,32 @@ function blocksBytes(blocks: AcpPromptBlock[]): number {
 }
 
 /**
+ * The tool surface an ACP session really has.
+ *
+ * Pi's system prompt lists Pi's own tools, but an ACP model runs on the
+ * Antigravity harness and is handed that harness's file, shell and editing
+ * tools instead: Pi's own names call nothing here. Everything else in Pi's
+ * prompt (rules, project instructions, documentation) still applies, so the
+ * tool list is replaced rather than dropped.
+ */
+export function acpInstructions(systemPrompt: string, harnessTools: readonly string[] = []): string {
+	const lines = [
+		"Your file, shell, editing and browser tools are the Antigravity harness's own tools: they are declared in this session, and you call them by their declared names.",
+		"Pi's own tools (read, bash, edit, write, append_file, codemode, roadmap_update, gitevidence, gitverify) are not available in this session.",
+	];
+	if (harnessTools.length > 0) {
+		lines.push(
+			`Pi serves these tools to this session over the MCP server "pi", and Pi itself runs them under the same policy: ${harnessTools.join(", ")}.`,
+		);
+	}
+	lines.push("Tools declared by any other MCP server belong to that server, not to Pi.");
+	const tools = `<tools>\n${lines.join("\n")}\n</tools>`;
+	const replaced = systemPrompt.replace(/^<tools>\n[\s\S]*?\n<\/tools>$/m, () => tools);
+	if (replaced !== systemPrompt) return replaced;
+	return systemPrompt ? `${systemPrompt}\n\n${tools}` : tools;
+}
+
+/**
  * Convert Pi's transcript into ACP prompt blocks. With `maxBytes` the oldest
  * messages are dropped until the replay fits, so the server never has to cut
  * the end of the message, where the request is. `reservedBytes` is what the
@@ -774,7 +804,7 @@ function promptBlocks(
 
 export function buildPrompt(context: any, options: BuildPromptOptions = {}): AcpPromptBlock[] {
 	const messages = Array.isArray(context?.messages) ? context.messages : [];
-	const instructions = systemText(context?.systemPrompt);
+	const instructions = options.instructions ?? systemText(context?.systemPrompt);
 	return promptBlocks(
 		messages,
 		options.omitSystemPrompt ? "" : instructions,
@@ -784,9 +814,26 @@ export function buildPrompt(context: any, options: BuildPromptOptions = {}): Acp
 	);
 }
 
-function mapStopReason(reason: string): StopReason {
-	if (reason === "max_tokens" || reason === "max_turn_requests") return "length";
-	return "stop";
+/**
+ * Pi's outcome for an ACP turn.
+ *
+ * `end_turn` is a finished turn. The harness reports its own budget as
+ * `max_turn_requests`, which is an unfinished turn Pi can continue, so it maps
+ * to `length` like `max_tokens`. A `refusal` (the server reports an exhausted
+ * quota that way) and any reason Pi cannot read are not finished turns:
+ * recording them as `stop` hid the failure from the person and from Pi's retry
+ * logic.
+ */
+function stopOutcome(reason: string): { stop: "stop" | "length" } | { error: string } {
+	if (reason === "end_turn") return { stop: "stop" };
+	if (reason === "max_tokens" || reason === "max_turn_requests") return { stop: "length" };
+	if (reason === "refusal") {
+		return {
+			error:
+				"Antigravity ACP refused the turn (stop reason: refusal). The server reports a refused turn, such as an exhausted quota, and the turn did not finish.",
+		};
+	}
+	return { error: `Antigravity ACP ended the turn with an unrecognized stop reason: ${reason}` };
 }
 
 /** The server advertises `session/new` extra-directory support under agentCapabilities. */
@@ -821,6 +868,8 @@ interface AcpConversation {
 	delivered: string[];
 	/** Whether Pi's system prompt reached the session through its metadata. */
 	systemPromptAppended: boolean;
+	/** The instructions Pi gave the session; the server re-adds them to every turn. */
+	instructions: string;
 	/** The stream events of the turn in flight; the client's callbacks report to it. */
 	writer?: PiEventWriter;
 	/** Whether this turn asked Pi a question it could not answer. */
@@ -833,6 +882,12 @@ interface AcpConversation {
 
 /** Conversations a workspace keeps between Pi turns. */
 const conversations = new Map<string, AcpConversation>();
+/**
+ * Every conversation Pi has open. A concurrent turn's conversation replaces
+ * the map's entry for the workspace, so the map alone cannot say what Pi must
+ * still close.
+ */
+const liveConversations = new Set<AcpConversation>();
 
 /** Close an idle conversation; a Pi session that paused is likely to resume soon. */
 const CONVERSATION_IDLE_MS = 10 * 60 * 1_000;
@@ -874,6 +929,7 @@ function newMessages(messages: any[], deliveredCount: number): any[] {
 function closeConversation(conversation: AcpConversation): void {
 	if (conversation.idleTimer) clearTimeout(conversation.idleTimer);
 	conversation.idleTimer = undefined;
+	liveConversations.delete(conversation);
 	if (conversations.get(conversation.key) === conversation) conversations.delete(conversation.key);
 	void conversation.client.close().catch(() => undefined);
 }
@@ -893,13 +949,14 @@ function registerExitHook(): void {
 	if (exitHookRegistered) return;
 	exitHookRegistered = true;
 	process.once("exit", () => {
-		for (const conversation of conversations.values()) void conversation.client.close();
+		for (const conversation of liveConversations) void conversation.client.close();
 	});
 }
 
 /** Close every conversation Pi keeps, for a caller that is done with the provider. */
 export async function closeAcpConversations(): Promise<void> {
-	const live = [...conversations.values()];
+	const live = [...liveConversations];
+	liveConversations.clear();
 	conversations.clear();
 	await Promise.all(live.map((conversation) => conversation.client.close().catch(() => undefined)));
 }
@@ -915,10 +972,17 @@ async function openConversation(
 ): Promise<AcpConversation> {
 	const launch = await deps.resolveRuntime();
 	const mcpServers = await deps.mcpServers?.();
+	// The session's instructions are Pi's prompt with the tool list its model
+	// actually has: the harness declares that model's tools, not Pi.
+	const instructions = acpInstructions(
+		systemText((context as any)?.systemPrompt),
+		(await deps.harnessTools?.()) ?? [],
+	);
 	const conversation = {
 		key: cwd,
 		delivered: [] as string[],
 		systemPromptAppended: false,
+		instructions,
 		writer,
 		askedQuestion: false,
 		refusedCall: false,
@@ -983,9 +1047,8 @@ async function openConversation(
 			supportsAdditionalDirectories(initialized) && deps.additionalDirectories?.length
 				? deps.additionalDirectories
 				: undefined;
-		// Pi's system prompt is the server's instructions too: it belongs in the session
-		// metadata, not in the prompt, when the server says it can take it.
-		const instructions = systemText((context as any)?.systemPrompt);
+		// The session's instructions belong in its metadata, not in the prompt, when
+		// the server says it can take them.
 		const appendSystemPrompt = Boolean(instructions) && supportsSystemPromptAppend(initialized);
 		const session = await client.newSession(cwd, options.signal, {
 			...(additionalDirectories ? { additionalDirectories } : {}),
@@ -995,6 +1058,7 @@ async function openConversation(
 		});
 		conversation.sessionId = session.sessionId;
 		conversation.systemPromptAppended = appendSystemPrompt;
+		liveConversations.add(conversation);
 		registerExitHook();
 		return conversation;
 	} catch (error) {
@@ -1011,10 +1075,11 @@ export function createAcpStream(
 ): AssistantMessageEventStream {
 	const writer = new PiEventWriter(model);
 	const cwd = deps.cwd ?? options.cwd ?? process.cwd();
-	// Claim the workspace's conversation now, so a concurrent turn gets its own process.
-	const claimed = conversations.get(cwd);
-	if (claimed && !claimed.inUse) claimed.inUse = true;
-	const acquired = claimed && claimed.inUse ? claimed : undefined;
+	// Claim the workspace's conversation only when it is idle, so a concurrent turn
+	// opens its own process instead of sharing the one that is streaming.
+	const existing = conversations.get(cwd);
+	const acquired = existing && !existing.inUse ? existing : undefined;
+	if (acquired) acquired.inUse = true;
 	(async () => {
 		let conversation = acquired;
 		try {
@@ -1031,12 +1096,19 @@ export function createAcpStream(
 				conversation.writer = writer;
 				if (conversation.idleTimer) clearTimeout(conversation.idleTimer);
 				conversation.idleTimer = undefined;
-				blocks = promptBlocks(newMessages(messages, conversation.delivered.length), "");
+				blocks = promptBlocks(
+					newMessages(messages, conversation.delivered.length),
+					"",
+					REPLAY_MAX_BYTES,
+					// The server prefixes the session's appended instructions to every turn.
+					conversation.systemPromptAppended ? Buffer.byteLength(conversation.instructions) : 0,
+				);
 			} else {
 				conversation = await openConversation(model, context, options, deps, cwd, writer);
 				conversations.set(cwd, conversation);
 				blocks = buildPrompt(context, {
 					omitSystemPrompt: conversation.systemPromptAppended,
+					instructions: conversation.instructions,
 				});
 			}
 			const level = thinkingLevel(options);
@@ -1064,7 +1136,15 @@ export function createAcpStream(
 				return;
 			}
 			writer.setUsage(response.usage);
-			writer.done(mapStopReason(response.stopReason));
+			const outcome = stopOutcome(response.stopReason);
+			if ("error" in outcome) {
+				// The server ended the turn without finishing it, so its context no
+				// longer describes Pi's transcript; the next turn starts a fresh session.
+				writer.fail(new Error(outcome.error));
+				closeConversation(conversation);
+				return;
+			}
+			writer.done(outcome.stop);
 			// The session now knows every message Pi had, so the next turn sends only what follows.
 			conversation.delivered = messages.map(fingerprintMessage);
 			releaseConversation(conversation);
