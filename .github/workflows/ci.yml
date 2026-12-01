@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Native Windows. The harness runs pi itself: its tests resolve the globally linked coding-agent and
+  # start pi from it, so the GatPi checkout is built and linked first. Until the harness's own Windows
+  # milestone lands, this job states what fails rather than leaving Windows untested.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout GatPi
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Gattic/GatPi
+          path: gatpi
+
+      - name: Checkout the harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: harness
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            gatpi/package-lock.json
+            harness/package-lock.json
+
+      - name: Install GatPi dependencies
+        working-directory: gatpi
+        run: npm ci --ignore-scripts
+
+      - name: Build GatPi
+        working-directory: gatpi
+        run: npm run build
+
+      - name: Link the coding agent
+        working-directory: gatpi/packages/coding-agent
+        run: npm link
+
+      - name: Install harness dependencies
+        working-directory: harness
+        run: npm ci --ignore-scripts
+
+      - name: Lint and type check
+        working-directory: harness
+        run: npm run check:static
+
+      - name: Test
+        working-directory: harness
+        run: node --test "tests/*.test.js"
