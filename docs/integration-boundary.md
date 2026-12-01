@@ -140,10 +140,12 @@ remember(entry)
 retrieve(query, options)
 consolidate(options)
 metrics()
-persist()
+persist()        // merges this session's changes into the shared store under its lock
+apply(change)    // one put or remove asked for from outside the session, with a precondition
+service()        // { apply } for publication on the event bus; null while disabled
 ```
 
-Pi core persistence must use adapter storage, not `save()` / `load()` directly. Routine verifier evidence, file-change anchors, and assistant episodes are excluded from default hot recall; exact normalized duplicate content is rejected before insertion.
+Pi core persistence must use adapter storage, not `save()` / `load()` directly. Every session of a project saves to the same store, so `persist()` merges instead of overwriting; see "One store, several sessions" in `docs/cognitive-memory-architecture.md`. A storage that offers `revision(key)` and `withLock(key, fn, options)` (as `FileIntegrationStorage` does) lets the adapter skip the merge while nobody else wrote and make each save one step; one without them is read before every write. Routine verifier evidence, file-change anchors, and assistant episodes are excluded from default hot recall; exact normalized duplicate content is rejected before insertion.
 
 ### Canonical project memory and state governance
 

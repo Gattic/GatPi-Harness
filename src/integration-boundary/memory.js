@@ -1,7 +1,8 @@
 "use strict";
 
+const crypto = require("node:crypto");
 const path = require("node:path");
-const { CognitiveMemory, MemoryEntry } = require("../cognitive-memory");
+const { CognitiveMemory, MemoryEntry, saysTheSame } = require("../cognitive-memory");
 const { MemoryJsonStorage, NullSink, noopResult } = require("./common.js");
 const { LayeredContextMemory } = require("../layered-context");
 const managedStatePermissions = require("../managed-state-permissions");
@@ -22,31 +23,70 @@ const stateRetention = require("../state-retention");
 // so the rollout gate can distinguish slow curation from hard failures.
 const CURATION_TIMEOUT_MS = 2000;
 const DECISION_RESOLUTIONS = Object.freeze(["saved", "updated", "rejected", "review-queued"]);
+// How long a session waits for another to finish saving the project's cognitive
+// memory. A large one takes about a second to merge and rewrite, and several
+// sessions may save at once.
+const MEMORY_LOCK_TIMEOUT_MS = 10_000;
+// Audit records the store keeps.
+const AUDIT_RECORDS = 500;
 
 class CognitiveMemoryAdapter {
   constructor({ enabled = true, storage = new MemoryJsonStorage(), storageKey = "cognitive-memory", sink = new NullSink(), clock, options = {} } = {}) {
     this.enabled = enabled; this.storage = storage; this.storageKey = storageKey; this.sink = sink;
-    let saved = storage.readJson(storageKey, null);
+    // Every session of a project holds a copy of its memory, and they all save
+    // to one store. So that none writes over what another saved, a copy keeps
+    // what the store held when the two last agreed: each entry's JSON by id
+    // (`base`), the store's revision then (undefined when the copy cannot tell),
+    // and where its own audit records begin. A save takes in what the store
+    // gained since and then writes, as one step under the store's lock.
+    this.base = new Map(); this.revision = undefined; this.auditFrom = 0;
+    const before = this.storedRevision();
+    const stored = storage.readJson(storageKey, null);
+    // A store that changed while it was read, or that is there and cannot be read, is read again by the first save.
+    if (before === this.storedRevision() && (stored || before === null)) this.revision = before;
     let hydrationChanged = false;
-    if (saved) {
-      const sanitized = sanitizeManagedState(saved);
-      saved = sanitized.value;
-      hydrationChanged = sanitized.changed;
-    }
+    const saved = stored ? sanitizeManagedState(stored) : null;
+    if (saved?.changed) hydrationChanged = true;
     this.memory = new CognitiveMemory({ clock, ...(options || {}) });
     if (saved) {
-      this.memory.lastConsolidatedAt = saved.lastConsolidatedAt || 0;
-      this.memory.audit = saved.audit || [];
+      this.memory.lastConsolidatedAt = saved.value.lastConsolidatedAt || 0;
+      this.memory.audit = saved.value.audit || [];
+      this.auditFrom = this.memory.audit.length;
       // Hydrate trusted persisted entries directly. Re-validating each entry via
       // remember() is O(n^2) because duplicate/contradiction checks scan all
       // existing memories; this made /reload take seconds as local memory grew.
-      for (const item of saved.entries || []) {
+      for (const item of saved.value.entries || []) {
         const entry = item instanceof MemoryEntry ? item : new MemoryEntry(item, clock);
         if (entry.content !== item.content) hydrationChanged = true;
         this.memory.entries.set(entry.id, entry);
       }
+      for (const item of stored.entries || []) if (item && typeof item.id === "string") this.base.set(item.id, JSON.stringify(item));
       if (this.enabled && hydrationChanged) this.persist();
     }
+  }
+  // The store's revision, or undefined for a storage that cannot say: this copy then reads the store before every write.
+  storedRevision() { return typeof this.storage.revision === "function" ? this.storage.revision(this.storageKey) : undefined; }
+  // Runs `fn` while no other process reads the store to change it.
+  exclusive(fn) { return typeof this.storage.withLock === "function" ? this.storage.withLock(this.storageKey, fn, { timeoutMs: MEMORY_LOCK_TIMEOUT_MS }) : fn(); }
+  // Takes in what other writers stored since this copy last agreed with the store. Call with the store locked.
+  pull() {
+    const revision = this.storedRevision();
+    if (revision !== undefined && revision === this.revision) return;
+    const stored = this.storage.readJson(this.storageKey, null);
+    // A store that is missing or cannot be read says nothing of what others did: this copy stays whole and replaces it.
+    if (!stored || !Array.isArray(stored.entries)) return;
+    const result = this.memory.absorb({ ...stored, audit: sanitizeManagedState(stored.audit || []).value }, this.base, this.auditFrom);
+    this.base = result.base; this.revision = revision; this.auditFrom = Array.isArray(stored.audit) ? stored.audit.length : 0;
+    if (result.adopted || result.merged || result.removed || result.folded) this.sink.emit({ type: "memory.absorb", adopted: result.adopted, merged: result.merged, removed: result.removed, folded: result.folded });
+  }
+  // Writes this copy as the store. Call with the store locked, after pull().
+  write() {
+    const base = new Map(); const entries = [];
+    for (const entry of this.memory.entries.values()) { const json = entry.toJSON(); entries.push(json); base.set(entry.id, JSON.stringify(json)); }
+    // The revision comes first so that no two writes begin alike (see storage.revision).
+    this.storage.writeJson(this.storageKey, { version: 1, revision: crypto.randomUUID(), lastConsolidatedAt: this.memory.lastConsolidatedAt, entries, audit: this.memory.audit.slice(-AUDIT_RECORDS) });
+    this.base = base; this.revision = this.storedRevision(); this.auditFrom = this.memory.audit.length;
+    return { enabled: true, key: this.storageKey, entries: entries.length };
   }
   remember(entry) { if (!this.enabled) return noopResult("memory.remember"); const r = this.memory.remember(entry); this.sink.emit({ type: "memory.remember", accepted: r.accepted, id: r.entry?.id }); return r; }
   retrieve(query, options) { if (!this.enabled) return { ...noopResult("memory.retrieve"), entries: [], observations: {} }; return this.memory.retrieve(query, options); }
@@ -65,7 +105,67 @@ class CognitiveMemoryAdapter {
   removeWhere(predicate, reason = "removed") { if (!this.enabled) return noopResult("memory.removeWhere"); const removed = []; for (const entry of Array.from(this.memory.entries.values())) if (predicate(entry)) { this.memory.entries.delete(entry.id); removed.push({ id: entry.id, type: entry.type, title: entry.title, reason }); } if (removed.length) this.memory.audit.push({ at: Date.now(), action: "removeWhere", removed }); return { removed }; }
   consolidate(options) { if (!this.enabled) return noopResult("memory.consolidate"); const r = this.memory.consolidate(options); this.sink.emit({ type: "memory.consolidate", decisions: r.decisions?.length || 0, skipped: r.skipped }); return r; }
   metrics() { return this.enabled ? this.memory.metrics() : noopResult("memory.metrics"); }
-  persist() { if (!this.enabled) return noopResult("memory.persist"); const data = { version: 1, lastConsolidatedAt: this.memory.lastConsolidatedAt, entries: Array.from(this.memory.entries.values()).map((e) => e.toJSON()), audit: this.memory.audit.slice(-500) }; this.storage.writeJson(this.storageKey, data); return { enabled: true, key: this.storageKey, entries: data.entries.length }; }
+  // Saves this copy: what other sessions stored since it last looked is taken in
+  // first, so a save adds to the store and never undoes theirs.
+  persist() {
+    if (!this.enabled) return noopResult("memory.persist");
+    try { return this.exclusive(() => { this.pull(); return this.write(); }); }
+    catch (error) {
+      if (error?.code !== "STORAGE_LOCK_TIMEOUT") throw error;
+      // Another process holds the store for longer than a save should wait. Nothing is lost: this copy keeps its changes for the next save.
+      this.sink.emit({ type: "memory.persist", persisted: false, reason: "locked" });
+      return { enabled: true, key: this.storageKey, persisted: false, reason: "locked" };
+    }
+  }
+  /**
+   * Makes one change asked for from outside the session (a person editing the
+   * project's memory), in the store and in this copy as one step:
+   *
+   *   { kind: "put", entry, replaces }   keeps `entry` under its id; `replaces` is the
+   *                                      updatedAt of the entry it takes the place of,
+   *                                      or null when there must be none
+   *   { kind: "remove", id, updatedAt }  removes the entry that was last updated then
+   *
+   * The entry must still be what the change was made for: otherwise this throws
+   * and changes nothing. A change that is already in the store (another session
+   * of the project was asked first) only brings this copy up to date.
+   */
+  apply(change) {
+    if (!this.enabled) throw new Error("cognitive memory is disabled");
+    const put = change?.kind === "put" && change.entry && typeof change.entry === "object" && typeof change.entry.id === "string" && change.entry.id !== "" && (change.replaces === null || Number.isFinite(change.replaces));
+    const remove = change?.kind === "remove" && typeof change.id === "string" && Number.isFinite(change.updatedAt);
+    if (!put && !remove) throw new Error("unknown memory change");
+    const wanted = put ? new MemoryEntry(change.entry, this.memory.clock) : null;
+    const id = put ? wanted.id : change.id;
+    let outcome;
+    try {
+      outcome = this.exclusive(() => {
+        this.pull();
+        const current = this.memory.entries.get(id);
+        if (put ? current && saysTheSame(current.toJSON(), wanted.toJSON()) : !current) return { applied: false, id };
+        const expected = put ? change.replaces : change.updatedAt;
+        if (expected === null && current) throw new Error(`memory ${id} already exists`);
+        if (expected !== null && !current) throw new Error(`memory ${id} is no longer there`);
+        if (expected !== null && current.updatedAt !== expected) throw new Error(`memory ${id} changed since it was read`);
+        if (put) {
+          this.memory.entries.set(id, wanted);
+          this.memory.audit.push({ at: this.memory.clock(), action: current ? "update" : "remember", id, type: wanted.type, provenance: wanted.provenance });
+        } else {
+          this.memory.entries.delete(id);
+          this.memory.audit.push({ at: this.memory.clock(), action: "removeWhere", removed: [{ id, type: current.type, title: current.title, reason: "removed by the user" }] });
+        }
+        this.write();
+        return { applied: true, id };
+      });
+    } catch (error) {
+      if (error?.code === "STORAGE_LOCK_TIMEOUT") throw new Error("the project's memory is being saved by another session; try again");
+      throw error;
+    }
+    this.sink.emit({ type: "memory.apply", kind: change.kind, id, applied: outcome.applied });
+    return outcome;
+  }
+  // What an extension outside the boundary may do to the memory: null while the memory is off.
+  service() { return this.enabled ? Object.freeze({ apply: (change) => this.apply(change) }) : null; }
 }
 
 class StateInventoryAdapter {

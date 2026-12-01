@@ -7,6 +7,8 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 
 const DEFAULT_MAX_JSON_BYTES = 64 * 1024 * 1024;
+// How much of a stored value its revision token covers.
+const REVISION_HEAD_BYTES = 512;
 const NO_FOLLOW = fs.constants.O_NOFOLLOW || 0;
 const DIRECTORY_ONLY = fs.constants.O_DIRECTORY || 0;
 
@@ -141,7 +143,9 @@ const DIAGNOSTIC_POLICIES = Object.freeze({
   memory: { maxBytes: 2 * 1024 * 1024, maxRecords: 2000, maxAgeMs: 30 * 86400000 },
 });
 const diagnosticState = new Map();
-function withStorageLock(file, fn) {
+// `timeoutMs` is how long to wait for another process to release the lock; a
+// store that takes long to rewrite needs more than the default.
+function withStorageLock(file, fn, { timeoutMs = 2000 } = {}) {
   const lock = `${file}.lock`;
   const claim = `${lock}.${process.pid}.${crypto.randomUUID()}`;
   const identity = writePrivateExclusive(claim, JSON.stringify({ pid: process.pid }));
@@ -171,7 +175,7 @@ function withStorageLock(file, fn) {
           }
           if (probe.code !== "EPERM") throw probe;
         }
-        if (Date.now() - started >= 2000) throw new Error("diagnostic storage lock timeout");
+        if (Date.now() - started >= timeoutMs) throw Object.assign(new Error("diagnostic storage lock timeout"), { code: "STORAGE_LOCK_TIMEOUT" });
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
     }
@@ -288,6 +292,35 @@ class FileIntegrationStorage {
   chunkDirPath(key) { return path.join(this.chunkRootPath(), safeKey(key)); }
   jsonlPath(key) { return path.join(this.root, `${safeKey(key)}.jsonl`); }
   ensure(file) { ensurePrivateDir(path.dirname(file)); }
+  // A token that differs whenever the JSON stored under `key` was rewritten, by
+  // this process or another; null when nothing is stored. A caller that keeps a
+  // copy in memory compares it to know whether the copy is still what the store
+  // holds, without reading the store. Every write installs a new file, but a
+  // file's identity and times can repeat when writes follow each other within a
+  // clock tick, so the token also covers how the value starts: a value that
+  // begins with something its writer never repeats always has a token of its own.
+  revision(key) {
+    try {
+      // The manifest names the hash of everything the parts hold.
+      return `chunks:${crypto.createHash("sha1").update(readPrivateFile(this.chunkManifestPath(key))).digest("hex")}`;
+    } catch (error) { if (error?.code !== "ENOENT") throw error; }
+    let fd;
+    try {
+      const openedPath = openValidated(this.jsonPath(key), "file");
+      fd = openedPath.fd;
+      const head = Buffer.alloc(REVISION_HEAD_BYTES);
+      const read = fs.readSync(fd, head, 0, head.length, 0);
+      const stat = fs.fstatSync(fd, { bigint: true });
+      return `file:${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${crypto.createHash("sha1").update(head.subarray(0, read)).digest("hex")}`;
+    } catch (error) {
+      if (error?.code === "ENOENT") return null;
+      throw error;
+    } finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  // Runs `fn` while no other process holds the lock of `key`: a read of the
+  // stored JSON followed by a write of it is then one step for every process
+  // that takes the lock.
+  withLock(key, fn, options) { return withStorageLock(this.jsonPath(key), fn, options); }
   readChunkedJson(key) {
     let manifest;
     try { manifest = JSON.parse(readPrivateFile(this.chunkManifestPath(key)).toString("utf8")); }

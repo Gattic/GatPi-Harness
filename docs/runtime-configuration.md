@@ -293,7 +293,7 @@ Environment variables:
 ```text
 PI_COGNITIVE_AUTOMATION=0              disable the reasoning runtime extension compatibility wrapper
 PI_COGNITIVE_STORAGE_ROOT=/tmp/pi-state override the runtime-state root (primarily for isolated smoke tests)
-PI_COGNITIVE_MEMORY_ENABLED=0          disable cognitive memory adapter
+PI_COGNITIVE_MEMORY_ENABLED=0          disable cognitive memory adapter (and its `cognitive-memory:service` event)
 PI_COGNITIVE_CONTEXT_ENABLED=0         disable layered context adapter
 PI_COGNITIVE_ANCHORING_ENABLED=0       disable semantic anchoring/diff adapter
 PI_COGNITIVE_ENTROPY_ENABLED=0         disable entropy adapter

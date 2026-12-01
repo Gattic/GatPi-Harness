@@ -1,0 +1,15 @@
+"use strict";
+// One session of a project among several: it remembers something, recalls the
+// entry they all share, and saves, `count` times over.
+const { CognitiveMemoryAdapter } = require("../../src/integration-boundary");
+const { FileIntegrationStorage } = require("../../src/file-integration-storage");
+const [root, label, count, startAt] = process.argv.slice(2);
+const adapter = new CognitiveMemoryAdapter({ storage: new FileIntegrationStorage(root) });
+const wait = Number(startAt) - Date.now(); if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+for (let turn = 0; turn < Number(count); turn++) {
+  const remembered = adapter.remember({ type: "episodic", title: `${label} ${turn}`, content: `Session ${label} finished step ${label}-${turn} of its own work.`, verification: "inferred" });
+  if (!remembered.accepted) throw new Error(`rejected: ${remembered.validation.reasons.join("; ")}`);
+  adapter.findWhere((entry) => entry.title === "Shared", 1)[0].touch();
+  if (adapter.persist().persisted === false) throw new Error("the save was put off");
+}
+process.stdout.write("saved");
