@@ -804,7 +804,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         await roleVerifyDefinition.execute("verify-clean-env", { commandId: "check-all" }, undefined, undefined, { cwd: process.cwd() });
         assert.equal(sidecarExecCalls.at(-1).command, "env");
         assert(sidecarExecCalls.at(-1).args.includes("PI_ROLE_SIDECAR=") && sidecarExecCalls.at(-1).args.includes("PI_SUBAGENT_RPC_DEPTH="), "repository checks run without inheriting active sidecar or nested-RPC state");
-        assert.deepEqual(sidecarExecCalls.at(-1).args.slice(-2), ["bash", "scripts/check-all.sh"]);
+        assert.deepEqual(sidecarExecCalls.at(-1).args.slice(-2), ["node", "scripts/check-all.mjs"]);
         const beforeProvider = sidecar.hooks.find((hook) => hook.event === "before_provider_request").handler;
         let mismatchAborted = 0;
         await assert.rejects(() => beforeProvider({ payload: {} }, { model: { provider: "provider", id: "role-test" }, thinkingLevel: "low", abort: () => { mismatchAborted += 1; } }), /role inference policy mismatch/);

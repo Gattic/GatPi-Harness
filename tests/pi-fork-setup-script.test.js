@@ -5,8 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpFixture } from "./helpers/tmp-fixture.js";
 
-const setupScript = fileURLToPath(new URL("../scripts/setup-pi-fork.sh", import.meta.url));
-const driftScript = fileURLToPath(new URL("../scripts/check-pi-drift.sh", import.meta.url));
+const setupScript = fileURLToPath(new URL("../scripts/setup-pi-fork.mjs", import.meta.url));
+const driftScript = fileURLToPath(new URL("../scripts/check-pi-drift.mjs", import.meta.url));
+const libraryPath = fileURLToPath(new URL("../scripts/lib/harness.mjs", import.meta.url));
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, { encoding: "utf8", ...options });
@@ -14,9 +15,9 @@ function run(command, args, options = {}) {
   return result;
 }
 
-const syntax = spawnSync("bash", ["-n", setupScript], { encoding: "utf8" });
+const syntax = spawnSync(process.execPath, ["--check", setupScript], { encoding: "utf8" });
 assert.equal(syntax.status, 0, syntax.stderr || syntax.stdout);
-const help = spawnSync("bash", [setupScript, "--help"], { encoding: "utf8" });
+const help = spawnSync(process.execPath, [setupScript, "--help"], { encoding: "utf8" });
 assert.equal(help.status, 0, help.stderr || help.stdout);
 assert.match(help.stdout, /--check/);
 assert.match(help.stdout, /--skip-deps/);
@@ -48,10 +49,10 @@ try {
 
   fs.mkdirSync(path.join(harnessRoot, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(harnessRoot, "config"), { recursive: true });
-  fs.copyFileSync(setupScript, path.join(harnessRoot, "scripts", "setup-pi-fork.sh"));
-  fs.copyFileSync(driftScript, path.join(harnessRoot, "scripts", "check-pi-drift.sh"));
-  fs.chmodSync(path.join(harnessRoot, "scripts", "setup-pi-fork.sh"), 0o755);
-  fs.chmodSync(path.join(harnessRoot, "scripts", "check-pi-drift.sh"), 0o755);
+  fs.mkdirSync(path.join(harnessRoot, "scripts", "lib"), { recursive: true });
+  fs.copyFileSync(libraryPath, path.join(harnessRoot, "scripts", "lib", "harness.mjs"));
+  fs.copyFileSync(setupScript, path.join(harnessRoot, "scripts", "setup-pi-fork.mjs"));
+  fs.copyFileSync(driftScript, path.join(harnessRoot, "scripts", "check-pi-drift.mjs"));
   fs.writeFileSync(
     path.join(harnessRoot, "config", "pi-fork.env"),
     [
@@ -127,7 +128,7 @@ exit 2
     PI_SOURCE_ROOT: "",
     PI_SETUP_CONFIG_FILE: "",
   };
-  const script = path.join(harnessRoot, "scripts", "setup-pi-fork.sh");
+  const script = path.join(harnessRoot, "scripts", "setup-pi-fork.mjs");
   const nodeWithoutZstdBin = path.join(tmp, "node-without-zstd", "bin");
   const nodeWithoutZstd = path.join(nodeWithoutZstdBin, "node");
   fs.mkdirSync(nodeWithoutZstdBin, { recursive: true });
@@ -145,7 +146,7 @@ exit 1
 `,
   );
   fs.chmodSync(nodeWithoutZstd, 0o755);
-  const zstdPreflight = spawnSync("bash", [script, "--check"], {
+  const zstdPreflight = spawnSync(process.execPath, [script, "--check"], {
     cwd: harnessRoot,
     env: { ...env, PATH: `${nodeWithoutZstdBin}:${env.PATH}` },
     encoding: "utf8",
@@ -153,7 +154,7 @@ exit 1
   assert.equal(zstdPreflight.status, 1);
   assert.match(zstdPreflight.stderr, /Node v23\.7\.0 lacks zlib\.createZstdDecompress required by Pi/);
 
-  const hydrationFailure = spawnSync("bash", [script], {
+  const hydrationFailure = spawnSync(process.execPath, [script], {
     cwd: harnessRoot,
     env: { ...env, FAKE_NPM_FAIL_HYDRATE: "1" },
     encoding: "utf8",
@@ -169,7 +170,7 @@ exit 1
   assert.doesNotMatch(failedCalls, /run build:offline/);
 
   fs.writeFileSync(fakeNpmLog, "");
-  const apply = spawnSync("bash", [script], { cwd: harnessRoot, env, encoding: "utf8" });
+  const apply = spawnSync(process.execPath, [script], { cwd: harnessRoot, env, encoding: "utf8" });
   assert.equal(apply.status, 0, `setup should succeed:\n${apply.stdout}\n${apply.stderr}`);
   assert.match(apply.stdout, /Hydrating generated Pi model data/);
   assert.match(apply.stdout, /Pi fork setup complete/);
@@ -201,7 +202,7 @@ exit 1
   });
   run("git", ["push", "origin", "main"], { cwd: harnessUpdater });
 
-  const update = spawnSync("bash", [script, "--skip-deps"], { cwd: harnessRoot, env, encoding: "utf8" });
+  const update = spawnSync(process.execPath, [script, "--skip-deps"], { cwd: harnessRoot, env, encoding: "utf8" });
   assert.equal(update.status, 0, `update should succeed:\n${update.stdout}\n${update.stderr}`);
   assert.match(update.stdout, /Fast-forwarding pi-harness/);
   assert.match(update.stdout, /Restarting the updated setup script/);
@@ -212,18 +213,18 @@ exit 1
   const skipDepsTool = path.join(sourceRoot, "node_modules", ".bin", "tsc");
   const skipDepsToolBody = fs.readFileSync(skipDepsTool);
   fs.rmSync(skipDepsTool);
-  const missingDeps = spawnSync("bash", [script, "--skip-deps"], { cwd: harnessRoot, env, encoding: "utf8" });
+  const missingDeps = spawnSync(process.execPath, [script, "--skip-deps"], { cwd: harnessRoot, env, encoding: "utf8" });
   assert.equal(missingDeps.status, 1, `missing dependencies should be rejected:\n${missingDeps.stdout}\n${missingDeps.stderr}`);
   assert.match(missingDeps.stderr, /--skip-deps requested but Pi dependencies are missing: node_modules\/\.bin\/tsc/);
   fs.writeFileSync(skipDepsTool, skipDepsToolBody);
   fs.chmodSync(skipDepsTool, 0o755);
 
-  const check = spawnSync("bash", [script, "--check"], { cwd: harnessRoot, env, encoding: "utf8" });
+  const check = spawnSync(process.execPath, [script, "--check"], { cwd: harnessRoot, env, encoding: "utf8" });
   assert.equal(check.status, 0, `check should succeed:\n${check.stdout}\n${check.stderr}`);
   assert.match(check.stdout, /Pi fork setup check passed/);
 
   fs.writeFileSync(path.join(sourceRoot, "dirty.txt"), "dirty\n");
-  const dirty = spawnSync("bash", [script, "--check"], { cwd: harnessRoot, env, encoding: "utf8" });
+  const dirty = spawnSync(process.execPath, [script, "--check"], { cwd: harnessRoot, env, encoding: "utf8" });
   assert.equal(dirty.status, 1, `dirty checkout should be rejected:\n${dirty.stdout}\n${dirty.stderr}`);
   assert.match(dirty.stderr, /Pi fork has uncommitted files/);
 } finally {

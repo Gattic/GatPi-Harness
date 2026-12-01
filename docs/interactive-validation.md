@@ -50,7 +50,7 @@ Latest validation: 2026-05-19, Pi `0.74.1`, `tmux`-driven real TUI session. Stab
 | `/reasoning-clear-resolved-validation` | Passed; removes stale `Automatic verification failed` procedural memory for `tests/hermes-memory-lifecycle.test.js` when superseded by later full validation and records a verified `Full validation passed` memory. |
 | `/reasoning-prune 30` | Passed in final stabilization validation; protected verifier/failure/decision artifacts preserved. |
 | `scripts/check-reasoning-tui-injection.sh` | Passed; starts a real Pi TUI under tmux and verifies `/reasoning-version` plus `/reasoning-self-test` observe adapter availability, runtime banner rendering, architecture memory dedupe, and scratchpad non-exposure. |
-| `scripts/check-all.sh` | Passed after stabilization checkpoint; includes tests, extension smoke, reasoning TUI injection smoke, project setup checks, and Hermes regression. |
+| `scripts/check-all.mjs` | Passed after stabilization checkpoint; includes tests, extension smoke, reasoning TUI injection smoke, project setup checks, and Hermes regression. |
 | prompt latency investigation | Fixed in `reasoning-runtime-2026-05-19.6`; root cause was synchronous `memory.consolidate({ force: true })` on `message_end` over hundreds of memory entries, compounded by accidentally stored encrypted thinking payloads. Auto consolidation is now opt-in and private assistant memory cleanup is available through `/reasoning-clear-private-memory`. |
 | `/reload` latency investigation | Fixed in `reasoning-runtime-2026-05-19.7`; root cause was `CognitiveMemoryAdapter` rehydrating persisted memory through `remember()`, causing O(n²) duplicate/contradiction validation during extension startup. Persisted entries now hydrate directly as trusted local state. Local boundary creation dropped from ~7400ms to ~38ms. |
 | prompt hot-path profiling | Improved in `reasoning-runtime-2026-05-19.8`; objective memory dedupe now uses cheap adapter scans instead of scored retrieval, objective sync is idempotent across `input`/`before_agent_start`, and stale-state cleanup is limited to startup/manual cleanup instead of every prompt. Existing objective sync dropped from ~60-110ms to sub-3ms in local profiling. |
@@ -62,7 +62,7 @@ Latest validation: 2026-05-19, Pi `0.74.1`, `tmux`-driven real TUI session. Stab
 
 ## Notes
 
-- Initial install produced duplicate Hermes extension loading (`hermes-memory` and `hermes-memory.ts`) because the legacy global file still existed. `scripts/install-project-extensions.sh` now removes legacy copied Hermes entries and configures Pi's global settings to load harness extension source directories.
+- Initial install produced duplicate Hermes extension loading (`hermes-memory` and `hermes-memory.ts`) because the legacy global file still existed. `scripts/install-project-extensions.mjs` now removes legacy copied Hermes entries and configures Pi's global settings to load harness extension source directories.
 - A second TUI validation at that time confirmed the then-minimal extension list. Current operation intentionally loads the full harness extension set from `~/.pi/agent/settings.json`.
 
 - Hermes recall included old durable notes about role-specialized orchestration and `runtime.arch.coordinate is not a function`; corrective Hermes durable memory now records `src/reasoning-runtime.js` as canonical and `src/cognitive-architecture.js` as compatibility-only. `OrchestrationAdapter.coordinate()` is compatibility-only and creates scaffold artifacts.

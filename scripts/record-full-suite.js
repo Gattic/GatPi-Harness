@@ -2,7 +2,7 @@
 "use strict";
 
 // Runs the deterministic suite in the same order and with the same per-file
-// command as scripts/check-all.sh, then writes a revision-bound record so the
+// command as scripts/check-all.mjs, then writes a revision-bound record so the
 // rollout gate can prove which implementation produced which results.
 
 const fs = require("node:fs");
@@ -36,8 +36,8 @@ for (const name of files) {
 }
 
 const staticChecks = [];
-for (const script of ["scripts/check-hermes-static.sh"]) {
-  const result = run("bash", [path.join(root, script)]);
+for (const script of ["scripts/check-hermes-static.mjs"]) {
+  const result = run(process.execPath, [path.join(root, script)]);
   staticChecks.push({ command: script, ok: result.ok, exitCode: result.exitCode, durationMs: result.durationMs });
   if (!result.ok) { failed += 1; process.stderr.write(`FAIL ${script}\n${result.output}\n`); }
 }

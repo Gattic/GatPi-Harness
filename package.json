@@ -11,9 +11,11 @@
   },
   "homepage": "https://github.com/Gattic/GatPi-Harness",
   "scripts": {
-    "lint": "eslint .pi/extensions extensions src/file-integration-storage.js src/state-retention.js src/shell-policy.js src/test-selection.js src/extension-import-policy.js src/extension-settings.js src/extension-args.js src/extension-opportunity-reviews-store.js src/experiment-ledger.js src/debug-ledger.js src/provider-result-rendering.js src/tool-output-bounds.js src/project-scope.js src/policy-mode.js src/policy-approval.js src/acp-permission-policy.js src/acp-permission-gate.js src/acp-client-tools.js src/acp-harness-tools.js src/acp-harness-tools-stdio.js src/registered-tools.js --max-warnings 0",
-    "typecheck": "tsc --noEmit",
-    "check:static": "npm run lint && npm run typecheck"
+    "lint": "node scripts/check-lint.mjs",
+    "typecheck": "node scripts/check-types.mjs",
+    "check:static": "npm run lint && npm run typecheck",
+    "check": "node scripts/check-all.mjs",
+    "refresh": "node scripts/pi-harness-refresh.mjs"
   },
   "devDependencies": {
     "@types/node": "22.20.5",

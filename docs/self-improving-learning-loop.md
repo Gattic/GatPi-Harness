@@ -174,7 +174,7 @@ Each outcome should be small, public, redacted, and evidence-linked:
     "status": "succeeded|failed|blocked|unknown",
     "evidenceLevel": "none|claim|tool-output|verification|full-check",
     "verificationOk": true,
-    "commands": ["bash scripts/check-all.sh"],
+    "commands": ["node scripts/check-all.mjs"],
     "toolErrors": 0,
     "policyBlocks": 0,
     "privacyFindings": 0,
@@ -592,8 +592,8 @@ node tests/learning-loop.test.js
 node tests/learning-loop-coordinator.test.js
 node tests/productization-extensions.test.js
 node tests/tool-surface-router.test.js
-scripts/check-extensions-smoke.sh
-bash scripts/check-all.sh
+node scripts/check-extensions-smoke.mjs
+node scripts/check-all.mjs
 ```
 
 ## Historical proposal seeds

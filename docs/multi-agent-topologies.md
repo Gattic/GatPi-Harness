@@ -387,7 +387,7 @@ Trace events are emitted through the existing trace adapter/runtime with names s
 
 ## Testing
 
-Deterministic tests use injected `agentExecutor` functions and fake tools/memory. See `tests/multi-agent-topologies.test.js`, `tests/topology-policy-conformance.test.js`, and `tests/parallel-evidence-benchmark.test.js`. Run the fixed orchestration comparison with `node scripts/benchmark-parallel-evidence-topology.js`; it measures evidence-category coverage, seeded contradiction/gap detection, unsupported accepted claims, safety, and reducer parity without claiming live model quality. Promotion fixtures and bars are exercised by `node tests/role-runtime-benchmark.test.js` and `node scripts/benchmark-role-runtime.js --fixture-only`. Live command-path validation is available with `scripts/check-topology-tui.sh` and is included in `PI_CHECK_TUI=1 scripts/check-all.sh`.
+Deterministic tests use injected `agentExecutor` functions and fake tools/memory. See `tests/multi-agent-topologies.test.js`, `tests/topology-policy-conformance.test.js`, and `tests/parallel-evidence-benchmark.test.js`. Run the fixed orchestration comparison with `node scripts/benchmark-parallel-evidence-topology.js`; it measures evidence-category coverage, seeded contradiction/gap detection, unsupported accepted claims, safety, and reducer parity without claiming live model quality. Promotion fixtures and bars are exercised by `node tests/role-runtime-benchmark.test.js` and `node scripts/benchmark-role-runtime.js --fixture-only`. Live command-path validation is available with `scripts/check-topology-tui.sh` and is included in `PI_CHECK_TUI=1 scripts/check-all.mjs`.
 
 ## Workspace and patch transfer
 

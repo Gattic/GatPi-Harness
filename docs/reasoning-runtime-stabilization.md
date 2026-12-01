@@ -41,7 +41,7 @@ Final stabilization validation should include:
 /reasoning-clear-resolved-validation
 /reasoning-prune 30
 /reasoning-debug-context
-scripts/check-all.sh
+node scripts/check-all.mjs
 ```
 
-Expected result: `/reasoning-self-test` reports `ok: true`, `architectureSemanticMemoryDeduped: true`, and no scratchpad exposure; `scripts/check-all.sh` reports `all checks passed`.
+Expected result: `/reasoning-self-test` reports `ok: true`, `architectureSemanticMemoryDeduped: true`, and no scratchpad exposure; `scripts/check-all.mjs` reports `all checks passed`.

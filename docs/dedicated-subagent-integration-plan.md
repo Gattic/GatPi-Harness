@@ -384,7 +384,7 @@ These are proposed new/extended tests, not claims that they currently pass.
 | G9 Domains | Positive/negative proof, binary-analysis and 3D asset fixtures; unavailable toolchain and subjective approval stay blocked, not passed. |
 | G10 Product integration | Boundary source tests, exact enabled/disabled command behavior, roadmap reconciliation, final combined-tree checks and approved field protocol. |
 
-Canonical regression entry point is `scripts/check-all.sh`; extended subagent/topology TUI checks are conditional on `PI_CHECK_TUI=1`. Select affected checks through `test_runner infer`, run narrow tests first, then relevant integration/full gates. Bind final `gitverify` evidence before any implementation readiness/commit claim. Use managed background execution for long suites. No tests were run merely to write this plan.
+Canonical regression entry point is `scripts/check-all.mjs`; extended subagent/topology TUI checks are conditional on `PI_CHECK_TUI=1`. Select affected checks through `test_runner infer`, run narrow tests first, then relevant integration/full gates. Bind final `gitverify` evidence before any implementation readiness/commit claim. Use managed background execution for long suites. No tests were run merely to write this plan.
 
 ### Existing failures and experiments are constraints on interpretation
 

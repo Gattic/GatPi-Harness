@@ -84,12 +84,12 @@ The normal harness refresh installs the pinned Redis client (`src/pi-queue/`,
 ioredis only):
 
 ```bash
-scripts/pi-harness-refresh.sh --extensions --no-check
+node scripts/pi-harness-refresh.mjs --extensions --no-check
 # then restart Pi or /reload
 ```
 
 A development worktree can install just the client with
-`scripts/setup-pi-queue.sh` (and `--check`). Installing or loading the
+`scripts/setup-pi-queue.mjs` (and `--check`). Installing or loading the
 extension never connects to Redis; the first queued request does.
 
 Each machine also needs its own client credentials (step 2 below).
@@ -122,10 +122,10 @@ password; rotating it means updating `users.acl` and every `connection.env`.
 ```bash
 node tests/pi-queue-adapter.test.js   # configuration, fail-closed behavior, no secret leakage
 node tests/extension-load.test.js     # extension registration and the local wrapper
-scripts/check-pi-queue.sh             # FIFO, limit, reconnect/stall recovery, cancellation, leases, persistence
-PI_CHECK_QUEUE=1 scripts/check-all.sh # include the queue gate in the full gate
+node scripts/check-pi-queue.mjs             # FIFO, limit, reconnect/stall recovery, cancellation, leases, persistence
+PI_CHECK_QUEUE=1 scripts/check-all.mjs # include the queue gate in the full gate
 ```
 
-`scripts/check-pi-queue.sh` needs Docker and the pinned Redis image cached
+`scripts/check-pi-queue.mjs` needs Docker and the pinned Redis image cached
 locally. It creates and removes its own loopback-only container and never reads
 production credentials.

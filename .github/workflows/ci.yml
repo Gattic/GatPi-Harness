@@ -59,4 +59,4 @@ jobs:
 
       - name: Test
         working-directory: harness
-        run: node --test "tests/*.test.js"
+        run: node --test tests

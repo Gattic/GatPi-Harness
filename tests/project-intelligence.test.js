@@ -13,9 +13,9 @@ fs.writeFileSync(path.join(tmp, "src", "alpha.js"), "export function alpha() { r
 fs.writeFileSync(path.join(tmp, "src", "tool.py"), "def tool():\n    return 1\n");
 fs.writeFileSync(path.join(tmp, "src", "reasoning-runtime.js"), "module.exports = {};\n");
 fs.writeFileSync(path.join(tmp, "src", "skill-synthesis.js"), "module.exports = {};\n");
-fs.writeFileSync(path.join(tmp, "scripts", "bootstrap-new-machine.sh"), "#!/usr/bin/env bash\nexit 0\n");
-fs.writeFileSync(path.join(tmp, "scripts", "install-agent-skills.sh"), "#!/usr/bin/env bash\nexit 0\n");
-fs.writeFileSync(path.join(tmp, "scripts", "pi-harness-refresh.sh"), "#!/usr/bin/env bash\nexit 0\n");
+fs.writeFileSync(path.join(tmp, "scripts", "bootstrap-new-machine.mjs"), "process.exit(0);\n");
+fs.writeFileSync(path.join(tmp, "scripts", "install-agent-skills.mjs"), "process.exit(0);\n");
+fs.writeFileSync(path.join(tmp, "scripts", "pi-harness-refresh.mjs"), "process.exit(0);\n");
 fs.writeFileSync(path.join(tmp, "tests", "alpha.test.js"), "const assert = require('assert');\n");
 fs.writeFileSync(path.join(tmp, "tests", "test_tool.py"), "def test_tool():\n    assert True\n");
 fs.writeFileSync(path.join(tmp, "tests", "reasoning-runtime.test.js"), "// fixture\n");
@@ -36,8 +36,8 @@ assert.deepEqual(pythonVerifier.args.slice(0, 2), ["-m", "py_compile"]);
 assert.ok(pythonVerifier.artifacts.includes("src/tool.py"));
 assert.equal(pythonVerifier.automatic, true);
 const focusedTestBySource = {
-  "scripts/install-agent-skills.sh": "tests/install-agent-skills.test.js",
-  "scripts/pi-harness-refresh.sh": "tests/pi-harness-refresh-script.test.js",
+  "scripts/install-agent-skills.mjs": "tests/install-agent-skills.test.js",
+  "scripts/pi-harness-refresh.mjs": "tests/pi-harness-refresh-script.test.js",
   "src/reasoning-runtime.js": "tests/reasoning-runtime.test.js",
   "src/skill-synthesis.js": "tests/skill-synthesis.test.js",
 };

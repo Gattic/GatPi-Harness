@@ -1,6 +1,6 @@
 # Verification baseline: known pre-existing failures
 
-`scripts/check-all.sh` runs every deterministic test file. This page records
+`scripts/check-all.mjs` runs every deterministic test file. This page records
 failures that exist on `main` for reasons unrelated to the current change, so a
 run is not reported as a regression.
 
@@ -41,4 +41,4 @@ future) instead of a literal date.
 
 Add an entry when a failure is shown to predate the change under test, with the
 test name, the assertion and the root cause. Remove it in the same change that
-fixes it, and re-run `scripts/check-all.sh` to confirm the baseline is clean.
+fixes it, and re-run `scripts/check-all.mjs` to confirm the baseline is clean.

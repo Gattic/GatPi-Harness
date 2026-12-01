@@ -562,7 +562,7 @@ function learningSelfBenchmarkPlan(cwd = process.cwd(), options = {}) {
     "node tests/session-miner.test.js",
     "node tests/learning-loop-coordinator.test.js",
     "node tests/productization-extensions.test.js",
-    "scripts/check-extensions-smoke.sh",
+    "node scripts/check-extensions-smoke.mjs",
   ];
   const commands = candidates.filter((command) => {
     const file = command.replace(/^node\s+/, "").replace(/^bash\s+/, "").split(/\s+/)[0];

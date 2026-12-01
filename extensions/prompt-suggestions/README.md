@@ -7,7 +7,7 @@ Project/package-local Pi extension that adds prompt suggestions without patching
 Install/symlink into an auto-discovered extension directory:
 
 ```bash
-scripts/install-prompt-suggestions-extension.sh
+node scripts/install-prompt-suggestions-extension.mjs
 ```
 
 Or manually:

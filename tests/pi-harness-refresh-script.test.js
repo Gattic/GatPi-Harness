@@ -8,8 +8,9 @@ const { spawnSync } = require("node:child_process");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const root = path.resolve(__dirname, "..");
-const sourceScript = path.join(root, "scripts", "pi-harness-refresh.sh");
-const bootstrapScript = path.join(root, "scripts", "bootstrap-new-machine.sh");
+const sourceScript = path.join(root, "scripts", "pi-harness-refresh.mjs");
+const bootstrapScript = path.join(root, "scripts", "bootstrap-new-machine.mjs");
+const libraryPath = path.join(root, "scripts", "lib", "harness.mjs");
 const tmp = tmpFixture("pi-harness-refresh-");
 
 function command(commandName, args, options = {}) {
@@ -38,37 +39,34 @@ function makeFixture(name) {
   fs.writeFileSync(path.join(fixtureRoot, "extensions", "hermes-advisory", "index.ts"), "export default function () {}\n");
   fs.writeFileSync(path.join(fixtureRoot, "skills", "skills", "fixture-skill", "SKILL.md"), "---\nname: fixture-skill\ndescription: fixture\n---\n");
   fs.writeFileSync(path.join(agentDir, "settings.json"), "{}\n");
-  fs.copyFileSync(sourceScript, path.join(scriptsDir, "pi-harness-refresh.sh"));
-  fs.chmodSync(path.join(scriptsDir, "pi-harness-refresh.sh"), 0o755);
+  fs.mkdirSync(path.join(scriptsDir, "lib"), { recursive: true });
+  fs.copyFileSync(libraryPath, path.join(scriptsDir, "lib", "harness.mjs"));
+  fs.copyFileSync(sourceScript, path.join(scriptsDir, "pi-harness-refresh.mjs"));
 
-  const helper = `#!/usr/bin/env bash
-set -euo pipefail
-name="$(basename -- "$0")"
-printf '%s' "$name" >> "$PI_REFRESH_TEST_LOG"
-if (($#)); then printf ' %s' "$*" >> "$PI_REFRESH_TEST_LOG"; fi
-printf '\\n' >> "$PI_REFRESH_TEST_LOG"
-if [[ "$name" == "check-pi-drift.sh" ]]; then
-  if [[ "\${PI_REFRESH_TEST_DRIFT_STATUS:-0}" != "0" ]]; then
-    echo "fixture drift detected" >&2
-    exit "$PI_REFRESH_TEST_DRIFT_STATUS"
-  fi
-fi
-if [[ "$name" == "setup-pi-fork.sh" && "\${PI_REFRESH_TEST_ADVANCE_HARNESS:-0}" == "1" ]]; then
-  printf 'updated\\n' > refresh-self-update.txt
-  git add refresh-self-update.txt
-  git -c user.name='Pi Test' -c user.email='pi@example.invalid' commit -m 'fixture harness update' >/dev/null
-fi
+  const helper = `import { appendFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { basename } from "node:path";
+const name = basename(process.argv[1]);
+appendFileSync(process.env.PI_REFRESH_TEST_LOG, [name, ...process.argv.slice(2)].join(" ") + "\\n");
+if (name === "check-pi-drift.mjs" && (process.env.PI_REFRESH_TEST_DRIFT_STATUS || "0") !== "0") {
+  console.error("fixture drift detected");
+  process.exit(Number(process.env.PI_REFRESH_TEST_DRIFT_STATUS));
+}
+if (name === "setup-pi-fork.mjs" && process.env.PI_REFRESH_TEST_ADVANCE_HARNESS === "1") {
+  writeFileSync("refresh-self-update.txt", "updated\\n");
+  spawnSync("git", ["add", "refresh-self-update.txt"]);
+  const commit = spawnSync("git", ["-c", "user.name=Pi Test", "-c", "user.email=pi@example.invalid", "commit", "-m", "fixture harness update"], { stdio: "ignore" });
+  if (commit.status !== 0) process.exit(commit.status ?? 1);
+}
 `;
   for (const helperName of [
-    "install-project-extensions.sh",
-    "install-agent-skills.sh",
-    "setup-pi-fork.sh",
-    "check-all.sh",
-    "check-pi-drift.sh",
+    "install-project-extensions.mjs",
+    "install-agent-skills.mjs",
+    "setup-pi-fork.mjs",
+    "check-all.mjs",
+    "check-pi-drift.mjs",
   ]) {
-    const helperPath = path.join(scriptsDir, helperName);
-    fs.writeFileSync(helperPath, helper);
-    fs.chmodSync(helperPath, 0o755);
+    fs.writeFileSync(path.join(scriptsDir, helperName), helper);
   }
 
   fs.writeFileSync(
@@ -105,12 +103,12 @@ fi
   delete env.PI_SOURCE_ROOT;
   return {
     root: fixtureRoot,
-    script: path.join(scriptsDir, "pi-harness-refresh.sh"),
+    script: path.join(scriptsDir, "pi-harness-refresh.mjs"),
     agentDir,
     log,
     env,
     run(args = [], extraEnv = {}) {
-      return spawnSync("bash", [path.join(scriptsDir, "pi-harness-refresh.sh"), ...args], {
+      return spawnSync(process.execPath, [path.join(scriptsDir, "pi-harness-refresh.mjs"), ...args], {
         cwd: fixtureRoot,
         env: { ...env, ...extraEnv },
         encoding: "utf8",
@@ -124,12 +122,14 @@ fi
 }
 
 try {
-  const syntax = spawnSync("bash", ["-n", sourceScript, bootstrapScript], { cwd: root, encoding: "utf8" });
-  assert.equal(syntax.status, 0, syntax.stderr || "refresh and bootstrap scripts should pass Bash syntax validation");
+  for (const script of [sourceScript, bootstrapScript]) {
+    const syntax = spawnSync(process.execPath, ["--check", script], { cwd: root, encoding: "utf8" });
+    assert.equal(syntax.status, 0, syntax.stderr || `${script} should pass syntax validation`);
+  }
   const bootstrapSource = fs.readFileSync(bootstrapScript, "utf8");
-  assert.match(bootstrapSource, /pi-harness-refresh\.sh --extensions --skills --no-check/, "new-machine bootstrap delegates resource installation to the unified refresh workflow");
-  assert.match(bootstrapSource, /pi-harness-refresh\.sh --check-only/, "new-machine bootstrap recommends the unified verification entry point");
-  const help = spawnSync("bash", [sourceScript, "--help"], { cwd: root, encoding: "utf8" });
+  assert.match(bootstrapSource, /pi-harness-refresh\.mjs"\), "--extensions", "--skills", "--no-check"/, "new-machine bootstrap delegates resource installation to the unified refresh workflow");
+  assert.match(bootstrapSource, /npm run refresh -- --check-only/, "new-machine bootstrap recommends the unified verification entry point");
+  const help = spawnSync(process.execPath, [sourceScript, "--help"], { cwd: root, encoding: "utf8" });
   assert.equal(help.status, 0, help.stderr);
   for (const flag of ["--extensions", "--skills", "--pi", "--all", "--check-only", "--no-check", "--dry-run", "--skip-pi-deps"]) {
     assert.match(help.stdout, new RegExp(flag.replaceAll("-", "\\-")), `help should document ${flag}`);
@@ -139,17 +139,17 @@ try {
   const routineResult = routine.run();
   assert.equal(routineResult.status, 0, routineResult.stderr);
   assert.deepEqual(routine.lines(), [
-    "check-pi-drift.sh",
-    "install-project-extensions.sh",
-    "check-all.sh",
-    "install-agent-skills.sh",
+    "check-pi-drift.mjs",
+    "install-project-extensions.mjs",
+    "check-all.mjs",
+    "install-agent-skills.mjs",
   ], "default workflow validates Pi first, reconciles extension settings, verifies, then deploys skills");
   assert.match(routineResult.stdout, /Pi harness refresh complete/);
 
   const extensions = makeFixture("extensions");
   const extensionsResult = extensions.run(["--extensions", "--no-check"]);
   assert.equal(extensionsResult.status, 0, extensionsResult.stderr);
-  assert.deepEqual(extensions.lines(), ["install-project-extensions.sh"]);
+  assert.deepEqual(extensions.lines(), ["install-project-extensions.mjs"]);
 
   const staleRoots = makeFixture("stale-roots");
   const staleHarness = path.join(tmp, "stale-roots", "old-harness");
@@ -169,20 +169,20 @@ try {
   const staleRootsResult = staleRoots.run(["--extensions", "--no-check"]);
   assert.equal(staleRootsResult.status, 0, staleRootsResult.stderr);
   assert.match(staleRootsResult.stdout, /extensions: needs reconciliation \(1 resource\(s\) to reconcile\)/, "extension paths from another harness checkout require reconciliation");
-  assert.deepEqual(staleRoots.lines(), ["install-project-extensions.sh"]);
+  assert.deepEqual(staleRoots.lines(), ["install-project-extensions.mjs"]);
 
   const checkOnly = makeFixture("check-only");
   const checkOnlyResult = checkOnly.run(["--check-only"]);
   assert.equal(checkOnlyResult.status, 0, checkOnlyResult.stderr);
-  assert.deepEqual(checkOnly.lines(), ["check-pi-drift.sh", "check-all.sh"]);
+  assert.deepEqual(checkOnly.lines(), ["check-pi-drift.mjs", "check-all.mjs"]);
 
   const all = makeFixture("all");
   const allResult = all.run(["--all", "--no-check", "--skip-pi-deps"]);
   assert.equal(allResult.status, 0, allResult.stderr);
   assert.deepEqual(all.lines(), [
-    "setup-pi-fork.sh --skip-deps",
-    "install-project-extensions.sh",
-    "install-agent-skills.sh",
+    "setup-pi-fork.mjs --skip-deps",
+    "install-project-extensions.mjs",
+    "install-agent-skills.mjs",
   ], "a Node runtime with native TypeScript support reaches the Pi setup helper");
 
   const incompatibleNode = makeFixture("incompatible-node");
@@ -237,15 +237,15 @@ exit 1
 
   const nonPiResult = incompatibleNode.run(["--skills", "--no-check"], { PATH: incompatibleNodePath });
   assert.equal(nonPiResult.status, 0, nonPiResult.stderr);
-  assert.deepEqual(incompatibleNode.lines(), ["install-agent-skills.sh"], "non-Pi refreshes do not require TypeScript execution");
+  assert.deepEqual(incompatibleNode.lines(), ["install-agent-skills.mjs"], "non-Pi refreshes do not require TypeScript execution");
 
   const selfUpdate = makeFixture("self-update");
   const selfUpdateResult = selfUpdate.run(["--all", "--no-check"], { PI_REFRESH_TEST_ADVANCE_HARNESS: "1" });
   assert.equal(selfUpdateResult.status, 0, selfUpdateResult.stderr);
   assert.deepEqual(selfUpdate.lines(), [
-    "setup-pi-fork.sh",
-    "install-project-extensions.sh",
-    "install-agent-skills.sh",
+    "setup-pi-fork.mjs",
+    "install-project-extensions.mjs",
+    "install-agent-skills.mjs",
   ], "a harness fast-forward restarts the wrapper without running Pi setup twice");
   assert.match(selfUpdateResult.stdout, /restarting the updated refresh script/i);
   assert.match(selfUpdateResult.stdout, /resumed from updated harness HEAD/);
@@ -261,7 +261,7 @@ exit 1
   const driftResult = drift.run(["--extensions"], { PI_REFRESH_TEST_DRIFT_STATUS: "1" });
   assert.equal(driftResult.status, 1);
   assert.match(driftResult.stderr, /rerun with --pi to reconcile it/);
-  assert.deepEqual(drift.lines(), ["check-pi-drift.sh"], "drift is detected before mutating extension settings");
+  assert.deepEqual(drift.lines(), ["check-pi-drift.mjs"], "drift is detected before mutating extension settings");
 
   const invalidSettings = makeFixture("invalid-settings");
   fs.writeFileSync(path.join(invalidSettings.agentDir, "settings.json"), "{ invalid\n");
@@ -284,10 +284,10 @@ exit 1
   assert.match(dryRunResult.stdout, /dry-run - Refresh harness extension settings/);
   assert.match(dryRunResult.stdout, /Dry run complete/);
 
-  const invalidFlags = spawnSync("bash", [sourceScript, "--skip-pi-deps", "--no-check"], { cwd: root, encoding: "utf8" });
+  const invalidFlags = spawnSync(process.execPath, [sourceScript, "--skip-pi-deps", "--no-check"], { cwd: root, encoding: "utf8" });
   assert.equal(invalidFlags.status, 2);
   assert.match(invalidFlags.stderr, /--skip-pi-deps requires --pi or --all/);
-  const contradictoryFlags = spawnSync("bash", [sourceScript, "--no-check", "--check-only"], { cwd: root, encoding: "utf8" });
+  const contradictoryFlags = spawnSync(process.execPath, [sourceScript, "--no-check", "--check-only"], { cwd: root, encoding: "utf8" });
   assert.equal(contradictoryFlags.status, 2);
   assert.match(contradictoryFlags.stderr, /--check-only cannot be combined with --no-check/);
 

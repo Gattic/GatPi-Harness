@@ -35,10 +35,10 @@ Then run:
 
 ```bash
 cd ~/GatPi-Harness
-scripts/bootstrap-new-machine.sh
+node scripts/bootstrap-new-machine.mjs
 ```
 
-That script delegates to `scripts/pi-harness-refresh.sh --extensions --skills --no-check`: it configures Pi's global settings to load the harness extension directories from source for every repo and refreshes the version-controlled skills under `~/.claude/skills` and `~/.agents/skills`.
+That script delegates to `scripts/pi-harness-refresh.mjs --extensions --skills --no-check`: it configures Pi's global settings to load the harness extension directories from source for every repo and refreshes the version-controlled skills under `~/.claude/skills` and `~/.agents/skills`.
 
 ```text
 ~/.pi/agent/settings.json extensions += [
@@ -57,13 +57,13 @@ Project-local extensions are still auto-discovered when you launch Pi from this 
 Quick setup validation:
 
 ```bash
-scripts/check-project-setup.sh
+node scripts/check-project-setup.mjs
 ```
 
 Full validation through the unified entry point:
 
 ```bash
-scripts/pi-harness-refresh.sh --check-only
+node scripts/pi-harness-refresh.mjs --check-only
 ```
 
 ## If using GitHub
@@ -84,5 +84,5 @@ On the new machine, replace the `rsync` step with:
 ```bash
 git clone git@github.com:<owner>/<repo>.git ~/GatPi-Harness
 cd ~/GatPi-Harness
-scripts/bootstrap-new-machine.sh
+node scripts/bootstrap-new-machine.mjs
 ```

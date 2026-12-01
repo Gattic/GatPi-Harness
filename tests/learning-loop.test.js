@@ -64,8 +64,8 @@ assert.doesNotMatch(notApplicablePreview.classifications.join(","), /tool-failur
 const verified = createOutcome({
   source: "verification",
   task: { summary: "Run full validation", repo: "/tmp/repo" },
-  summary: "scripts/check-all.sh passed",
-  signals: { status: "succeeded", evidenceLevel: "full-check", verificationOk: true, commands: ["bash scripts/check-all.sh"] },
+  summary: "scripts/check-all.mjs passed",
+  signals: { status: "succeeded", evidenceLevel: "full-check", verificationOk: true, commands: ["node scripts/check-all.mjs"] },
   artifacts: { evidenceRefs: ["proof_1"], changedFiles: ["src/foo.js"] },
 }, { now: "2026-05-21T00:00:00.000Z" });
 assert.ok(verified.classifications.includes("verified-success"));
@@ -73,8 +73,8 @@ assert.equal(verified.rating.evidenceScore, 1);
 const verifiedAgain = createOutcome({
   source: "verification",
   task: { summary: "Run full validation", repo: "/tmp/repo" },
-  summary: "scripts/check-all.sh passed",
-  signals: { status: "succeeded", evidenceLevel: "full-check", verificationOk: true, commands: ["bash scripts/check-all.sh"] },
+  summary: "scripts/check-all.mjs passed",
+  signals: { status: "succeeded", evidenceLevel: "full-check", verificationOk: true, commands: ["node scripts/check-all.mjs"] },
   artifacts: { evidenceRefs: ["proof_1"], changedFiles: ["src/foo.js"] },
 }, { now: "2027-01-01T00:00:00.000Z" });
 assert.equal(verified.outcomeId, verifiedAgain.outcomeId, "outcome ids are deterministic over normalized content");
@@ -293,7 +293,7 @@ const naIngest = ingestLearningSources(verifyIngestRoot, "verification", { store
 assert.equal(naIngest.results[0].skipped, true, "not-applicable verification evidence records no outcome");
 assert.match(naIngest.results[0].reason, /not applicable/);
 assert.equal(verifyIngestStore.listOutcomes({ source: "verification" }).length, 0);
-const skillCoverageGapFiles = ["scripts/install-agent-skills.sh", "src/reasoning-runtime.js", "src/skill-synthesis.js"];
+const skillCoverageGapFiles = ["scripts/install-agent-skills.mjs", "src/reasoning-runtime.js", "src/skill-synthesis.js"];
 fs.writeFileSync(path.join(verifyCenterDir, "latest.json"), JSON.stringify({ profile: "quick", commands: [], evidence: { id: "proof_gap", ok: false, status: "no-verifiers", reason: "no verifier commands discovered", changeSet: { changedFiles: skillCoverageGapFiles } } }));
 const gapIngest = ingestLearningSources(verifyIngestRoot, "verification", { store: verifyIngestStore });
 assert.ok(gapIngest.results[0].outcome, "coverage gaps still record an outcome");

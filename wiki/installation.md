@@ -44,11 +44,11 @@ The normal runtime is built from the configured [`Gattic/GatPi`](https://github.
 
 ```bash
 cd ~/GatPi-Harness
-scripts/pi-harness-refresh.sh --pi --no-check
+node scripts/pi-harness-refresh.mjs --pi --no-check
 pi --version
 ```
 
-This clones or safely fast-forwards the configured sibling Pi checkout, installs pinned dependencies, builds committed sources, links the coding-agent package into the active user-writable npm prefix, and verifies the link. Routine later updates use `scripts/pi-harness-refresh.sh --pi`; use `--all` to refresh Pi, extensions, and skills together.
+This clones or safely fast-forwards the configured sibling Pi checkout, installs pinned dependencies, builds committed sources, links the coding-agent package into the active user-writable npm prefix, and verifies the link. Routine later updates use `scripts/pi-harness-refresh.mjs --pi`; use `--all` to refresh Pi, extensions, and skills together.
 
 Portable dist patches under `patches/` are retained only as a legacy rollback path for machines that cannot build/link the source fork. See [`docs/pi-global-patches.md`](../docs/pi-global-patches.md) before using `scripts/apply-pi-global-patches.sh`; do not use `pi update` for the normal fork-backed workflow.
 
@@ -135,8 +135,8 @@ Configure Pi to load this repo's extension directories, and refresh the cross-ha
 
 ```bash
 cd ~/GatPi-Harness
-scripts/pi-harness-refresh.sh --extensions --skills --no-check
-scripts/check-project-setup.sh
+node scripts/pi-harness-refresh.mjs --extensions --skills --no-check
+node scripts/check-project-setup.mjs
 ```
 
 The setup check uses extension slash-command smokes and should not require a Pi model login or API key. You still need `/login` or provider API keys before normal model-backed Pi prompts.
@@ -200,7 +200,7 @@ Then rerun the unified resource refresh so absolute extension paths and skill co
 
 ```bash
 cd ~/GatPi-Harness
-scripts/pi-harness-refresh.sh --extensions --skills --no-check
+node scripts/pi-harness-refresh.mjs --extensions --skills --no-check
 ```
 
 Do **not** copy Pi local state by default:
@@ -325,9 +325,9 @@ codegraph --version
 semgrep --version
 
 cd ~/GatPi-Harness
-scripts/check-project-setup.sh
+node scripts/check-project-setup.mjs
 # After Pi provider authentication is available, run the complete gate:
-scripts/pi-harness-refresh.sh --check-only
+node scripts/pi-harness-refresh.mjs --check-only
 ```
 
 Then in Pi:

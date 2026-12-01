@@ -140,7 +140,7 @@ python tools/install.py --target /path/to/project/.agents/skills --all --dry-run
 
 Existing target folders are not overwritten without `--force`. Use `--force` only if intentionally replacing your existing local skill folders. Installing all 153 may worsen activation quality if your agent indiscriminately loads instructions; prefer selecting by current project domain. Never pretend installation also grants web accounts, GPU tools, model weights, external APIs or publishing rights.
 
-The Pi harness installs its managed catalog through `scripts/install-agent-skills.sh`, which reconciles `skills/skills/managed-skills.txt` into `~/.claude/skills` and `~/.agents/skills` and preserves unmanaged entries.
+The Pi harness installs its managed catalog through `scripts/install-agent-skills.mjs`, which reconciles `skills/skills/managed-skills.txt` into `~/.claude/skills` and `~/.agents/skills` and preserves unmanaged entries.
 
 ## Validate and rebuild
 

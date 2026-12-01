@@ -181,8 +181,8 @@ function recommendVerifiers(cwd, index) {
   for (const binary of buildConfig.test?.binaries || []) {
     if (isRunnableFile(cwd, binary)) add("quick", binary, `${buildConfig.source} native test binary`, "unit", { automatic: true });
   }
-  if (exists(cwd, "scripts/check-integration-boundary.sh")) add("quick", "bash scripts/check-integration-boundary.sh", "integration boundary script", "integration");
-  if (exists(cwd, "scripts/check-all.sh")) add("full", "bash scripts/check-all.sh", "repo full-check script", "integration");
+  if (exists(cwd, "scripts/check-integration-boundary.mjs")) add("quick", "node scripts/check-integration-boundary.mjs", "integration boundary script", "integration");
+  if (exists(cwd, "scripts/check-all.mjs")) add("full", "node scripts/check-all.mjs", "repo full-check script", "integration");
   if (exists(cwd, "pyproject.toml") || exists(cwd, "pytest.ini")) add("quick", "pytest -q", "python test config", "unit");
   const nodeTests = (index.tests || []).filter((t) => /\.test\.js$/.test(t.path)).slice(0, 3);
   for (const test of nodeTests) add("quick", `node ${test.path}`, "discovered node test", "unit");
@@ -205,7 +205,7 @@ function recommendTopologies(index) {
 function safeCommands(cwd, index) {
   const commands = ["git status --short", "git diff --stat", "git diff --name-only", "rg <query>"];
   for (const v of recommendVerifiers(cwd, index)) if (v.profile !== "full") commands.push(verifierCommandText(v));
-  if (exists(cwd, "scripts/check-all.sh")) commands.push("bash scripts/check-all.sh");
+  if (exists(cwd, "scripts/check-all.mjs")) commands.push("node scripts/check-all.mjs");
   return Array.from(new Set(commands));
 }
 

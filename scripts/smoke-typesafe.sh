@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Manual, key-gated live check of the TypeSafe System One integration. It sends
-# only synthetic text. Not part of scripts/check-all.sh, which stays network-free.
+# only synthetic text. Not part of node scripts/check-all.mjs, which stays network-free.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

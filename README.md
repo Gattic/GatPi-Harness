@@ -55,13 +55,13 @@ curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bas
 source ~/.bashrc && nvm install 22
 
 # 2. Build and link the Pi source fork (first run skips the full gate)
-scripts/pi-harness-refresh.sh --pi --no-check
+node scripts/pi-harness-refresh.mjs --pi --no-check
 
 # 3. Install the extensions and Agent Skills
-scripts/pi-harness-refresh.sh --extensions --skills --no-check
+node scripts/pi-harness-refresh.mjs --extensions --skills --no-check
 
 # 4. Check the setup (no model login needed)
-scripts/check-project-setup.sh
+node scripts/check-project-setup.mjs
 ```
 
 Then start Pi and authenticate:
@@ -74,8 +74,8 @@ pi
 The first runs use `--no-check` because optional adapters are not installed yet. Routine updates use the full gate:
 
 ```bash
-scripts/pi-harness-refresh.sh --all          # Pi + extensions + skills + checks
-scripts/pi-harness-refresh.sh --check-only   # checks without deploying
+node scripts/pi-harness-refresh.mjs --all          # Pi + extensions + skills + checks
+node scripts/pi-harness-refresh.mjs --check-only   # checks without deploying
 ```
 
 Restart Pi after a `--pi` refresh; use `/reload` after extension or skill changes. Install the optional adapters (Hermes, CodeGraph, Semgrep, Obsidian) and see the migration guide in **[wiki/installation.md](wiki/installation.md)**.
@@ -91,7 +91,7 @@ node scripts/memory-evidence-window.js --json     # same result as JSON
 node scripts/memory-evidence-window.js --strict   # exit 1 and list the failing keys
 ```
 
-`--strict` exits non-zero when any criterion is short on count or distinct days and prints `strict: incomplete criteria: …` to stderr; `--json` keeps stdout parseable. To make an incomplete window fail CI, run `scripts/check-memory-evidence.sh`, or set `PI_MEMORY_EVIDENCE_STRICT=1` for `scripts/check-all.sh`. It is opt-in so the deterministic suite stays green while the window accrues.
+`--strict` exits non-zero when any criterion is short on count or distinct days and prints `strict: incomplete criteria: …` to stderr; `--json` keeps stdout parseable. To make an incomplete window fail CI, run `scripts/check-memory-evidence.mjs`, or set `PI_MEMORY_EVIDENCE_STRICT=1` for `scripts/check-all.mjs`. It is opt-in so the deterministic suite stays green while the window accrues.
 
 ## Documentation
 

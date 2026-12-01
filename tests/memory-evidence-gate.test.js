@@ -8,7 +8,7 @@ const { spawnSync } = require("node:child_process");
 const { test } = require("node:test");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
-const GATE = path.join(__dirname, "..", "scripts", "check-memory-evidence.sh");
+const GATE = path.join(__dirname, "..", "scripts", "check-memory-evidence.mjs");
 const DAY = 864e5;
 const isoDaysAgo = (days, minute = 0) => new Date(Date.now() - days * DAY - minute * 60000).toISOString();
 
@@ -39,7 +39,7 @@ function completeRecords() {
 
 test("gate exits non-zero when the evidence window is incomplete", () => {
   const dir = writeFixture();
-  const run = spawnSync("bash", [GATE, dir], { encoding: "utf8" });
+  const run = spawnSync(process.execPath, [GATE, dir], { encoding: "utf8" });
   assert.equal(run.status, 1, "incomplete window fails the gate");
   assert.match(run.stderr, /strict: incomplete criteria: S1, R, SD, C, A/);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -47,7 +47,7 @@ test("gate exits non-zero when the evidence window is incomplete", () => {
 
 test("gate exits zero when every criterion is complete", () => {
   const dir = writeFixture(completeRecords());
-  const run = spawnSync("bash", [GATE, dir], { encoding: "utf8" });
+  const run = spawnSync(process.execPath, [GATE, dir], { encoding: "utf8" });
   assert.equal(run.status, 0, "complete window passes the gate");
   assert.doesNotMatch(run.stderr, /incomplete criteria/);
   fs.rmSync(dir, { recursive: true, force: true });
@@ -55,7 +55,7 @@ test("gate exits zero when every criterion is complete", () => {
 
 test("gate propagates the exit code with --json passthrough", () => {
   const dir = writeFixture();
-  const run = spawnSync("bash", [GATE, "--json", dir], { encoding: "utf8" });
+  const run = spawnSync(process.execPath, [GATE, "--json", dir], { encoding: "utf8" });
   assert.equal(run.status, 1, "json mode still fails the pipeline");
   const parsed = JSON.parse(run.stdout);
   assert.equal(parsed.criteria.length, 5);
@@ -63,9 +63,9 @@ test("gate propagates the exit code with --json passthrough", () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("check-all.sh wires the strict gate behind PI_MEMORY_EVIDENCE_STRICT", () => {
-  const script = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-all.sh"), "utf8");
+test("check-all wires the strict gate behind PI_MEMORY_EVIDENCE_STRICT", () => {
+  const script = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-all.mjs"), "utf8");
   assert.match(script, /PI_MEMORY_EVIDENCE_STRICT/);
-  assert.match(script, /scripts\/check-memory-evidence\.sh/);
-  assert.equal(fs.statSync(GATE).mode & 0o111, 0o111, "gate wrapper is executable");
+  assert.match(script, /scripts\/check-memory-evidence\.mjs/);
+  assert.ok(fs.existsSync(GATE), "gate wrapper exists");
 });

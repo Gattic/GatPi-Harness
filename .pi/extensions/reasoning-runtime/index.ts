@@ -290,7 +290,7 @@ function snapshotReasoningState(boundary: any, key: string) {
 function requireReasoning(ctx: any) {
   if (!runtime) { ctx.ui.notify("Reasoning runtime is not initialized", "warning"); return null; }
   const adapter = reasoningAdapter(runtime);
-  if (!adapter) { ctx.ui.notify("Reasoning runtime adapter is unavailable; reload Pi or rerun scripts/check-all.sh", "warning"); return null; }
+  if (!adapter) { ctx.ui.notify("Reasoning runtime adapter is unavailable; reload Pi or rerun node scripts/check-all.mjs", "warning"); return null; }
   return adapter;
 }
 function sanitizeContextText(text: string) {
@@ -991,7 +991,7 @@ function makeTopologyTools(cwd: string, boundary: any) {
     find: async (dir = ".") => topologyShell(cwd, "find", [String(dir), "-maxdepth", "3", "-type", "f"]),
     diff: async () => topologyShell(cwd, "git", ["diff", "--stat"]),
     bash: async (cmd = "true") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
-    test: async (cmd = "scripts/check-all.sh") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
+    test: async (cmd = "scripts/check-all.mjs") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
     lint: async (cmd = "true") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
     typecheck: async (cmd = "true") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
     "memory.read": async (query = "project") => boundary.memory.retrieve(String(query), { limit: 8 }),

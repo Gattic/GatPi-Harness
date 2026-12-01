@@ -223,8 +223,8 @@ function inferCommands(cwd, params = {}) {
   if (scripts.typecheck) profiles.typecheck.push(spec("npm:typecheck", "npm run typecheck", "npm", ["run", "typecheck"], "package.json typecheck script", "typecheck", "compile"));
   if (scripts.test) profiles.unit.push(spec("npm:test", "npm test", "npm", ["test"], "package.json test script", "unit", "unit"));
 
-  if (fileExists(path.join(cwd, "scripts", "check-integration-boundary.sh"))) profiles.quick.push(spec("script:check-integration-boundary", "check integration boundary", "bash", ["scripts/check-integration-boundary.sh"], "repo quick integration script", "quick", "integration"));
-  if (fileExists(path.join(cwd, "scripts", "check-all.sh"))) profiles.full.push(spec("script:check-all", "deterministic full suite", "bash", ["scripts/check-all.sh"], "repo deterministic verification script", "full", "integration"));
+  if (fileExists(path.join(cwd, "scripts", "check-integration-boundary.mjs"))) profiles.quick.push(spec("script:check-integration-boundary", "check integration boundary", "node", ["scripts/check-integration-boundary.mjs"], "repo quick integration script", "quick", "integration"));
+  if (fileExists(path.join(cwd, "scripts", "check-all.mjs"))) profiles.full.push(spec("script:check-all", "deterministic full suite", "node", ["scripts/check-all.mjs"], "repo deterministic verification script", "full", "integration"));
   if (fileExists(path.join(cwd, "scripts", "check-live.sh"))) profiles.live.push(spec("script:check-live", "live provider and TUI checks", "bash", ["scripts/check-live.sh"], "repo live verification script (requires configured providers)", "live", "integration"));
 
   const nodeTests = tests.filter((t) => /\.test\.js$/.test(t.path));

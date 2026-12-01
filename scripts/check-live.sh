@@ -13,7 +13,7 @@ run() {
   "$@" || { printf 'FAIL %s\n' "$*"; failures=$((failures + 1)); }
 }
 
-run scripts/check-extensions-smoke.sh
+run node scripts/check-extensions-smoke.mjs
 run scripts/check-prompt-suggestions-tui.sh
 run scripts/check-reasoning-tui-injection.sh
 run scripts/check-skill-synthesis-tui.sh
@@ -24,8 +24,8 @@ if [[ "${PI_CHECK_TUI:-0}" == "1" ]]; then
   done
 fi
 
-[[ -x scripts/check-project-setup.sh ]] && run scripts/check-project-setup.sh
-[[ -x scripts/check-pi-drift.sh ]] && run scripts/check-pi-drift.sh
+[[ -f scripts/check-project-setup.mjs ]] && run node scripts/check-project-setup.mjs
+[[ -f scripts/check-pi-drift.mjs ]] && run node scripts/check-pi-drift.mjs
 [[ -x scripts/regression-hermes-advisory.sh ]] && run scripts/regression-hermes-advisory.sh
 
 if [[ "$failures" -ne 0 ]]; then

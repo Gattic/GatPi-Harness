@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-scripts/check-hermes-static.sh
+node scripts/check-hermes-static.mjs
 node tests/hermes-advisory.test.js
 node tests/hermes-integration-scorecard.test.js
 node tests/goal-store-runner.test.js

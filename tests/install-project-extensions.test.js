@@ -7,7 +7,7 @@ const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const root = path.resolve(__dirname, "..");
-const script = path.join(root, "scripts", "install-project-extensions.sh");
+const script = path.join(root, "scripts", "install-project-extensions.mjs");
 const tmp = tmpFixture("pi-install-harness-");
 try {
   const agentDir = path.join(tmp, "agent");
@@ -52,7 +52,7 @@ try {
     PI_CODING_AGENT_DIR: agentDir,
     QUEUE_TEST_NPM_LOG: npmLog,
   };
-  const result = spawnSync("bash", [script], { cwd: root, env, encoding: "utf8" });
+  const result = spawnSync(process.execPath, [script], { cwd: root, env, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const settings = JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"));
   assert.deepEqual(settings.extensions.slice(0, 3), [
@@ -89,7 +89,7 @@ try {
   assert.equal(settings.retry.provider.maxRetries, 0, "a missing provider retry bound gets the default");
   assert.equal(settings.retry.provider.maxRetryDelayMs, 60000);
 
-  const repeated = spawnSync("bash", [script], { cwd: root, env, encoding: "utf8" });
+  const repeated = spawnSync(process.execPath, [script], { cwd: root, env, encoding: "utf8" });
   assert.equal(repeated.status, 0, repeated.stderr || repeated.stdout);
   const repeatedSettings = JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"));
   assert.deepEqual(repeatedSettings, settings, "a repeated install leaves settings unchanged, including preserved preferences");
@@ -102,7 +102,7 @@ try {
   const freshAgentDir = path.join(tmp, "fresh-agent");
   fs.mkdirSync(freshAgentDir, { recursive: true });
   fs.writeFileSync(path.join(freshAgentDir, "settings.json"), "{}\n");
-  const fresh = spawnSync("bash", [script], { cwd: root, env: { ...env, PI_CODING_AGENT_DIR: freshAgentDir }, encoding: "utf8" });
+  const fresh = spawnSync(process.execPath, [script], { cwd: root, env: { ...env, PI_CODING_AGENT_DIR: freshAgentDir }, encoding: "utf8" });
   assert.equal(fresh.status, 0, fresh.stderr || fresh.stdout);
   const freshSettings = JSON.parse(fs.readFileSync(path.join(freshAgentDir, "settings.json"), "utf8"));
   assert.deepEqual(freshSettings.compaction, { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 },
@@ -117,7 +117,7 @@ try {
   ]);
 
   const beforeFailure = fs.readFileSync(path.join(agentDir, "settings.json"), "utf8");
-  const failed = spawnSync("bash", [script], { cwd: root, env: { ...env, QUEUE_TEST_NPM_FAIL: "1" }, encoding: "utf8" });
+  const failed = spawnSync(process.execPath, [script], { cwd: root, env: { ...env, QUEUE_TEST_NPM_FAIL: "1" }, encoding: "utf8" });
   assert.equal(failed.status, 7);
   assert.equal(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"), beforeFailure, "A dependency failure cannot publish partially refreshed global settings");
 } finally {
