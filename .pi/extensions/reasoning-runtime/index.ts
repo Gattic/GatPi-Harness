@@ -1594,6 +1594,11 @@ function purgeLocalRequireCache() {
   for (const mod of ["role-router.js", "role-topologies.js", "role-contracts.js", "role-result-schemas.js", "skill-intake.js", "skill-synthesis.js", "skill-packs.js", "multi-agent-topologies.js", "subagents.js", "integration-boundary.js", "execution-outcome.js", "learning-loop.js", "memory-maintenance.js", "provenance-graph.js", "compounding-effectiveness.js", "file-integration-storage.js", "integration-config.js", "reasoning-injection.js", "project-intelligence.js", "project-memory-runtime.js", "project-memory-candidates.js", "memory-effectiveness-source.js", "typesafe-client.js", "typesafe-turn-judgment.js", "typesafe-evaluation.js"]) {
     try { delete require.cache[require.resolve(join(LIB_ROOT, "src", mod))]; } catch {}
   }
+  // The boundary names the internals its memory is built from, and only the boundary as it is now knows the
+  // current ones: load it, let it clear them, and drop it again so that the rebuild loads all of them fresh.
+  const boundaryPath = join(LIB_ROOT, "src", "integration-boundary.js");
+  require(boundaryPath).clearMemoryRuntimeCache();
+  delete require.cache[require.resolve(boundaryPath)];
 }
 function makeBoundary(cwd: string) {
   const start = Date.now();
@@ -1803,6 +1808,9 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
     recordTiming(runtime, "session_start.total", start);
     try { boundary.typesafe.pruneTurnRecords(); } catch (error: any) { boundary.trace.emit({ category: "failure_state", name: "typesafe.prune_failed", severity: "warn", error: error?.message || String(error) }); }
     pi.events.emit("typesafe:service", boundary.typesafe.service());
+    // A dashboard changes the project's memory through the session that holds it, so the change is merged into the store like any other.
+    const memoryService = boundary.memory.service();
+    if (memoryService) pi.events.emit("cognitive-memory:service", memoryService);
     ctx.ui.setStatus("reasoning", COGNITIVE_TIMING ? "reasoning-runtime timing" : "reasoning-runtime");
     updateAutoRouteWidget(ctx);
   });

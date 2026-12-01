@@ -91,6 +91,14 @@ function configureProjectMemoryServices(boundary, { cwd = process.cwd(), env = p
   return { boundary, rollout: runtime.rollout, scorecard: runtime.scorecard, selection: runtime.selection, readiness: runtime.readiness, vaultReady: runtime.adapter.enabled };
 }
 
+// The modules the cognitive memory adapter is built from. A session that
+// rebuilds its boundary after the harness changed (reasoning-runtime does, on
+// /reload) clears them first, or the new boundary would run the memory code
+// the process loaded when it started.
+function clearMemoryRuntimeCache() {
+  for (const module of ["./cognitive-memory.js", "./integration-boundary/memory.js"]) delete require.cache[require.resolve(module)];
+}
+
 function createPiIntegrationBoundary(config = {}) {
   const storage = config.storage || new MemoryJsonStorage();
   const sink = config.sink || new NullSink();
@@ -163,6 +171,7 @@ module.exports = {
   NullSink,
   RecordingSink,
   CognitiveMemoryAdapter,
+  clearMemoryRuntimeCache,
   StateInventoryAdapter,
   PrivacyGuardScanAdapter,
   MemoryStateAdapter,

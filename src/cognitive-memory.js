@@ -210,9 +210,7 @@ class CognitiveMemory {
     const normalizedContent = normalize(entry.content);
     const duplicate = [...this.entries.values()].find((other) => other.type === entry.type && normalize(other.content) === normalizedContent);
     if (duplicate) {
-      duplicate.tags = uniq([...duplicate.tags, ...entry.tags]); duplicate.symbols = uniq([...duplicate.symbols, ...entry.symbols]); duplicate.paths = uniq([...duplicate.paths, ...entry.paths]); duplicate.confidence = Math.max(duplicate.confidence, entry.confidence); duplicate.updatedAt = Math.max(duplicate.updatedAt, entry.updatedAt);
-      if ((VERIFICATION_SCORE[entry.verification] ?? 0) > (VERIFICATION_SCORE[duplicate.verification] ?? 0)) duplicate.verification = entry.verification;
-      duplicate.provenance = duplicate.provenance?.source === "unknown" ? entry.provenance : duplicate.provenance;
+      foldDuplicate(duplicate, entry);
       this.audit.push({ at: this.clock(), action: "deduplicate-on-insert", id: duplicate.id, rejectedId: entry.id, type: entry.type, fingerprint: contentFingerprint(entry) });
       return { accepted: true, entry: duplicate, validation: { ...validation, duplicates: uniq([...(validation.duplicates || []), duplicate.id]) }, deduped: true };
     }
@@ -461,6 +459,78 @@ class CognitiveMemory {
     return { totalEntries: this.entries.size, byType, auditEvents: this.audit.length, lastConsolidatedAt: this.lastConsolidatedAt };
   }
 
+  /**
+   * Brings this copy of the memory up to date with `stored`, the persisted
+   * memory, which other writers (the project's other sessions) may have changed
+   * since this copy last agreed with it, without losing what this copy changed
+   * meanwhile. `base` maps each id to the JSON of the entry as stored when the
+   * two last agreed: whatever differs from it on a side is that side's change.
+   *
+   * - an entry only one side changed, added or removed is taken from that side;
+   * - an entry both changed is merged field by field (mergeEntry);
+   * - a removal stands against a copy that only counted recalls of the entry
+   *   meanwhile, and gives way to one that rewrote it;
+   * - an entry added here whose text another writer stored first is folded into
+   *   that one, as remember() folds a duplicate.
+   *
+   * `auditFrom` is where this copy's own audit records begin: those before it
+   * are in `stored` or older than it keeps. Entries come out in stored order,
+   * with what only this copy has last. Returns the new base and what changed.
+   */
+  absorb(stored, base, auditFrom = this.audit.length) {
+    const next = new Map(); const nextBase = new Map(); const arrived = [];
+    let adopted = 0, merged = 0, removed = 0, folded = 0;
+    for (const item of stored.entries || []) {
+      if (!item || typeof item.id !== "string" || nextBase.has(item.id)) continue;
+      const theirs = JSON.stringify(item);
+      nextBase.set(item.id, theirs);
+      const was = base.get(item.id);
+      const mine = this.entries.get(item.id);
+      let entry = mine;
+      if (!mine) {
+        // Removed here since, unless another writer rewrote it after that; or new from another writer.
+        if (was !== undefined && (was === theirs || saysTheSame(JSON.parse(was), item))) continue;
+        entry = new MemoryEntry(item, this.clock);
+        if (was === undefined) arrived.push(entry);
+        adopted++;
+      } else if (was !== theirs) {
+        const ours = JSON.stringify(mine.toJSON());
+        if (ours === was) {
+          entry = new MemoryEntry(item, this.clock);
+          adopted++;
+        } else if (was !== undefined || ours !== theirs) {
+          // Both changed it. Two copies that read alike may still each have counted a recall.
+          entry = new MemoryEntry(mergeEntry(was === undefined ? null : JSON.parse(was), JSON.parse(ours), item), this.clock);
+          merged++;
+        }
+      }
+      next.set(entry.id, entry);
+    }
+    let arrivedByText;
+    for (const mine of this.entries.values()) {
+      if (nextBase.has(mine.id)) continue;
+      const was = base.get(mine.id);
+      if (was === undefined) {
+        // Added here and not stored yet.
+        arrivedByText ??= new Map(arrived.map((entry) => [textKey(entry), entry]));
+        const duplicate = arrivedByText.get(textKey(mine));
+        if (duplicate) { foldDuplicate(duplicate, mine); folded++; }
+        else next.set(mine.id, mine);
+      } else if (saysTheSame(JSON.parse(was), mine.toJSON())) {
+        // Stored when the copies last agreed and gone since: another writer removed it.
+        removed++;
+      } else {
+        next.set(mine.id, mine);
+      }
+    }
+    // The map itself stays: whoever holds it sees the merged entries.
+    this.entries.clear();
+    for (const [id, entry] of next) this.entries.set(id, entry);
+    this.audit = [...(Array.isArray(stored.audit) ? stored.audit : []), ...this.audit.slice(auditFrom)];
+    this.lastConsolidatedAt = Math.max(this.lastConsolidatedAt, Number(stored.lastConsolidatedAt) || 0);
+    return { base: nextBase, adopted, merged, removed, folded };
+  }
+
   save(file) {
     const retention = [...this.dedupeExact(), ...this.boundByCount()];
     if (retention.length) this.audit.push({ at: this.clock(), action: "retention", decisions: retention });
@@ -524,6 +594,45 @@ function polarity(text) {
   return pos + neg || 1;
 }
 function rankTruth(e) { return (VERIFICATION_SCORE[e.verification] ?? 0.5) * 0.45 + e.confidence * 0.30 + Math.min(0.15, e.usageFrequency / 100) + (e.provenance.source === "test" || e.provenance.source === "user" ? 0.10 : 0); }
+// What a recall changes on every entry it returns. Two copies of an entry that
+// differ only in these say the same thing.
+const USAGE_FIELDS = new Set(["lastAccessedAt", "usageFrequency"]);
+const LIST_FIELDS = new Set(["tags", "symbols", "paths", "supersedes", "contradicts"]);
+function sameJson(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+function saysTheSame(a, b) {
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) if (!USAGE_FIELDS.has(key) && !sameJson(a[key], b[key])) return false;
+  return true;
+}
+function textKey(entry) { return `${entry.type}\u0000${normalize(entry.content)}`; }
+// A second entry with the text of `duplicate` adds what it knows to it instead of being kept.
+function foldDuplicate(duplicate, entry) {
+  duplicate.tags = uniq([...duplicate.tags, ...entry.tags]); duplicate.symbols = uniq([...duplicate.symbols, ...entry.symbols]); duplicate.paths = uniq([...duplicate.paths, ...entry.paths]); duplicate.confidence = Math.max(duplicate.confidence, entry.confidence); duplicate.updatedAt = Math.max(duplicate.updatedAt, entry.updatedAt);
+  if ((VERIFICATION_SCORE[entry.verification] ?? 0) > (VERIFICATION_SCORE[duplicate.verification] ?? 0)) duplicate.verification = entry.verification;
+  duplicate.provenance = duplicate.provenance?.source === "unknown" ? entry.provenance : duplicate.provenance;
+}
+/**
+ * One entry as plain JSON after two writers changed it: `ours` and `theirs`,
+ * with `base` as it was when they last agreed (null when they never did). A
+ * field only one of them changed is that one's. Where both did: recalls counted
+ * by each add up, times are the later one, lists and links are joined, and
+ * anything else is taken from the entry updated last (theirs when neither is
+ * later: it is the one already stored).
+ */
+function mergeEntry(base, ours, theirs) {
+  const later = (Number(ours.updatedAt) || 0) > (Number(theirs.updatedAt) || 0) ? ours : theirs;
+  const merged = {};
+  for (const key of new Set([...Object.keys(theirs), ...Object.keys(ours)])) {
+    // A count is what each added to it, also where both arrived at the same number.
+    if (key === "usageFrequency") merged[key] = base ? Math.max(0, (Number(ours[key]) || 0) + (Number(theirs[key]) || 0) - (Number(base[key]) || 0)) : Math.max(Number(ours[key]) || 0, Number(theirs[key]) || 0);
+    else if (sameJson(ours[key], theirs[key]) || (base && sameJson(ours[key], base[key]))) merged[key] = theirs[key];
+    else if (base && sameJson(theirs[key], base[key])) merged[key] = ours[key];
+    else if (key === "lastAccessedAt" || key === "updatedAt") merged[key] = Math.max(Number(ours[key]) || 0, Number(theirs[key]) || 0);
+    else if (LIST_FIELDS.has(key)) merged[key] = uniq([...(theirs[key] || []), ...(ours[key] || [])]);
+    else if (key === "links") merged[key] = mergeLinks(normalizeLinks(theirs[key]), normalizeLinks(ours[key]));
+    else merged[key] = later[key];
+  }
+  return merged;
+}
 function mergeLinks(a, b) { return { episodic: uniq([...a.episodic, ...b.episodic]), semantic: uniq([...a.semantic, ...b.semantic]), procedural: uniq([...a.procedural, ...b.procedural]), strategic: uniq([...a.strategic, ...b.strategic]) }; }
 function commonTokens(texts) {
   const sets = texts.map(tokenSet);
@@ -531,4 +640,4 @@ function commonTokens(texts) {
   return [...sets[0]].filter((t) => sets.every((s) => s.has(t)));
 }
 
-module.exports = { CognitiveMemory, MemoryEntry, MEMORY_TYPES, DEFAULT_MAX_BY_TYPE, semanticOverlap, estimateTokens };
+module.exports = { CognitiveMemory, MemoryEntry, MEMORY_TYPES, DEFAULT_MAX_BY_TYPE, semanticOverlap, estimateTokens, mergeEntry, saysTheSame };

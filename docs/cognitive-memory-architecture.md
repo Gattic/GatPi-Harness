@@ -51,6 +51,34 @@ Insertion deduplicates exact normalized content within each memory type before a
 
 Use `save(file)` and `CognitiveMemory.load(file)` for JSON persistence. The file contains entries, links, recent audit events, provenance, verification state, and consolidation timestamps.
 
+### One store, several sessions
+
+Pi sessions persist through `CognitiveMemoryAdapter` (`boundary.memory`), and every session of a project, with its subagents, saves to the same store: `.pi/cognitive-automation/cognitive-memory.json`, or the parts under `!chunks/` once it passes the chunk size. Each session works on its own copy in memory. `persist()` does not write that copy over the store; it merges, as one step under the store's lock (`cognitive-memory.json.lock`, the lock `withStorageLock` implements):
+
+1. If the store's revision (`storage.revision(key)`) is not the one the copy last saw, the store is read and `CognitiveMemory.absorb()` takes in what the other sessions changed. The copy keeps, per entry, the JSON the store held when the two last agreed; what differs from that on a side is that side's change.
+   - An entry only one side added, changed or removed follows that side.
+   - An entry both changed is merged field by field (`mergeEntry`): recalls counted by each add up, times are the later one, lists and links are joined, and anything else comes from the entry with the later `updatedAt` (the stored one on a tie).
+   - A removal stands against a copy that only recalled the entry meanwhile, and gives way to one that rewrote it.
+   - An entry added here whose normalized text another session stored first is folded into that one, as `remember()` folds a duplicate.
+   - A store that is missing or unreadable says nothing about other sessions: the copy stays whole and replaces it. A readable store with fewer entries is honoured, so a maintenance run that prunes the file is not undone by the next save.
+2. The copy is written, starting with a fresh `revision`.
+
+Entries stay in stored order, with what only this session has last. A session that saw no other writer skips step 1; what it pays beyond the write is the comparison of the revision and keeping each entry's JSON for the next merge (about a third more time on a save, measured on a 20 MiB store). When another process holds the lock longer than ten seconds, `persist()` returns `{ persisted: false, reason: "locked" }` and the copy keeps its changes for the next save.
+
+A session that still runs a harness from before this merges nothing: it writes its whole copy and drops what others stored since it started. Reload every session of a project after updating.
+
+### Changes from outside a session
+
+`boundary.memory.service()` returns `{ apply(change) }`, which reasoning-runtime publishes on pi's event bus as `cognitive-memory:service` at every `session_start` (nothing is published while the memory is disabled). A dashboard's bridge extension uses it to add, rewrite or remove a memory a person edits:
+
+```js
+apply({ kind: "put", entry, replaces })     // keep `entry` under its id; `replaces` is the updatedAt of the entry
+                                            // it takes the place of, or null when there must be none
+apply({ kind: "remove", id, updatedAt })    // remove the entry that was last updated then
+```
+
+`apply` locks the store, takes in what other sessions stored, checks that the entry is still the one the change was made for, makes the change in the copy and writes: one step for every session. It throws, changing nothing, when the entry `changed since it was read`, `is no longer there`, or (for a new one) `already exists`. A change the store already has returns `{ applied: false }` and only brings the copy up to date, so the same change may be sent to every open session of the project: the first stores it and the others catch up at once instead of at their next save. The entry is sanitized like any other; it is not validated against the other entries, which is the caller's to do.
+
 ## Minimal usage
 
 ```js
