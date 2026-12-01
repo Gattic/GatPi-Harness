@@ -2,6 +2,7 @@
 
 const path = require("node:path");
 
+const { deniedPathPrefixes, expandHome, isWithinPath } = require("./platform-paths");
 const { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, evaluateShellCommand } = require("./shell-policy");
 const DEFAULT_ALLOW_TOOLS = [
   "read", "bash", "edit", "write", "grep", "find", "ls",
@@ -11,14 +12,14 @@ const DEFAULT_ALLOW_TOOLS = [
   "skill_synthesis", "project_intelligence", "evidence_binder", "extension_ops",
   "output_compactor", "policy_enforcer", "learning_loop", "automation_loop",
 ];
-const DEFAULT_DENY_PATH_PREFIXES = ["/etc", "/usr", "/bin", "/sbin", "/var", process.env.HOME ? `${process.env.HOME}/.ssh` : "~/.ssh"];
+const DEFAULT_DENY_PATH_PREFIXES = deniedPathPrefixes();
 
 function normalizePolicy(policy = {}) {
   return {
     denyShell: policy.denyShell || DEFAULT_DENY_SHELL,
     warnShell: policy.warnShell || DEFAULT_WARN_SHELL,
     allowTools: policy.allowTools || DEFAULT_ALLOW_TOOLS,
-    denyPathPrefixes: policy.denyPathPrefixes || DEFAULT_DENY_PATH_PREFIXES,
+    denyPathPrefixes: policy.denyPathPrefixes || deniedPathPrefixes(),
     requireApprovalFor: policy.requireApprovalFor || ["package-install", "outside-repo-write", "secret-bearing-trace", "unapproved-skill", "unsafe-topology"],
   };
 }
@@ -38,18 +39,9 @@ function classifyRequest(input = {}) {
 }
 function normalizePathValue(value) {
   if (typeof value !== "string") return value;
-  let out = value.replace(/^@/, "");
-  // Only expand the current user's home shorthand.  Do not interpret
-  // ~otheruser/...; Node has no cross-platform user-home resolver for that.
-  if (out === "~") return process.env.HOME || out;
-  if (out.startsWith("~/")) return process.env.HOME ? path.join(process.env.HOME, out.slice(2)) : out;
-  return out;
+  return expandHome(value.replace(/^@/, ""));
 }
 function resolveMaybeHome(value) { return normalizePathValue(String(value || "")); }
-function isWithinPath(target, base) {
-  const relative = path.relative(base, target);
-  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-}
 function samePatternList(a, b) {
   return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, index) => String(value) === String(b[index]));
 }
@@ -96,4 +88,4 @@ function assertPolicyAllowed(input, options = {}) {
   return result;
 }
 
-module.exports = { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, DEFAULT_ALLOW_TOOLS, DEFAULT_DENY_PATH_PREFIXES, normalizePathValue, normalizePolicy, serializablePolicy, classifyRequest, evaluatePolicy, assertPolicyAllowed };
+module.exports = { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, DEFAULT_ALLOW_TOOLS, DEFAULT_DENY_PATH_PREFIXES, deniedPathPrefixes, normalizePathValue, normalizePolicy, serializablePolicy, classifyRequest, evaluatePolicy, assertPolicyAllowed };

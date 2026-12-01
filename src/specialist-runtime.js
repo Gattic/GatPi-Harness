@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { homeDir, isFilesystemRoot } = require("./platform-paths");
 const crypto = require("node:crypto");
 const { executableFingerprint, inSystemRuntime } = require("./specialist-primitives");
 const hashes = new Map();
@@ -10,7 +11,7 @@ const sha = value => crypto.createHash("sha256").update(value).digest("hex");
 // Pin the installed dependency tree, not merely its launcher or package lock.
 // Cached bytes are reused only while inode, size, mode, mtime AND ctime match.
 function runtimeTreeDigest(root) {
-  if (!path.isAbsolute(root) || path.resolve(root) !== root || fs.realpathSync(root) !== root || !fs.statSync(root).isDirectory() || root === "/" || root === process.env.HOME) throw new Error("SPECIALIST_RUNTIME_ROOT_INVALID");
+  if (!path.isAbsolute(root) || path.resolve(root) !== root || fs.realpathSync(root) !== root || !fs.statSync(root).isDirectory() || isFilesystemRoot(root) || root === homeDir()) throw new Error("SPECIALIST_RUNTIME_ROOT_INVALID");
   let count = 0, bytes = 0;
   const entries = [], buffer = Buffer.alloc(131072);
   function walk(relative) {

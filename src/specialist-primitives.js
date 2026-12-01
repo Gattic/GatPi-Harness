@@ -6,6 +6,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { homeDir, isFilesystemRoot } = require("./platform-paths");
 const { spawn, spawnSync } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const crypto = require("node:crypto");
@@ -52,7 +53,7 @@ function blenderRuntimeBinding(runtime, { cwd } = {}) {
     if (root !== runtime.root || !fs.statSync(root).isDirectory() || binary !== path.join(root, runtime.executable)) throw new Error("alias");
   } catch { throw new Error("SPECIALIST_BLENDER_RUNTIME_UNAVAILABLE"); }
   const workspace = cwd && fs.realpathSync(cwd);
-  if (root === "/" || root === process.env.HOME || !binary.startsWith(`${root}${path.sep}`) || (workspace && (root === workspace || workspace.startsWith(`${root}${path.sep}`)))) throw new Error("SPECIALIST_BLENDER_RUNTIME_ROOT_INVALID");
+  if (isFilesystemRoot(root) || root === homeDir() || !binary.startsWith(`${root}${path.sep}`) || (workspace && (root === workspace || workspace.startsWith(`${root}${path.sep}`)))) throw new Error("SPECIALIST_BLENDER_RUNTIME_ROOT_INVALID");
   const fingerprint = executableFingerprint(binary);
   if (!fingerprint.available) throw new Error("SPECIALIST_BLENDER_EXECUTABLE_UNAVAILABLE");
   if (fingerprint.sha256 !== runtime.sha256) throw new Error("SPECIALIST_BLENDER_EXECUTABLE_STALE");
@@ -86,13 +87,13 @@ function sandboxCommand({ cwd, command, args = [], writable = false, runtimeRoot
   if (!inSystemRuntime(binary) && !runtimeRoot) throw new Error("SPECIALIST_RUNTIME_ROOT_REQUIRED");
   if (runtimeRoot) {
     const runtime = fs.realpathSync(runtimeRoot);
-    if ((!inSystemRuntime(binary) && !binary.startsWith(`${runtime}${path.sep}`)) || runtime === "/" || runtime === process.env.HOME || root === runtime || root.startsWith(`${runtime}${path.sep}`)) throw new Error("SPECIALIST_RUNTIME_ROOT_INVALID");
+    if ((!inSystemRuntime(binary) && !binary.startsWith(`${runtime}${path.sep}`)) || isFilesystemRoot(runtime) || runtime === homeDir() || root === runtime || root.startsWith(`${runtime}${path.sep}`)) throw new Error("SPECIALIST_RUNTIME_ROOT_INVALID");
     argv.push("--ro-bind", runtime, "/runtime");
     if (!inSystemRuntime(binary)) sandboxBinary = `/runtime/${path.relative(runtime, binary)}`;
   }
   if (addonRoot) {
     const addon = fs.realpathSync(addonRoot);
-    if (addon !== addonRoot || addon === "/" || addon === process.env.HOME || root === addon || root.startsWith(`${addon}${path.sep}`)) throw new Error("SPECIALIST_BLENDERAI_ROOT_INVALID");
+    if (addon !== addonRoot || isFilesystemRoot(addon) || addon === homeDir() || root === addon || root.startsWith(`${addon}${path.sep}`)) throw new Error("SPECIALIST_BLENDERAI_ROOT_INVALID");
     argv.push("--ro-bind", addon, "/blenderai/blender_mcp_assistant");
   }
   if (readZones) {

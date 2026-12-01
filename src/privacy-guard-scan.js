@@ -3,6 +3,7 @@
 const { existsSync, statSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { basename, isAbsolute, join, relative, resolve } = require("node:path");
+const { homeDir } = require("./platform-paths");
 const { sessionPermissionPosture } = require("./session-hygiene");
 const stateInventory = require("./state-inventory");
 const reviewIndex = new Map();
@@ -137,7 +138,7 @@ function scan(cwd, roots, options = {}) {
   }, { maxFiles: options.maxFiles, maxBytes: options.maxBytes, deadlineAt, now });
   const findings = all.flatMap((x) => x.findings || []);
   const ignoredFindings = all.flatMap((x) => x.ignored || []);
-  const sessionRoot = resolve(options.sessionRoot || join(process.env.HOME || ".", ".pi", "agent", "sessions"));
+  const sessionRoot = resolve(options.sessionRoot || join(homeDir(), ".pi", "agent", "sessions"));
   const contentReadFromRawSessions = coverage.scanned.some((row) => isWithin(sessionRoot, row.path));
   const wantsPermissionPosture = Boolean(options.rawSessionPermissions);
   const permissionPosture = wantsPermissionPosture ? sessionPermissionPosture({ root: sessionRoot }) : null;

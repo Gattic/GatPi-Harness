@@ -7,6 +7,8 @@
 
 const path = require("node:path");
 
+const { expandHome, isWithinPath } = require("./platform-paths");
+
 const DEFAULT_DENY_SHELL = [
   /\brm\s+-[^\n]*r[f]?\b|\brm\s+-[^\n]*f[^\n]*r\b|\brm\s+-rf\b/i,
   /\bsudo\b/i,
@@ -254,13 +256,9 @@ function packageInstallWarning(bin, args) {
 function isDeniedPath(target, cwd, denyPathPrefixes) {
   if (typeof target !== "string" || !target || target === "-") return null;
   if (/^&?\d+$/.test(target)) return null;
-  const normalized = target === "~" ? (process.env.HOME || target) : target.startsWith("~/") && process.env.HOME ? path.join(process.env.HOME, target.slice(2)) : target;
-  const absolute = path.resolve(cwd, normalized);
+  const absolute = path.resolve(cwd, expandHome(target));
   for (const prefix of denyPathPrefixes || []) {
-    const homeExpanded = prefix === "~" ? (process.env.HOME || prefix) : prefix.startsWith("~/") && process.env.HOME ? path.join(process.env.HOME, prefix.slice(2)) : prefix;
-    const root = path.resolve(homeExpanded);
-    const relative = path.relative(root, absolute);
-    if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return prefix;
+    if (isWithinPath(absolute, path.resolve(expandHome(prefix)))) return prefix;
   }
   return null;
 }

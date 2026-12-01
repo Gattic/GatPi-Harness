@@ -9,6 +9,7 @@ const crypto = require("node:crypto");
 const { DIAGNOSTIC_OPERATIONS, PROFILE_OPERATIONS, diagnosticInputSchema, EXECUTION_SCHEMA } = require("./specialist-schemas");
 const { validateJsonSchema } = require("./specialist-contracts");
 const { validateGpuDevices } = require("./specialist-gpu");
+const { homeDir, isFilesystemRoot, isWithinPath } = require("./platform-paths");
 
 function fail(code) { throw new Error(`SPECIALIST_DIAGNOSTIC_${code}`); }
 function sha(file) {
@@ -33,10 +34,10 @@ function toolBinding(name, execution = {}, cwd) {
   const { safeRelative, pathForbidden } = require("./subagent-workspaces");
   if (name === "nsys" && execution.nsysRuntime) {
     const runtime = execution.nsysRuntime;
-    if (typeof runtime.root !== "string" || !path.isAbsolute(runtime.root) || path.resolve(runtime.root) !== runtime.root || fs.realpathSync(runtime.root) !== runtime.root || !fs.statSync(runtime.root).isDirectory() || runtime.root === "/" || runtime.root === process.env.HOME || (cwd && (fs.realpathSync(cwd) === runtime.root || fs.realpathSync(cwd).startsWith(`${runtime.root}/`)))) fail("RUNTIME_ROOT_INVALID");
+    if (typeof runtime.root !== "string" || !path.isAbsolute(runtime.root) || path.resolve(runtime.root) !== runtime.root || fs.realpathSync(runtime.root) !== runtime.root || !fs.statSync(runtime.root).isDirectory() || isFilesystemRoot(runtime.root) || runtime.root === homeDir() || (cwd && isWithinPath(fs.realpathSync(cwd), runtime.root))) fail("RUNTIME_ROOT_INVALID");
     if (typeof runtime.executable !== "string" || safeRelative(runtime.executable) !== runtime.executable || pathForbidden(runtime.executable) || !/^[a-f0-9]{64}$/.test(runtime.sha256 || "")) fail("RUNTIME_PIN_INVALID");
     const file = path.join(runtime.root, runtime.executable), fingerprint = executableFingerprint(file);
-    if (!fingerprint.available || fingerprint.path !== file || !file.startsWith(`${runtime.root}/`) || fingerprint.sha256 !== runtime.sha256) fail("RUNTIME_STALE");
+    if (!fingerprint.available || fingerprint.path !== file || !isWithinPath(file, runtime.root) || fingerprint.sha256 !== runtime.sha256) fail("RUNTIME_STALE");
     return { command: `/runtime/${runtime.executable}`, runtimeRoot: runtime.root, fingerprint };
   }
   // Deliberately ignore user PATH shims, local project executables and installers.

@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
+const { homeDir, expandHome } = require("./platform-paths");
 const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
 const hermesReadiness = require("./hermes-readiness.js");
@@ -34,17 +35,9 @@ function splitList(value) {
   return String(value).split(",").map((s) => s.trim()).filter(Boolean);
 }
 
-function expandHome(value) {
-  const text = String(value || "").trim();
-  if (!text) return text;
-  if (text === "~") return os.homedir();
-  if (text.startsWith("~/")) return path.join(os.homedir(), text.slice(2));
-  return text;
-}
-
 function configFromEnv(env = process.env, overrides = {}) {
   const vaultName = overrides.vaultName || env.PI_OBSIDIAN_VAULT_NAME || DEFAULT_VAULT_NAME;
-  const defaultRoot = expandHome(overrides.defaultRoot || env.PI_OBSIDIAN_DEFAULT_ROOT || path.join(os.homedir(), "Obsidian"));
+  const defaultRoot = expandHome(overrides.defaultRoot || env.PI_OBSIDIAN_DEFAULT_ROOT || path.join(homeDir(), "Obsidian"));
   const sharedHermesPolicy = hermesReadiness.policyFromEnv(env, { curationTimeoutMs: overrides.hermesTimeoutMs, authProbeTimeoutMs: overrides.hermesAuthProbeTimeoutMs, curationProbeTimeoutMs: overrides.hermesCurationProbeTimeoutMs, proofTtlMs: overrides.hermesProofTtlMs, failureBackoffMs: overrides.hermesFailureBackoffMs });
   return {
     enabled: env.PI_OBSIDIAN !== "0",
@@ -85,7 +78,7 @@ function isInside(parent, child) {
 function isAllowedPath(cwd, absolute, config = configFromEnv()) {
   if (config.allowOutsideCwd) return true;
   const root = path.resolve(cwd || process.cwd());
-  const home = path.resolve(os.homedir());
+  const home = path.resolve(homeDir());
   return isInside(root, absolute) || isInside(home, absolute);
 }
 
@@ -95,7 +88,7 @@ function resolveUserPath(ctx, inputPath, config = configFromEnv(), kind = "path"
   const cwd = path.resolve(ctx.cwd || process.cwd());
   const absolute = path.resolve(cwd, raw);
   if (!isAllowedPath(cwd, absolute, config)) {
-    throw new Error(`Obsidian ${kind} must stay inside cwd (${cwd}) or home (${os.homedir()}). Set PI_OBSIDIAN_ALLOW_OUTSIDE=1 to allow ${absolute}.`);
+    throw new Error(`Obsidian ${kind} must stay inside cwd (${cwd}) or home (${homeDir()}). Set PI_OBSIDIAN_ALLOW_OUTSIDE=1 to allow ${absolute}.`);
   }
   return absolute;
 }
