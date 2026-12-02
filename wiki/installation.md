@@ -4,6 +4,33 @@ This guide bootstraps a new machine with Pi, Hermes, CodeGraph, Semgrep, and thi
 
 The examples assume Linux/WSL and install this repo at `~/GatPi-Harness`. Adjust paths as needed.
 
+## Windows
+
+Native Windows 10/11 works with PowerShell 7, Windows PowerShell 5.1, Git Bash or WSL2. The harness's install, update and check scripts are Node scripts, so the steps below replace the `apt-get`/`nvm` ones; the rest of this guide applies unchanged, with `$HOME\GatPi-Harness` as the checkout path.
+
+```powershell
+# Base dependencies: Git for Windows (with its bundled Git Bash) and Node 22.19+
+winget install Git.Git OpenJS.NodeJS.LTS
+# If winget is unavailable, install from https://git-scm.com/download/win and https://nodejs.org
+
+cd $HOME
+git clone https://github.com/Gattic/GatPi-Harness.git
+cd GatPi-Harness
+node scripts/pi-harness-refresh.mjs --pi --no-check
+node scripts/pi-harness-refresh.mjs --extensions --skills --no-check
+node scripts/check-project-setup.mjs
+```
+
+What differs from Linux:
+
+- **Shell for Pi's tools.** Pi uses Git Bash for its `bash` tool and finds it from the registry or the default install path. Keep the default Git for Windows options. A `powershell` tool call needs approval, because a PowerShell command cannot be structurally classified the way a shell command can.
+- **Scripts that are not Node.** The optional adapters still install through their own shell installers (for example Hermes' `install.sh`): run those in Git Bash or in WSL2. The harness's own scripts never need a POSIX shell.
+- **Links.** `node_modules` links are created as junctions, and the coding-agent package is linked with `npm link`, which writes `pi.cmd`/`pi.ps1` shims. No Developer Mode or symlink privilege is needed.
+- **Execution policy.** PowerShell prefers `pi.ps1` and blocks it under the default policy: run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or use `pi.cmd`.
+- **Containment.** bubblewrap does not exist on Windows, so contained specialist roles refuse with a stated reason. Uncontained subagents and worktree-based roles work; run Pi inside WSL2 when containment is required.
+- **Private state.** Windows has no POSIX mode bits, so the harness enforces that private state stays a real directory or file under your profile or the project instead of comparing modes.
+- **Tests.** Capability-dependent tests (symlinks, POSIX modes, `/proc`, `pgrep`, bubblewrap) report themselves skipped with the reason; `node scripts/check-all.mjs` prints the count.
+
 ## 1. Install base dependencies
 
 ```bash
