@@ -11,6 +11,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
+const { launchFor } = require("./command-launch.js");
 const { currentShell, stopProcessTree } = require("./shell-runtime.js");
 const { normalizeTestResult } = require("./test-result-normalizer.js");
 const {
@@ -482,9 +483,11 @@ async function execute(command, args, cwd, timeoutMs, env = {}, options = {}) {
     try {
       // A detached process group lets cancellation and deadlines terminate
       // repository scripts together with any compiler grandchildren.
-      child = spawn(command, args, {
+      const childEnv = { ...process.env, ...env };
+      const launch = launchFor(command, args, { env: childEnv });
+      child = spawn(launch.file, launch.args, {
         cwd,
-        env: { ...process.env, ...env },
+        env: childEnv,
         detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
       });

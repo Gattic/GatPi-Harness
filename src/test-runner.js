@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
+const { launchFor } = require("./command-launch.js");
 const { readChangeSet } = require("./code-context-revision.js");
 const { normalizeTestResult } = require("./test-result-normalizer.js");
 const { isTestPath: centralizedTestPath, testCommandsForPaths } = require("./test-paths.js");
@@ -364,13 +365,15 @@ function runCommandSpec(cwd, commandSpec, config, signal, timeoutMs) {
 function executeCommandSpec(cwd, commandSpec, config, signal, timeoutMs, environment) {
   const startedAt = Date.now();
   return new Promise((resolve) => {
-    execFile(commandSpec.command, commandSpec.args || [], {
+    const childEnv = { ...process.env, CI: process.env.CI || "1", NO_COLOR: "1", FORCE_COLOR: "0", ...environment };
+    const launch = launchFor(commandSpec.command, commandSpec.args || [], { env: childEnv });
+    execFile(launch.file, launch.args, {
       cwd,
       encoding: "utf8",
       timeout: timeoutMs || config.timeoutMs,
       maxBuffer: config.maxBuffer,
       signal,
-      env: { ...process.env, CI: process.env.CI || "1", NO_COLOR: "1", FORCE_COLOR: "0", ...environment },
+      env: childEnv,
     }, (error, stdout = "", stderr = "") => {
       const durationMs = Date.now() - startedAt;
       const output = stripAnsi(`${stdout || ""}${stderr ? `\n${stderr}` : ""}`);
