@@ -9,6 +9,7 @@
 
 const crypto = require("node:crypto");
 const { evaluatePolicy } = require("./runtime-policy");
+const { SHELL_TOOLS } = require("./shell-tools");
 const fs = require("node:fs");
 const path = require("node:path");
 const { SubagentService, SubagentRunner } = require("./subagents");
@@ -252,7 +253,7 @@ class AgentRoleRegistry {
     if (Number(role.schemaVersion) === 2 || role.contractVersion === "role-v2") contract = validateRoleContract(role);
     else {
       const requestedTools = Array.isArray(role.allowedTools) ? role.allowedTools : [];
-      const mutating = requestedTools.some((tool) => ["edit", "write", "bash"].includes(tool));
+      const mutating = requestedTools.some((tool) => ["edit", "write", ...SHELL_TOOLS].includes(tool));
       const handlerOnly = typeof role.handler === "function";
       const base = handlerOnly
         ? DEFAULT_ROLE_CONTRACTS.find((candidate) => candidate.roleId === "tool-specialist")

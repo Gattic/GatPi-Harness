@@ -36,6 +36,7 @@ const EXTENSION_IMPORT_ALLOWLIST = Object.freeze([
   "src/session-hygiene.js",
   "src/session-identity.js",
   "src/shell-runtime.js",
+  "src/shell-tools.js",
   "src/runtime-policy.js",
   "src/result-rendering.js",
   "src/context-overflow-recovery.js",

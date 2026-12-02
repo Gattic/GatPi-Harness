@@ -378,4 +378,20 @@ function evaluateShellCommand(command, { cwd = process.cwd(), denyPathPrefixes =
   return { ok: denials.length === 0, complete: parsed.complete, commands, denials, warnings };
 }
 
-module.exports = { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, parseShellCommands, evaluateShellCommand };
+/**
+ * A shell whose syntax this parser does not understand (PowerShell) yields no
+ * structural verdict. Reporting it as unclassified keeps it visible to policy
+ * instead of passing it through as if it had been checked.
+ */
+function unclassifiedShellCommand(command) {
+  return {
+    ok: true,
+    complete: false,
+    unclassified: true,
+    commands: [],
+    denials: [],
+    warnings: [`shell command is not structurally classified: ${String(command).slice(0, 200)}`],
+  };
+}
+
+module.exports = { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, evaluateShellCommand, parseShellCommands, unclassifiedShellCommand };

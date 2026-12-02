@@ -3,9 +3,10 @@
 const path = require("node:path");
 
 const { deniedPathPrefixes, expandHome, isWithinPath } = require("./platform-paths");
-const { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, evaluateShellCommand } = require("./shell-policy");
+const { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, evaluateShellCommand, unclassifiedShellCommand } = require("./shell-policy");
+const { isUnstructuredShellTool } = require("./shell-tools");
 const DEFAULT_ALLOW_TOOLS = [
-  "read", "bash", "edit", "write", "grep", "find", "ls",
+  "read", "bash", "powershell", "edit", "write", "grep", "find", "ls",
   "verification_center", "runtime_doctor", "session_stabilizer",
   "privacy_guard", "memory_explorer", "project_profiler", "test_gap_planner", "memory_curator",
   "policy_gate", "performance_optimizer", "ci_pr_companion", "create_subagent", "run_topology",
@@ -33,6 +34,7 @@ function classifyRequest(input = {}) {
     command: input.command || input.cmd || input.shell || input.nextPrompt,
     path: input.path || input.file || input.filePath,
     tool: input.tool || input.toolName || input.name,
+    shellTool: input.shellTool || input.tool || input.toolName || input.name,
     kind: input.kind || input.operation,
     raw: input,
   };
@@ -55,14 +57,17 @@ function evaluatePolicy(input, { cwd = process.cwd(), policy = {}, mode = "advis
   function deny(code, reason) { severity = "deny"; denialCodes.push(code); reasons.push(reason); }
   if (x.tool && !(p.allowTools || []).includes(x.tool)) warn(`tool not explicitly allowlisted: ${x.tool}`);
   if (x.command) {
-    const shell = evaluateShellCommand(x.command, {
-      cwd,
-      denyPathPrefixes: p.denyPathPrefixes,
-      customDenyShell: samePatternList(p.denyShell, DEFAULT_DENY_SHELL) ? [] : p.denyShell,
-      customWarnShell: samePatternList(p.warnShell, DEFAULT_WARN_SHELL) ? [] : p.warnShell,
-    });
+    const shell = isUnstructuredShellTool(x.shellTool)
+      ? unclassifiedShellCommand(x.command)
+      : evaluateShellCommand(x.command, {
+        cwd,
+        denyPathPrefixes: p.denyPathPrefixes,
+        customDenyShell: samePatternList(p.denyShell, DEFAULT_DENY_SHELL) ? [] : p.denyShell,
+        customWarnShell: samePatternList(p.warnShell, DEFAULT_WARN_SHELL) ? [] : p.warnShell,
+      });
     for (const item of shell.denials) deny(item.code, item.reason);
     for (const item of shell.warnings) warn(item.reason);
+    if (shell.unclassified) deny("unclassified-shell", `${x.shellTool} command requires approval: its syntax is not structurally classified`);
   }
   if (x.path) {
     const normalizedPath = normalizePathValue(x.path);
