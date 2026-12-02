@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -70,7 +71,7 @@ else throw new Error('unexpected operation: ' + operation);
     process.env.PI_CODEGRAPH_AUTO_SYNC_DEBOUNCE_MS = "100";
     process.env.PI_CODEGRAPH_BIN = fake;
 
-    const piRoot = fs.realpathSync(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent"));
+    const piRoot = fs.realpathSync(path.join(globalNpmRoot(), "@earendil-works", "pi-coding-agent"));
     const { createJiti } = require(require.resolve("jiti", { paths: [piRoot] }));
     const extensionFile = path.resolve(__dirname, "..", ".pi", "extensions", "codegraph", "index.ts");
     const jiti = createJiti(extensionFile, {

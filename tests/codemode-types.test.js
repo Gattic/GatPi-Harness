@@ -3,10 +3,11 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { globalNpmRoot } = require("./helpers/global-root");
 
-const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+const globalRoot = globalNpmRoot();
 const sdkRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works/pi-coding-agent"));
 const monorepo = path.resolve(sdkRoot, "../..");
 const root = path.resolve(__dirname, "..");

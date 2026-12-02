@@ -9,6 +9,7 @@ const { resolveProjectMemoryRollout } = require("../src/project-memory-rollout")
 const { readHarnessEnvironment } = require("../src/harness-environment");
 const { routeToolSurface } = require("../src/tool-surface-router");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 async function main() {
   const defaults = readHarnessEnvironment().values;
@@ -43,7 +44,7 @@ async function main() {
   for (const dir of [path.join(cwd, ".git"), path.join(other, ".git"), path.join(vault, ".obsidian"), path.join(root, "alternate-vault/.obsidian")]) fs.mkdirSync(dir, { recursive: true });
   const oldEnv = { ...process.env };
   Object.assign(process.env, defaults, { PI_PROJECT_MEMORY: "1", PI_PROJECT_MEMORY_AUTOMATIC: "1", PI_PROJECT_MEMORY_POSTURE: "env", PI_PROJECT_MEMORY_READS: "1", PI_OBSIDIAN_VAULT: vault, PI_OBSIDIAN_ALLOW_OUTSIDE: "1", PI_MEMORY_CURATOR: "1", PI_MEMORY_EXPLORER: "1", PI_EXTENSION_TELEMETRY: "0", PI_MEMORY_MAINTENANCE_PREVIEW_INTERVAL_HOURS: "0" });
-  const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+  const globalRoot = globalNpmRoot();
   const piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works/pi-coding-agent"));
   const { createJiti } = require(require.resolve("jiti", { paths: [piRoot] }));
   const jiti = createJiti(__filename, { interopDefault: true, alias: { typebox: require.resolve("typebox", { paths: [piRoot] }) } });

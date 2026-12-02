@@ -2,7 +2,7 @@
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
+const { globalNpmRoot } = require("./helpers/global-root");
 const fs = require("node:fs");
 const path = require("node:path");
 const { before, test } = require("node:test");
@@ -11,7 +11,7 @@ process.env.PI_EXTENSION_TELEMETRY = "0";
 
 let factory;
 before(async () => {
-  const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+  const globalRoot = globalNpmRoot();
   const piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works", "pi-coding-agent"));
   const { createJiti } = require(require.resolve("jiti", { paths: [piRoot] }));
   const file = path.resolve(__dirname, "../extensions/git-evidence-courier/index.ts");

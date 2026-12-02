@@ -6,7 +6,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 process.env.PI_PROMPT_SUGGESTIONS = "1";
 process.env.PI_PROMPT_SUGGESTIONS_REFINE = "1";
@@ -15,7 +15,7 @@ process.env.PI_PROMPT_SUGGESTION_RETRY_KEY = "ctrl+r";
 
 let piRoot;
 try {
-  const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+  const globalRoot = globalNpmRoot();
   piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works/pi-coding-agent"));
 } catch {
   console.log("prompt submission tests skipped (global pi install not found)");

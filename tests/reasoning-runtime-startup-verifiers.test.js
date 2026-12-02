@@ -1,5 +1,6 @@
 "use strict";
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
@@ -63,7 +64,7 @@ async function checkStartup(mode) {
   };
 
   try {
-    const piRoot = fs.realpathSync(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent"));
+    const piRoot = fs.realpathSync(path.join(globalNpmRoot(), "@earendil-works", "pi-coding-agent"));
     const runtimePackage = (name, workspace) => {
       const installed = path.join(piRoot, "node_modules", "@earendil-works", name);
       return fs.realpathSync(fs.existsSync(path.join(installed, "package.json")) ? installed : path.resolve(piRoot, "..", workspace));

@@ -1,5 +1,6 @@
 "use strict";
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 // gitevidence against real git and a real (local, bare) remote. The stubbed
 // behavior test cannot see how the report relates its live remote SHA to its
@@ -20,7 +21,7 @@ Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.
 
 let gitevidence;
 before(async () => {
-  const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+  const globalRoot = globalNpmRoot();
   const piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works", "pi-coding-agent"));
   const { createJiti } = require(require.resolve("jiti", { paths: [piRoot] }));
   const file = path.resolve(__dirname, "../extensions/git-evidence-courier/index.ts");
