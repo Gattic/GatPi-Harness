@@ -3,11 +3,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { execFileSync } = require("node:child_process");
+const { globalNpmRoot } = require("./global-root");
 const { tmpFixture } = require("./tmp-fixture");
 
 async function installedRuntime() {
-  const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+  const globalRoot = globalNpmRoot();
   const root = fs.realpathSync(path.join(globalRoot, "@earendil-works/pi-coding-agent"));
   const sdk = await import(pathToFileURL(require.resolve(root)).href);
   const aiRoot = fs.realpathSync(path.join(root, "..", "ai"));
