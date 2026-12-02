@@ -23,4 +23,10 @@ function withProgramExtensions(candidates, platform = process.platform) {
   return candidates.flatMap((file) => (/\.(?:exe|com)$/i.test(file) ? [file] : WINDOWS_PROGRAM_EXTENSIONS.map((extension) => `${file}${extension}`)));
 }
 
-module.exports = { pathValue, withProgramExtensions };
+/** The program a command names, as a lower-case bare name: `C:\Program Files\CMake\bin\cmake.exe` is `cmake` on Windows. */
+function programName(command, platform = process.platform) {
+  const name = path.basename(String(command || "")).toLowerCase();
+  return platform === "win32" ? name.replace(/\.(?:exe|com|cmd|bat)$/, "") : name;
+}
+
+module.exports = { pathValue, programName, withProgramExtensions };

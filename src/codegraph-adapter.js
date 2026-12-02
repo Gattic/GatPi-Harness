@@ -369,7 +369,7 @@ function extractAffectedTestsFromOutput(output) {
     const tests = Array.from(new Set(extractStringPaths(parsed).map((s) => s.replace(/\\/g, "/")).filter(isLikelyTestFile)));
     return { tests, parsed, parseError: null };
   } catch (e) {
-    const tests = Array.from(new Set(text.split(/\r?\n/).map((s) => s.trim()).filter(isLikelyTestFile)));
+    const tests = Array.from(new Set(text.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, "/")).filter(isLikelyTestFile)));
     return { tests, parsed: null, parseError: String(e?.message || e) };
   }
 }
@@ -807,6 +807,7 @@ module.exports = {
   configFromEnv,
   createCodegraphAdapter,
   codegraphAffectedTests,
+  extractAffectedTestsFromOutput,
   codegraphProjectSnapshot,
   codegraphDoctor,
   formatDoctor,

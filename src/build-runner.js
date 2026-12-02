@@ -12,6 +12,7 @@ const crypto = require("node:crypto");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
 const { launchFor } = require("./command-launch.js");
+const { programName } = require("./executable-lookup.js");
 const { currentShell, stopProcessTree } = require("./shell-runtime.js");
 const { normalizeTestResult } = require("./test-result-normalizer.js");
 const {
@@ -119,7 +120,7 @@ function resolveConfigureArguments(config, options = {}) {
 }
 
 function inferBuildDirectory(command, args = []) {
-  if (path.basename(String(command || "")).toLowerCase() !== "cmake") return null;
+  if (programName(command) !== "cmake") return null;
   const index = args.indexOf("--build");
   return index >= 0 && args[index + 1] && !String(args[index + 1]).startsWith("-") ? String(args[index + 1]) : null;
 }
@@ -299,7 +300,7 @@ function inspectNonNativeRepoScale(cwd, threshold = DEFAULT_LARGE_NON_NATIVE_REP
 }
 
 function isNativeBuild(cwd, config) {
-  const command = path.basename(String(config.build?.command || "")).toLowerCase();
+  const command = programName(config.build?.command);
   return ["cmake", "make", "gmake", "ninja", "meson"].includes(command)
     || Boolean(config.configure?.nativeBuild)
     || (!config.build?.command && fs.existsSync(path.join(cwd, "CMakeLists.txt")));
@@ -378,7 +379,7 @@ function cappedJobs(value, jobs) {
 }
 
 function applyBuildParallelism(command, args, jobs) {
-  const tool = path.basename(String(command || "")).toLowerCase();
+  const tool = programName(command);
   if (!["cmake", "make", "gmake", "ninja", "meson"].includes(tool)) return [...args];
   const output = [];
   let found = false;
