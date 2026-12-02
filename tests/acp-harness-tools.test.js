@@ -154,8 +154,10 @@ async function toolServerTests() {
   assert.equal(entry.command, process.execPath, "the relay runs on Pi's own Node, whatever the ACP runtime's PATH is");
   assert.deepEqual(entry.env, []);
   assert.deepEqual(await harnessTools.mcpServer(workspace), entry, "one server per workspace, reused by later sessions");
-  const socketDirectory = path.dirname(entry.args.at(-1));
-  assert.equal(fs.statSync(socketDirectory).mode & 0o077, 0, "the socket is reachable by this user only");
+  const socketPath = entry.args.at(-1);
+  const socketDirectory = process.platform === "win32" ? null : path.dirname(socketPath);
+  if (process.platform === "win32") assert.match(socketPath, /^\\\\\.\\pipe\\pi-acp-tools-/, "Windows serves a named pipe");
+  else assert.equal(fs.statSync(socketDirectory).mode & 0o077, 0, "the socket is reachable by this user only");
 
   const client = connect(entry);
 
@@ -273,7 +275,7 @@ async function toolServerTests() {
     await harnessTools.close();
     assert.equal((await client.exited).code, 0);
     assert.equal(runner.aborted, 2);
-    assert.equal(fs.existsSync(socketDirectory), false);
+    if (socketDirectory) assert.equal(fs.existsSync(socketDirectory), false);
 
     // A relay left without Pi's socket says so instead of hanging its client.
     const orphan = await connect(entry).exited;

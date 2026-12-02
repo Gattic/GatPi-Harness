@@ -21,6 +21,7 @@
  * forwards, whose tools run inside the ACP runtime, out of Pi's sight.
  */
 
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
@@ -62,11 +63,29 @@ class RpcError extends Error {
   }
 }
 
+const WINDOWS = process.platform === "win32";
+
+/**
+ * The endpoint one listener serves. POSIX uses a socket in a directory only this
+ * user can enter. Windows has no socket files, so it uses a named pipe, whose
+ * default security descriptor grants the creating user, and no directory is left
+ * to clean up.
+ */
+function createEndpoint() {
+  if (WINDOWS) {
+    const name = `pi-acp-tools-${process.pid}-${crypto.randomBytes(8).toString("hex")}`;
+    return { endpoint: `\\\\.\\pipe\\${name}`, directory: null };
+  }
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-acp-tools-"));
+  return { endpoint: path.join(directory, "mcp.sock"), directory };
+}
+
 /** Socket directories of live listeners: an exit that skipped `close()` must not leave them behind. */
 const socketDirectories = new Set();
 let exitHookRegistered = false;
 
 function removeSocketDirectory(directory) {
+  if (!directory) return;
   socketDirectories.delete(directory);
   fs.rmSync(directory, { recursive: true, force: true });
 }
@@ -204,9 +223,8 @@ function createAcpHarnessTools(options = {}) {
   }
 
   async function listen(cwd) {
-    // mkdtemp creates the directory for this user only, which is what keeps the socket private.
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-acp-tools-"));
-    socketDirectories.add(directory);
+    const { endpoint, directory } = createEndpoint();
+    if (directory) socketDirectories.add(directory);
     registerExitHook();
     const tools = workspaceTools(cwd);
     const sockets = new Set();
@@ -217,17 +235,16 @@ function createAcpHarnessTools(options = {}) {
     });
     // The listener outlives the ACP sessions it serves, so it must not hold Pi open on its own.
     server.unref();
-    const socketPath = path.join(directory, "mcp.sock");
     try {
       await new Promise((resolve, reject) => {
         server.once("error", reject);
-        server.listen(socketPath, resolve);
+        server.listen(endpoint, resolve);
       });
     } catch (error) {
       removeSocketDirectory(directory);
       throw error;
     }
-    return { server, sockets, directory, socketPath };
+    return { server, sockets, directory, socketPath: endpoint };
   }
 
   return {
