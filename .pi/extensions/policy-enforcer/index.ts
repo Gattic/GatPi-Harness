@@ -8,7 +8,7 @@ import { dirname, join, resolve } from "node:path";
 const require = createRequire(import.meta.url);
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { FileApprovalStore, enforceToolCall, evaluateToolCall, formatEnforcementDecision } = require(join(LIB_ROOT, "src", "policy-enforcement.js"));
-const { DEFAULT_ALLOW_TOOLS, DEFAULT_DENY_PATH_PREFIXES, evaluatePolicy, serializablePolicy } = require(join(LIB_ROOT, "src", "runtime-policy.js"));
+const { DEFAULT_ALLOW_TOOLS, deniedPathPrefixes, evaluatePolicy, serializablePolicy } = require(join(LIB_ROOT, "src", "runtime-policy.js"));
 const { readJson, writeJson } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
 const { policyMode, setPolicyMode } = require(join(LIB_ROOT, "src", "policy-mode.js"));
 const { requestApproval } = require(join(LIB_ROOT, "src", "policy-approval.js"));
@@ -25,8 +25,8 @@ function gatePolicy(cwd: string) { return readJson(join(cwd, GATE_STATE_DIR, "po
 function gateCheck(cwd: string, input: any) { return evaluatePolicy(input, { cwd, policy: gatePolicy(cwd) }); }
 function saveGateCheck(cwd: string, d: any) { const file = join(cwd, GATE_STATE_DIR, "checks.jsonl"); mkdirSync(dirname(file), { recursive: true }); require("node:fs").appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), ...d })}\n`); }
 function formatGateCheck(d: any) { return `${String(d.severity).toUpperCase()} ok=${d.ok}\n${(d.reasons || []).map((r: string) => `- ${r}`).join("\n")}`; }
-function updateGateList(cwd: string, kind: "allow" | "deny", value: string) { const file = join(cwd, GATE_STATE_DIR, "policy.json"); const current = readJson(file, {}); const key = kind === "allow" ? "allowTools" : "denyPathPrefixes"; const defaults = kind === "allow" ? DEFAULT_ALLOW_TOOLS : DEFAULT_DENY_PATH_PREFIXES; current[key] = [...new Set([...(current[key] || defaults || []), value].filter(Boolean))]; writeJson(file, current); return { file, policy: serializablePolicy(current) }; }
-function ensureGatePolicy(cwd: string) { const file = join(cwd, GATE_STATE_DIR, "policy.json"); if (!existsSync(file)) writeJson(file, { allowTools: DEFAULT_ALLOW_TOOLS, denyPathPrefixes: DEFAULT_DENY_PATH_PREFIXES, requireApprovalFor: ["package-install", "outside-repo-write", "secret-bearing-trace", "unapproved-skill", "unsafe-topology"] }); return file; }
+function updateGateList(cwd: string, kind: "allow" | "deny", value: string) { const file = join(cwd, GATE_STATE_DIR, "policy.json"); const current = readJson(file, {}); const key = kind === "allow" ? "allowTools" : "denyPathPrefixes"; const defaults = kind === "allow" ? DEFAULT_ALLOW_TOOLS : deniedPathPrefixes(); current[key] = [...new Set([...(current[key] || defaults || []), value].filter(Boolean))]; writeJson(file, current); return { file, policy: serializablePolicy(current) }; }
+function ensureGatePolicy(cwd: string) { const file = join(cwd, GATE_STATE_DIR, "policy.json"); if (!existsSync(file)) writeJson(file, { allowTools: DEFAULT_ALLOW_TOOLS, denyPathPrefixes: deniedPathPrefixes(), requireApprovalFor: ["package-install", "outside-repo-write", "secret-bearing-trace", "unapproved-skill", "unsafe-topology"] }); return file; }
 
 function registerPolicyGate(pi: ExtensionAPI) {
   if (!GATE_ENABLED) return;

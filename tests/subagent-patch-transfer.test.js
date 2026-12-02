@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -7,6 +8,7 @@ const { execFileSync } = require("node:child_process");
 const { SubagentWorkspaceManager } = require("../src/subagent-workspaces");
 const { SubagentPatchService } = require("../src/subagent-patches");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/subagent-patch-transfer.test.js", "symlinks");
 
 function git(cwd, args) { return execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Pi Test", GIT_AUTHOR_EMAIL: "pi@example.invalid", GIT_COMMITTER_NAME: "Pi Test", GIT_COMMITTER_EMAIL: "pi@example.invalid" } }).trim(); }
 const fixtureRoots = [];

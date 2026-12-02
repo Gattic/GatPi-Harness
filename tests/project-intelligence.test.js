@@ -13,9 +13,9 @@ fs.writeFileSync(path.join(tmp, "src", "alpha.js"), "export function alpha() { r
 fs.writeFileSync(path.join(tmp, "src", "tool.py"), "def tool():\n    return 1\n");
 fs.writeFileSync(path.join(tmp, "src", "reasoning-runtime.js"), "module.exports = {};\n");
 fs.writeFileSync(path.join(tmp, "src", "skill-synthesis.js"), "module.exports = {};\n");
-fs.writeFileSync(path.join(tmp, "scripts", "bootstrap-new-machine.sh"), "#!/usr/bin/env bash\nexit 0\n");
-fs.writeFileSync(path.join(tmp, "scripts", "install-agent-skills.sh"), "#!/usr/bin/env bash\nexit 0\n");
-fs.writeFileSync(path.join(tmp, "scripts", "pi-harness-refresh.sh"), "#!/usr/bin/env bash\nexit 0\n");
+fs.writeFileSync(path.join(tmp, "scripts", "bootstrap-new-machine.mjs"), "process.exit(0);\n");
+fs.writeFileSync(path.join(tmp, "scripts", "install-agent-skills.mjs"), "process.exit(0);\n");
+fs.writeFileSync(path.join(tmp, "scripts", "pi-harness-refresh.mjs"), "process.exit(0);\n");
 fs.writeFileSync(path.join(tmp, "tests", "alpha.test.js"), "const assert = require('assert');\n");
 fs.writeFileSync(path.join(tmp, "tests", "test_tool.py"), "def test_tool():\n    assert True\n");
 fs.writeFileSync(path.join(tmp, "tests", "reasoning-runtime.test.js"), "// fixture\n");
@@ -36,8 +36,8 @@ assert.deepEqual(pythonVerifier.args.slice(0, 2), ["-m", "py_compile"]);
 assert.ok(pythonVerifier.artifacts.includes("src/tool.py"));
 assert.equal(pythonVerifier.automatic, true);
 const focusedTestBySource = {
-  "scripts/install-agent-skills.sh": "tests/install-agent-skills.test.js",
-  "scripts/pi-harness-refresh.sh": "tests/pi-harness-refresh-script.test.js",
+  "scripts/install-agent-skills.mjs": "tests/install-agent-skills.test.js",
+  "scripts/pi-harness-refresh.mjs": "tests/pi-harness-refresh-script.test.js",
   "src/reasoning-runtime.js": "tests/reasoning-runtime.test.js",
   "src/skill-synthesis.js": "tests/skill-synthesis.test.js",
 };
@@ -56,19 +56,21 @@ assert.equal(new Set(focusedVerifiers.filter((verifier) => verifier.files?.some(
 const cmake = tmpFixture("pi-project-intel-cmake-");
 fs.writeFileSync(path.join(cmake, "CMakeLists.txt"), "project(demo)\n");
 fs.mkdirSync(path.join(cmake, "build"));
-fs.writeFileSync(path.join(cmake, "build", "demo-unit-tests"), "#!/bin/sh\nexit 0\n");
-fs.chmodSync(path.join(cmake, "build", "demo-unit-tests"), 0o755);
+// A Windows build produces demo-unit-tests.exe; only its presence matters here, not what it runs.
+const nativeName = process.platform === "win32" ? "demo-unit-tests.exe" : "demo-unit-tests";
+fs.writeFileSync(path.join(cmake, "build", nativeName), "#!/bin/sh\nexit 0\n");
+fs.chmodSync(path.join(cmake, "build", nativeName), 0o755);
 const cmakeIndex = createProjectIndex(cmake, { codegraph: false, semgrep: false });
 assert.deepEqual(cmakeIndex.providerPolicy.requiredProviders, []);
 assert.ok(cmakeIndex.providerPolicy.states.every((state) => state.status === "not-applicable" && state.blocking === false));
-const nativeVerifier = cmakeIndex.verifierProfiles.find((v) => v.command === "build/demo-unit-tests");
+const nativeVerifier = cmakeIndex.verifierProfiles.find((v) => v.command === `build/${nativeName}`);
 assert.ok(nativeVerifier, "detected native test binaries become verification-center profiles");
 assert.equal(nativeVerifier.profile, "quick");
 assert.equal(nativeVerifier.automatic, true);
 fs.mkdirSync(path.join(cmake, ".pi"), { recursive: true });
-fs.writeFileSync(path.join(cmake, ".pi", "project.json"), JSON.stringify({ test: { binaries: ["build/demo-unit-tests", "build/missing-unit-tests"] } }));
+fs.writeFileSync(path.join(cmake, ".pi", "project.json"), JSON.stringify({ test: { binaries: [`build/${nativeName}`, "build/missing-unit-tests"] } }));
 const pinnedNativeVerifiers = recommendVerifiers(cmake, { ...cmakeIndex, changedFiles: [] });
-assert(pinnedNativeVerifiers.some((v) => v.command === "build/demo-unit-tests"), "existing pinned native binaries remain automatic verifiers");
+assert(pinnedNativeVerifiers.some((v) => v.command === `build/${nativeName}`), "existing pinned native binaries remain automatic verifiers");
 assert(!pinnedNativeVerifiers.some((v) => v.command === "build/missing-unit-tests"), "missing pinned binaries are omitted instead of producing deterministic ENOENT failures");
 
 const prof = profile(tmp);

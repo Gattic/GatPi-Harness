@@ -3,8 +3,8 @@
 const path = require("node:path");
 
 const FOCUSED_TEST_MAPPINGS = Object.freeze([
-  Object.freeze({ source: "scripts/install-agent-skills.sh", test: "tests/install-agent-skills.test.js" }),
-  Object.freeze({ source: "scripts/pi-harness-refresh.sh", test: "tests/pi-harness-refresh-script.test.js" }),
+  Object.freeze({ source: "scripts/install-agent-skills.mjs", test: "tests/install-agent-skills.test.js" }),
+  Object.freeze({ source: "scripts/pi-harness-refresh.mjs", test: "tests/pi-harness-refresh-script.test.js" }),
   Object.freeze({ source: "src/reasoning-runtime.js", test: "tests/reasoning-runtime.test.js" }),
   Object.freeze({ source: "src/skill-synthesis.js", test: "tests/skill-synthesis.test.js" }),
 ]);

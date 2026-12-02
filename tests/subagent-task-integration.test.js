@@ -12,6 +12,10 @@ const { validateTaskGraph } = require("../src/subagent-task-contracts");
 const { SubagentWorkspaceManager } = require("../src/subagent-workspaces");
 const { createRoadmap, saveRoadmap, loadRoadmap } = require("../.pi/extensions/roadmap/roadmap-state");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+
+// Task checkers run inside bubblewrap, which only exists on Linux: preflight refuses every task without it.
+if (!CAPABILITIES.bwrap) skipFile("subagent task integration tests", "bwrap");
 function git(cwd, args) { return execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" } }).trim(); }
 (async () => {
   const cwd = tmpFixture("pi-task-integration-");

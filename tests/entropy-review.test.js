@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -46,6 +47,6 @@ try {
   review.stop(); review.begin({ interactive: true, sessionId: "stop", requestId: "stop" }); assert.equal(review.settle(), null);
   const serialized = fs.readFileSync(path.join(root, ".pi/entropy-review/cohort.json"), "utf8");
   for (const marker of ["PRIVATE_SESSION", "PRIVATE_REVIEWER", "PRIVATE_REASON", "PRIVATE_DIAGNOSTIC_INPUT", root]) assert(!serialized.includes(marker));
-  assert.equal(fs.statSync(path.join(root, ".pi/entropy-review/cohort.json")).mode & 0o777, 0o600);
+  assertPrivateMode(path.join(root, ".pi/entropy-review/cohort.json"), 0o600);
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
 console.log("entropy review tests passed");

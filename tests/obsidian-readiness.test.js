@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
+
+if (!CAPABILITIES.fakeExecutables) skipFile("obsidian readiness tests", "single-executable build");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -9,6 +12,7 @@ const {
 } = require("../src/obsidian-adapter");
 const { HermesAdvisoryAdapter } = require("../src/integration-boundary.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
 
 const tmp = tmpFixture("obsidian-readiness-");
 const vault = path.join(tmp, "vault");
@@ -16,13 +20,10 @@ const alternateVault = path.join(tmp, "alternate-vault");
 fs.mkdirSync(path.join(vault, ".obsidian"), { recursive: true });
 fs.mkdirSync(path.join(alternateVault, ".obsidian"), { recursive: true });
 fs.writeFileSync(path.join(vault, "source.md"), "# Source\nPrivate source body must not enter readiness telemetry.\n");
-const fakeObsidian = path.join(tmp, "obsidian");
-fs.writeFileSync(fakeObsidian, "#!/usr/bin/env node\nprocess.exit(0);\n");
-fs.chmodSync(fakeObsidian, 0o755);
+const fakeObsidian = writeFakeExecutable(path.join(tmp, "obsidian"), "process.exit(0);");
 
 function fakeHermes(name, mode, pidFile) {
-  const file = path.join(tmp, name);
-  fs.writeFileSync(file, `#!/usr/bin/env node
+  return writeFakeExecutable(path.join(tmp, name), `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('hermes 9.9.9'); process.exit(0); }
@@ -40,8 +41,6 @@ if (args.includes('-z')) {
 if (args[0] === 'chat') { console.log('# Curated result\\nBounded fake-provider response.'); process.exit(0); }
 process.exit(2);
 `);
-  fs.chmodSync(file, 0o755);
-  return file;
 }
 
 const successHermes = fakeHermes("hermes-success", "success");
@@ -162,12 +161,12 @@ function createHermesObsidianAdapter(options) {
 
   const sharedStateFile = path.join(tmp, ".pi", "hermes-advisory", "readiness.json");
   const sharedStateText = fs.readFileSync(sharedStateFile, "utf8");
-  assert.equal(fs.statSync(sharedStateFile).mode & 0o777, 0o600);
+  assertPrivateMode(sharedStateFile, 0o600);
   assert.doesNotMatch(sharedStateText, /SECRET_PROVIDER_TOKEN|Private source body|Reply with exactly|source\.md|fake-provider|fake-model|\/vault/);
   const stateFile = path.join(tmp, ".pi", "obsidian", "state.json");
   const stateText = fs.readFileSync(stateFile, "utf8");
-  assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.dirname(stateFile)).mode & 0o777, 0o700);
+  assertPrivateMode(stateFile, 0o600);
+  assertPrivateMode(path.dirname(stateFile), 0o700);
   assert.doesNotMatch(stateText, /SECRET_PROVIDER_TOKEN|Private source body|Reply with exactly|source\.md|\/vault/);
   const state = JSON.parse(stateText);
   assert.ok(state.events.every((event) => !Object.keys(event).some((key) => /prompt|query|output|response|credential|token|path|vault|source|topic/i.test(key))));

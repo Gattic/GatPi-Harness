@@ -11,6 +11,9 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
+const { launchFor } = require("./command-launch.js");
+const { programName } = require("./executable-lookup.js");
+const { currentShell, stopProcessTree } = require("./shell-runtime.js");
 const { normalizeTestResult } = require("./test-result-normalizer.js");
 const {
   ownProcessGroup,
@@ -54,7 +57,9 @@ function readJson(file, fallback = null) {
 function isExecutable(file) {
   try {
     const stat = fs.statSync(file);
-    return stat.isFile() && (stat.mode & 0o111) !== 0;
+    if (!stat.isFile()) return false;
+    // Windows has no executable bit: a file runs when its extension says so.
+    return process.platform === "win32" ? /\.(?:exe|com)$/i.test(file) : (stat.mode & 0o111) !== 0;
   } catch {
     return false;
   }
@@ -115,7 +120,7 @@ function resolveConfigureArguments(config, options = {}) {
 }
 
 function inferBuildDirectory(command, args = []) {
-  if (path.basename(String(command || "")).toLowerCase() !== "cmake") return null;
+  if (programName(command) !== "cmake") return null;
   const index = args.indexOf("--build");
   return index >= 0 && args[index + 1] && !String(args[index + 1]).startsWith("-") ? String(args[index + 1]) : null;
 }
@@ -132,7 +137,8 @@ function findTestBinaries(cwd, limit = 8) {
     }
     for (const name of names) {
       if (found.length >= limit) break;
-      if (/tests?$/.test(name) && isExecutable(path.join(root, name)))
+      // A Windows test binary is name-tests.exe.
+      if ((process.platform === "win32" ? /tests?\.(?:exe|com)$/i : /tests?$/).test(name) && isExecutable(path.join(root, name)))
         found.push(repositoryRelativePath(cwd, path.join(root, name)) || path.join(root, name));
     }
   }
@@ -294,7 +300,7 @@ function inspectNonNativeRepoScale(cwd, threshold = DEFAULT_LARGE_NON_NATIVE_REP
 }
 
 function isNativeBuild(cwd, config) {
-  const command = path.basename(String(config.build?.command || "")).toLowerCase();
+  const command = programName(config.build?.command);
   return ["cmake", "make", "gmake", "ninja", "meson"].includes(command)
     || Boolean(config.configure?.nativeBuild)
     || (!config.build?.command && fs.existsSync(path.join(cwd, "CMakeLists.txt")));
@@ -373,7 +379,7 @@ function cappedJobs(value, jobs) {
 }
 
 function applyBuildParallelism(command, args, jobs) {
-  const tool = path.basename(String(command || "")).toLowerCase();
+  const tool = programName(command);
   if (!["cmake", "make", "gmake", "ninja", "meson"].includes(tool)) return [...args];
   const output = [];
   let found = false;
@@ -481,9 +487,11 @@ async function execute(command, args, cwd, timeoutMs, env = {}, options = {}) {
     try {
       // A detached process group lets cancellation and deadlines terminate
       // repository scripts together with any compiler grandchildren.
-      child = spawn(command, args, {
+      const childEnv = { ...process.env, ...env };
+      const launch = launchFor(command, args, { env: childEnv });
+      child = spawn(launch.file, launch.args, {
         cwd,
-        env: { ...process.env, ...env },
+        env: childEnv,
         detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -524,9 +532,7 @@ async function execute(command, args, cwd, timeoutMs, env = {}, options = {}) {
       try { child.stderr?.destroy(); } catch {}
     };
     const killTree = (killSignal) => {
-      if (child.pid && process.platform !== "win32") {
-        try { process.kill(-child.pid, killSignal); } catch {}
-      }
+      if (child.pid) stopProcessTree(child.pid, killSignal);
       try { child.kill(killSignal); } catch {}
     };
     const clearTimer = (timer) => { if (timer) clearTimeout(timer); };
@@ -695,7 +701,10 @@ async function executeBuildScript(script, args, cwd, timeoutMs, plan, options = 
       fs.writeFileSync(shim, `#!/bin/sh\nprintf '%s\\n' '${plan.jobs}'\n`, { mode: 0o755 });
       env.PATH = `${shimDir}${path.delimiter}${process.env.PATH || ""}`;
     }
-    return await execute("sh", [script, ...args], cwd, timeoutMs, env, options);
+    // Project build scripts are shell scripts, so the shell comes from Pi. The
+    // script path is passed as an argument, which does not require an exec bit.
+    const shell = options.shell || currentShell();
+    return await execute(shell.shell, [script, ...args], cwd, timeoutMs, env, options);
   } finally {
     if (shimDir) fs.rmSync(shimDir, { recursive: true, force: true });
   }

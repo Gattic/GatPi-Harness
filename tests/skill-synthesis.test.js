@@ -1,4 +1,6 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -312,8 +314,10 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   assert(storage.readJsonl("skills/captures").length >= 2, "captures are indexed for replay/listing");
   assert(sink.events.some((e) => e.type === "trace.event" && String(e.name).startsWith("skill.")), "skill events are traced");
 
+  // Hermes readiness needs a binary that resolves as a program: a shell script is not one on Windows.
+  if (CAPABILITIES.fakeExecutables) {
   const draftCwd = tmpFixture("pi-hermes-skill-");
-  const fakeHermes = path.join(draftCwd, "hermes"); fs.writeFileSync(fakeHermes, "#!/bin/sh\nexit 0\n"); fs.chmodSync(fakeHermes, 0o755);
+  const fakeHermes = writeFakeExecutable(path.join(draftCwd, "hermes"), { posix: "#!/bin/sh\nexit 0\n", node: "process.exit(0);" });
   const hermesRun = async (args) => {
     const prompt = String(args[1] || "");
     if (prompt.includes("HERMES_ADVISORY_AUTH_OK")) return "HERMES_ADVISORY_AUTH_OK";
@@ -328,8 +332,8 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   assert.match(skillCandidate.candidateId, /^hermes_skill_/);
   assert.equal(skillCandidate.status, "quarantined");
   assert.equal(fs.existsSync(path.join(skillCandidate.directory, "SKILL.md")), true);
-  assert.equal(fs.statSync(skillCandidate.directory).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(path.join(skillCandidate.directory, "SKILL.md")).mode & 0o777, 0o600);
+  assertPrivateMode(skillCandidate.directory, 0o700);
+  assertPrivateMode(path.join(skillCandidate.directory, "SKILL.md"), 0o600);
   const promotionPreview = draftBoundary.skills.promoteAgentSkill(skillCandidate.candidateId, { apply: false });
   assert.equal(promotionPreview.applied, false);
   assert.throws(() => draftBoundary.skills.promoteAgentSkill(skillCandidate.candidateId, { apply: true, userApproved: false }), (error) => error.code === "HERMES_SKILL_PROMOTION_APPROVAL_REQUIRED");
@@ -339,6 +343,7 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   const promotedProvenance = JSON.parse(fs.readFileSync(path.join(skillCandidate.directory, "provenance.json"), "utf8"));
   assert.equal(promotedProvenance.status, "promoted");
   assert.equal(promotedProvenance.promotion.authority, "explicit-current-user");
+  } else console.log("skill-synthesis hermes drafting skipped (single-executable build unavailable)");
 
   const disabled = createPiIntegrationBoundary({ enabled: false, storage: new MemoryJsonStorage() });
   assert.equal(disabled.skills.capture({ task: "x" }).enabled, false);

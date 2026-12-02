@@ -29,13 +29,13 @@ Hermes advice is explicit and off the normal prompt path by default:
 Use the state-aware orchestrator for normal maintenance:
 
 ```bash
-scripts/pi-harness-refresh.sh              # extensions + skills + full checks
-scripts/pi-harness-refresh.sh --pi         # linked Pi source fork + full checks
-scripts/pi-harness-refresh.sh --all        # Pi + extensions + skills + full checks
-scripts/pi-harness-refresh.sh --check-only # checks without resource deployment
+node scripts/pi-harness-refresh.mjs              # extensions + skills + full checks
+node scripts/pi-harness-refresh.mjs --pi         # linked Pi source fork + full checks
+node scripts/pi-harness-refresh.mjs --all        # Pi + extensions + skills + full checks
+node scripts/pi-harness-refresh.mjs --check-only # checks without resource deployment
 ```
 
-Use `--dry-run` to validate and preview, `--no-check` to explicitly bypass the full gate, and `--skip-pi-deps` with `--pi` to reuse the fork's existing dependencies. The orchestrator validates current settings, source directories, helper executability, active Pi drift, and Pi Git identity/cleanliness before invoking the lower-level helpers. `scripts/install-project-extensions.sh`, `scripts/install-agent-skills.sh`, `scripts/setup-pi-fork.sh`, and `scripts/check-all.sh` remain independently callable diagnostics/building blocks.
+Use `--dry-run` to validate and preview, `--no-check` to explicitly bypass the full gate, and `--skip-pi-deps` with `--pi` to reuse the fork's existing dependencies. The orchestrator validates current settings, source directories, helper executability, active Pi drift, and Pi Git identity/cleanliness before invoking the lower-level helpers. `scripts/install-project-extensions.mjs`, `scripts/install-agent-skills.mjs`, `scripts/setup-pi-fork.mjs`, and `scripts/check-all.mjs` remain independently callable diagnostics/building blocks.
 
 ## Recovery/debug commands
 
@@ -90,4 +90,4 @@ Private local state is reversible:
 .pi/traces/
 ```
 
-Hermes has no global conversation/cache memory state. Use `scripts/clean-runtime-state.sh --yes` for project-local runtime state.
+Hermes has no global conversation/cache memory state. Use `scripts/clean-runtime-state.mjs --yes` for project-local runtime state.

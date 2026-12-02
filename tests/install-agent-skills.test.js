@@ -8,11 +8,11 @@ const { spawnSync } = require("node:child_process");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const root = path.resolve(__dirname, "..");
-const script = path.join(root, "scripts", "install-agent-skills.sh");
+const script = path.join(root, "scripts", "install-agent-skills.mjs");
 const tmp = tmpFixture("pi-install-agent-skills-");
 
 function run(args, env) {
-  return spawnSync("bash", [script, ...args], {
+  return spawnSync(process.execPath, [script, ...args], {
     cwd: root,
     env: { ...process.env, ...env },
     encoding: "utf8",
@@ -20,8 +20,8 @@ function run(args, env) {
 }
 
 try {
-  const syntax = spawnSync("bash", ["-n", script], { cwd: root, encoding: "utf8" });
-  assert.equal(syntax.status, 0, syntax.stderr || "installer should pass bash syntax validation");
+  const syntax = spawnSync(process.execPath, ["--check", script], { cwd: root, encoding: "utf8" });
+  assert.equal(syntax.status, 0, syntax.stderr || "installer should pass syntax validation");
 
   const canonicalSource = path.join(root, "skills", "skills");
   const canonicalNames = fs.readFileSync(path.join(canonicalSource, "managed-skills.txt"), "utf8").trim().split(/\r?\n/);

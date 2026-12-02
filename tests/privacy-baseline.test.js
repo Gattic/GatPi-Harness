@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -40,7 +41,7 @@ fs.mkdirSync(path.join(cwd, ".pi", "project-memory"), { recursive: true });
 fs.writeFileSync(path.join(cwd, ".pi", "project-memory", "decisions.jsonl"), `${JSON.stringify({ note: "api_key: sk-abcdefghijklmnopqrstuvwx" })}\n`);
 const home = tmpFixture("privacy-baseline-home-");
 fs.mkdirSync(path.join(home, ".pi", "agent", "sessions"), { recursive: true, mode: 0o700 });
-const env = { ...process.env, HOME: home };
+const env = { ...process.env, HOME: home, USERPROFILE: home };
 const run = spawnSync(process.execPath, [script], { cwd, env, encoding: "utf8" });
 assert.equal(run.status, 0, run.stderr);
 const output = JSON.parse(run.stdout);
@@ -48,7 +49,7 @@ assert.equal(output.ok, true);
 assert.equal(output.counts.high >= 2, true);
 assert.equal(output.permissionPostureCompliant, true);
 const baselineFile = path.join(cwd, ".pi", "privacy-guard", "privacy-baseline.json");
-assert.equal(fs.statSync(baselineFile).mode & 0o777, 0o600);
+assertPrivateMode(baselineFile, 0o600);
 const written = JSON.parse(fs.readFileSync(baselineFile, "utf8"));
 assert.equal(written.kind, "privacy-baseline");
 assert(written.recordFileHashes.length >= 1);

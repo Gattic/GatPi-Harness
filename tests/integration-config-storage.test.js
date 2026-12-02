@@ -1,10 +1,12 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { normalizeIntegrationConfig } = require("../src/integration-config");
 const { FileIntegrationStorage, JsonSizeLimitError, safeKey } = require("../src/file-integration-storage");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/integration-config-storage.test.js", "symlinks");
 
 const cfg = normalizeIntegrationConfig({}, { PI_COGNITIVE_AUTOMATION: "1", PI_COGNITIVE_AUTO_VERIFY: "1", PI_COGNITIVE_ORCHESTRATION_ENABLED: "0" });
 assert.equal(cfg.enabled, true);
@@ -73,18 +75,18 @@ if (process.platform !== "win32") {
       // Creation mode is filtered by umask. Keep the target deliberately non-private
       // so an unsafe chmod to the storage's 0600 mode cannot go undetected.
       fs.chmodSync(outside, 0o644);
-      assert.equal(fs.statSync(outside).mode & 0o777, 0o644, "symlink target starts with the exact fixture permissions");
+      assertPrivateMode(outside, 0o644, "symlink target starts with the exact fixture permissions");
       const jsonKey = `linked-${mask}`;
       fs.symlinkSync(outside, bounded.jsonPath(jsonKey));
       assert.throws(() => bounded.writeJson(jsonKey, { unsafe: true }), /not a real file|symbolic/i, "JSON writes refuse symlink destinations");
       assert.equal(fs.readFileSync(outside, "utf8"), "unchanged");
-      assert.equal(fs.statSync(outside).mode & 0o777, 0o644, "JSON symlink refusal never chmods its target");
+      assertPrivateMode(outside, 0o644, "JSON symlink refusal never chmods its target");
 
       const jsonlKey = `linked-events-${mask}`;
       fs.symlinkSync(outside, bounded.jsonlPath(jsonlKey));
       assert.throws(() => bounded.appendJsonl(jsonlKey, { unsafe: true }), /not a real file|symbolic/i, "JSONL appends refuse symlink destinations");
       assert.equal(fs.readFileSync(outside, "utf8"), "unchanged");
-      assert.equal(fs.statSync(outside).mode & 0o777, 0o644, "JSONL symlink refusal never chmods its target");
+      assertPrivateMode(outside, 0o644, "JSONL symlink refusal never chmods its target");
     } finally {
       process.umask(originalUmask);
     }

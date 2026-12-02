@@ -7,6 +7,8 @@
 
 const path = require("node:path");
 
+const { expandHome, isWithinPath } = require("./platform-paths");
+
 const DEFAULT_DENY_SHELL = [
   /\brm\s+-[^\n]*r[f]?\b|\brm\s+-[^\n]*f[^\n]*r\b|\brm\s+-rf\b/i,
   /\bsudo\b/i,
@@ -254,13 +256,9 @@ function packageInstallWarning(bin, args) {
 function isDeniedPath(target, cwd, denyPathPrefixes) {
   if (typeof target !== "string" || !target || target === "-") return null;
   if (/^&?\d+$/.test(target)) return null;
-  const normalized = target === "~" ? (process.env.HOME || target) : target.startsWith("~/") && process.env.HOME ? path.join(process.env.HOME, target.slice(2)) : target;
-  const absolute = path.resolve(cwd, normalized);
+  const absolute = path.resolve(cwd, expandHome(target));
   for (const prefix of denyPathPrefixes || []) {
-    const homeExpanded = prefix === "~" ? (process.env.HOME || prefix) : prefix.startsWith("~/") && process.env.HOME ? path.join(process.env.HOME, prefix.slice(2)) : prefix;
-    const root = path.resolve(homeExpanded);
-    const relative = path.relative(root, absolute);
-    if (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return prefix;
+    if (isWithinPath(absolute, path.resolve(expandHome(prefix)))) return prefix;
   }
   return null;
 }
@@ -380,4 +378,20 @@ function evaluateShellCommand(command, { cwd = process.cwd(), denyPathPrefixes =
   return { ok: denials.length === 0, complete: parsed.complete, commands, denials, warnings };
 }
 
-module.exports = { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, parseShellCommands, evaluateShellCommand };
+/**
+ * A shell whose syntax this parser does not understand (PowerShell) yields no
+ * structural verdict. Reporting it as unclassified keeps it visible to policy
+ * instead of passing it through as if it had been checked.
+ */
+function unclassifiedShellCommand(command) {
+  return {
+    ok: true,
+    complete: false,
+    unclassified: true,
+    commands: [],
+    denials: [],
+    warnings: [`shell command is not structurally classified: ${String(command).slice(0, 200)}`],
+  };
+}
+
+module.exports = { DEFAULT_DENY_SHELL, DEFAULT_WARN_SHELL, evaluateShellCommand, parseShellCommands, unclassifiedShellCommand };

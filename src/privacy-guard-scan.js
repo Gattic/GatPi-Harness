@@ -3,6 +3,7 @@
 const { existsSync, statSync } = require("node:fs");
 const { createHash } = require("node:crypto");
 const { basename, isAbsolute, join, relative, resolve } = require("node:path");
+const { homeDir } = require("./platform-paths");
 const { sessionPermissionPosture } = require("./session-hygiene");
 const stateInventory = require("./state-inventory");
 const reviewIndex = new Map();
@@ -15,8 +16,11 @@ const SECRET_PATTERNS = Object.freeze([
 ]);
 
 function lineFor(text, index) { return text.slice(0, Math.max(0, index)).split(/\r?\n/).length; }
-function isSourceLike(file) { return /\.(ts|tsx|js|jsx|mjs|cjs|md|test\.js)$/.test(file) || /(^|\/)docs\//.test(file) || /(^|\/)tests\//.test(file) || /(^|\/)\.pi\/extensions\//.test(file); }
-function isRuntimeState(file) { return /(^|\/)\.pi\/(cognitive-automation|goal-state|ast-refactor|verification-center|runtime-doctor|memory-explorer|memory-curator|memory-maintenance|project-memory|learning-loop|debug-ledger|experiment-ledger|evidence-binder|fix-recall|run-deck|traces|provenance-graph|execution-outcomes|skill-synthesis|session-stabilizer|privacy-guard|session-branches|extension-telemetry|session-audit|session-mining|roadmap|hermes-advisory|hermes-skill-candidates|obsidian|typesafe)\//.test(file) && !/(^|\/)\.pi\/extensions\//.test(file); }
+// The path regexes below are written with "/"; a Windows path arrives with "\", which would
+// misclassify runtime state as source and hide its findings.
+function posixPath(file) { return String(file).replace(/\\/g, "/"); }
+function isSourceLike(file) { file = posixPath(file); return /\.(ts|tsx|js|jsx|mjs|cjs|md|test\.js)$/.test(file) || /(^|\/)docs\//.test(file) || /(^|\/)tests\//.test(file) || /(^|\/)\.pi\/extensions\//.test(file); }
+function isRuntimeState(file) { file = posixPath(file); return /(^|\/)\.pi\/(cognitive-automation|goal-state|ast-refactor|verification-center|runtime-doctor|memory-explorer|memory-curator|memory-maintenance|project-memory|learning-loop|debug-ledger|experiment-ledger|evidence-binder|fix-recall|run-deck|traces|provenance-graph|execution-outcomes|skill-synthesis|session-stabilizer|privacy-guard|session-branches|extension-telemetry|session-audit|session-mining|roadmap|hermes-advisory|hermes-skill-candidates|obsidian|typesafe)\//.test(file) && !/(^|\/)\.pi\/extensions\//.test(file); }
 function isKnownPlaceholder(text, index) {
   const nearby = text.slice(Math.max(0, index - 80), index + 160);
   return /(?:example|placeholder|dummy|redacted|xxxx|your[_-]?token|test[_-]?token|LOCAL_OPENAI_API_KEY)/i.test(nearby);
@@ -137,7 +141,7 @@ function scan(cwd, roots, options = {}) {
   }, { maxFiles: options.maxFiles, maxBytes: options.maxBytes, deadlineAt, now });
   const findings = all.flatMap((x) => x.findings || []);
   const ignoredFindings = all.flatMap((x) => x.ignored || []);
-  const sessionRoot = resolve(options.sessionRoot || join(process.env.HOME || ".", ".pi", "agent", "sessions"));
+  const sessionRoot = resolve(options.sessionRoot || join(homeDir(), ".pi", "agent", "sessions"));
   const contentReadFromRawSessions = coverage.scanned.some((row) => isWithin(sessionRoot, row.path));
   const wantsPermissionPosture = Boolean(options.rawSessionPermissions);
   const permissionPosture = wantsPermissionPosture ? sessionPermissionPosture({ root: sessionRoot }) : null;

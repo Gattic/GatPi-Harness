@@ -66,7 +66,7 @@ The CodeMode boundary now makes native errors authoritative over nonnegative str
 - **PASS: all 8 integration-boundary checks:** `.pi/codemode-release-review/integration-boundary.log`.
 - **PASS: scoped `gitverify`**, both Git diff checks, and canonical Semgrep on 20 changed source/test files with zero findings, engine errors or fixpoint timeouts. Evidence: `.pi/codemode-release-review/gitverify.json`; this is separate from the historical implementation Git reports below.
 - Frozen cohort file digest before/after review verification: recorded in `.pi/codemode-release-review/analysis.json`; the 60-case data is historical evidence, not a new benchmark of this fix.
-- No full `check-all.sh`, live provider/TUI checks, broad-pack Semgrep replay or statistical study was run. No commit, merge, push, global settings/credential change or default-mode change was performed.
+- No full `check-all.mjs`, live provider/TUI checks, broad-pack Semgrep replay or statistical study was run. No commit, merge, push, global settings/credential change or default-mode change was performed.
 
 **Recommendation: HOLD the default-on merge on performance/trade-off grounds; the confirmed correctness blocker has been repaired.** Current correctness/static passes do not resolve the failed latency target. An explicit owner acceptance of this cost/latency trade-off, or new independent evidence, is needed for a positive default-on merge recommendation.
 
@@ -94,11 +94,11 @@ Commands were selected through `test_runner infer` and run with its worktree pat
 | Retrieval and typed tool surface (6) | `tests/code-context-service.test.js`, `tests/code-context-contracts.test.js`, `tests/code-context-ledger.test.js`, `tests/coding-workflow-tools.test.js`, `tests/test-runner.test.js`, `tests/result-rendering.test.js` |
 | Fleet/defaults/router (7) | `tests/extension-load.test.js`, `tests/extension-portfolio.test.js`, `tests/extension-telemetry.test.js`, `tests/harness-environment.test.js`, `tests/tool-surface-router.test.js`, `tests/tool-surface-router-extension.test.js`, `tests/productization-extensions.test.js` |
 | Evidence/outcomes/policy/privacy (6) | `tests/evidence-binder.test.js`, `tests/test-evidence-index.test.js`, `tests/outcome-schema.test.js`, `tests/policy-enforcement.test.js`, `tests/policy-directory-approvals.test.js`, `tests/reasoning-transcript-privacy-policy.test.js` |
-| Integration boundary (8) | `scripts/check-integration-boundary.sh`: integration-boundary, integration-config-storage, storage-sink-conformance, extension-import-boundary, disabled-side-effects, adapter-lifecycle, cognitive-extension-persistence and cognitive-orchestration-config tests |
+| Integration boundary (8) | `scripts/check-integration-boundary.mjs`: integration-boundary, integration-config-storage, storage-sink-conformance, extension-import-boundary, disabled-side-effects, adapter-lifecycle, cognitive-extension-persistence and cognitive-orchestration-config tests |
 
 Native regression coverage includes default-on/opt-out and explicit restrictions, an unsupported-public-API failure, typed results/provenance, hidden-source visibility, native argument validation, real policy denial, semantic negatives, caught failures, actual nested counts, hard deadline, queued cancellation, concurrency, unavailable host globals, private native spills, refused persistent store writes, hidden old store entries after session recovery, and metadata-only fleet telemetry. The typecheck resolves the installed Pi/TypeBox/Node declarations instead of relying on an absent worktree node_modules tree.
 
-Initial failed checks are retained in `.pi/test-runner/raw/` and task-owned debug threads, not erased: a native context Proxy invariant was repaired with a neutral-target facade; fixture assumptions about search ordering, native spill location and SDK no-tools spelling were corrected from source evidence. Fresh-worktree queue dependencies were installed only through `scripts/setup-pi-queue.sh`. An incorrectly selected nonexistent docs test was replaced by the existing `coding-workflow-tools` verifier. TypeScript's installed version-only package has no compiler JS API, so the typecheck uses the actual `tsc` CLI. Exact fleet-count assertions were updated for the one new tool/extension, not weakened.
+Initial failed checks are retained in `.pi/test-runner/raw/` and task-owned debug threads, not erased: a native context Proxy invariant was repaired with a neutral-target facade; fixture assumptions about search ordering, native spill location and SDK no-tools spelling were corrected from source evidence. Fresh-worktree queue dependencies were installed only through `scripts/setup-pi-queue.mjs`. An incorrectly selected nonexistent docs test was replaced by the existing `coding-workflow-tools` verifier. TypeScript's installed version-only package has no compiler JS API, so the typecheck uses the actual `tsc` CLI. Exact fleet-count assertions were updated for the one new tool/extension, not weakened.
 
 ## Git-aware and static verification
 
@@ -110,7 +110,7 @@ The actual registered `gitverify` tool was invoked through an isolated native SD
 - No Prisma PostgreSQL datasource was detected, so isolated PostgreSQL was not applicable.
 - The task tree is intentionally dirty/uncommitted. Native `gitverify` inferred Git/static checks here, not the 30 behavior tests; those have separate execution evidence above. The initial successful verification is preserved separately as `.pi/codemode-gitverify.json`.
 
-The repository-wide `scripts/check-all.sh` and unrelated live fleet/TUI/deadline diagnostics were not run. Existing open threads, frozen cohorts and historical evidence in the primary checkout were not repaired, retried or rewritten.
+The repository-wide `scripts/check-all.mjs` and unrelated live fleet/TUI/deadline diagnostics were not run. Existing open threads, frozen cohorts and historical evidence in the primary checkout were not repaired, retried or rewritten.
 
 ## Fixed live comparison: complete, quality parity passed, latency target failed
 

@@ -5,9 +5,13 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
+
+if (!CAPABILITIES.fakeExecutables) skipFile("install project extensions tests", "single-executable build");
 
 const root = path.resolve(__dirname, "..");
-const script = path.join(root, "scripts", "install-project-extensions.sh");
+const script = path.join(root, "scripts", "install-project-extensions.mjs");
 const tmp = tmpFixture("pi-install-harness-");
 try {
   const agentDir = path.join(tmp, "agent");
@@ -45,14 +49,14 @@ try {
   const bin = path.join(tmp, "bin");
   fs.mkdirSync(bin);
   const npmLog = path.join(tmp, "npm.jsonl");
-  fs.writeFileSync(path.join(bin, "npm"), `#!/usr/bin/env node\nrequire("node:fs").appendFileSync(process.env.QUEUE_TEST_NPM_LOG, JSON.stringify(process.argv.slice(2))+"\\n"); process.exit(process.env.QUEUE_TEST_NPM_FAIL === "1" ? 7 : 0);\n`, { mode: 0o700 });
+  writeFakeExecutable(path.join(bin, "npm"), `require("node:fs").appendFileSync(process.env.QUEUE_TEST_NPM_LOG, JSON.stringify(process.argv.slice(2))+"\\n"); process.exit(process.env.QUEUE_TEST_NPM_FAIL === "1" ? 7 : 0);\n`, { mode: 0o700 });
   const env = {
     ...process.env,
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
     PI_CODING_AGENT_DIR: agentDir,
     QUEUE_TEST_NPM_LOG: npmLog,
   };
-  const result = spawnSync("bash", [script], { cwd: root, env, encoding: "utf8" });
+  const result = spawnSync(process.execPath, [script], { cwd: root, env, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const settings = JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"));
   assert.deepEqual(settings.extensions.slice(0, 3), [
@@ -89,7 +93,7 @@ try {
   assert.equal(settings.retry.provider.maxRetries, 0, "a missing provider retry bound gets the default");
   assert.equal(settings.retry.provider.maxRetryDelayMs, 60000);
 
-  const repeated = spawnSync("bash", [script], { cwd: root, env, encoding: "utf8" });
+  const repeated = spawnSync(process.execPath, [script], { cwd: root, env, encoding: "utf8" });
   assert.equal(repeated.status, 0, repeated.stderr || repeated.stdout);
   const repeatedSettings = JSON.parse(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"));
   assert.deepEqual(repeatedSettings, settings, "a repeated install leaves settings unchanged, including preserved preferences");
@@ -102,7 +106,7 @@ try {
   const freshAgentDir = path.join(tmp, "fresh-agent");
   fs.mkdirSync(freshAgentDir, { recursive: true });
   fs.writeFileSync(path.join(freshAgentDir, "settings.json"), "{}\n");
-  const fresh = spawnSync("bash", [script], { cwd: root, env: { ...env, PI_CODING_AGENT_DIR: freshAgentDir }, encoding: "utf8" });
+  const fresh = spawnSync(process.execPath, [script], { cwd: root, env: { ...env, PI_CODING_AGENT_DIR: freshAgentDir }, encoding: "utf8" });
   assert.equal(fresh.status, 0, fresh.stderr || fresh.stdout);
   const freshSettings = JSON.parse(fs.readFileSync(path.join(freshAgentDir, "settings.json"), "utf8"));
   assert.deepEqual(freshSettings.compaction, { enabled: true, reserveTokens: 16384, keepRecentTokens: 20000 },
@@ -117,7 +121,7 @@ try {
   ]);
 
   const beforeFailure = fs.readFileSync(path.join(agentDir, "settings.json"), "utf8");
-  const failed = spawnSync("bash", [script], { cwd: root, env: { ...env, QUEUE_TEST_NPM_FAIL: "1" }, encoding: "utf8" });
+  const failed = spawnSync(process.execPath, [script], { cwd: root, env: { ...env, QUEUE_TEST_NPM_FAIL: "1" }, encoding: "utf8" });
   assert.equal(failed.status, 7);
   assert.equal(fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"), beforeFailure, "A dependency failure cannot publish partially refreshed global settings");
 } finally {

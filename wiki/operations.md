@@ -7,45 +7,45 @@ Routine maintenance goes through one state-aware entry point. This page keeps th
 Use the state-aware refresh entry point for routine extension and skill updates:
 
 ```bash
-scripts/pi-harness-refresh.sh                  # extensions + skills + full checks
-scripts/pi-harness-refresh.sh --pi             # Pi source fork + full checks
-scripts/pi-harness-refresh.sh --all            # Pi + extensions + skills + full checks
-scripts/pi-harness-refresh.sh --check-only     # full checks without deployment
-scripts/pi-harness-refresh.sh --all --dry-run  # validate state and preview the workflow
+node scripts/pi-harness-refresh.mjs                  # extensions + skills + full checks
+node scripts/pi-harness-refresh.mjs --pi             # Pi source fork + full checks
+node scripts/pi-harness-refresh.mjs --all            # Pi + extensions + skills + full checks
+node scripts/pi-harness-refresh.mjs --check-only     # full checks without deployment
+node scripts/pi-harness-refresh.mjs --all --dry-run  # validate state and preview the workflow
 ```
 
-Workflow flags can be combined. `--no-check` explicitly skips `scripts/check-all.sh`, and `--skip-pi-deps` passes `--skip-deps` to the Pi setup helper. Before invoking helpers, the wrapper validates selected source directories, skill destinations, settings JSON, helper executability, active Pi drift, and—for `--pi`—repository roots, configured branches/remotes, and clean worktrees. If Pi setup fast-forwards this harness, the wrapper restarts itself at the new HEAD before continuing. Skills are copied only after the full gate passes unless `--no-check` was requested. Restart Pi after `--pi`; use `/reload` or restart after extension/skill changes.
+Workflow flags can be combined. `--no-check` explicitly skips `scripts/check-all.mjs`, and `--skip-pi-deps` passes `--skip-deps` to the Pi setup helper. Before invoking helpers, the wrapper validates selected source directories, skill destinations, settings JSON, helper executability, active Pi drift, and—for `--pi`—repository roots, configured branches/remotes, and clean worktrees. If Pi setup fast-forwards this harness, the wrapper restarts itself at the new HEAD before continuing. Skills are copied only after the full gate passes unless `--no-check` was requested. Restart Pi after `--pi`; use `/reload` or restart after extension/skill changes.
 
 Run the full gate directly when orchestration is not needed:
 
 ```bash
-scripts/check-all.sh
+node scripts/check-all.mjs
 ```
 
 Run only integration-boundary checks:
 
 ```bash
-scripts/check-integration-boundary.sh
+node scripts/check-integration-boundary.mjs
 ```
 
 Run only extension smoke checks:
 
 ```bash
-scripts/check-extensions-smoke.sh
+node scripts/check-extensions-smoke.mjs
 ```
 
 The suite auto-discovers extension entrypoints, runs a bounded model-free Pi RPC lifecycle probe (`get_state` and `get_commands`) for each, then runs one full-fleet model-backed print turn with thinking disabled. Every probe logs its duration. Override the defaults with `PI_EXTENSION_SMOKE_RPC_TIMEOUT_MS` (15s) and `PI_EXTENSION_SMOKE_MODEL_TIMEOUT_MS` (120s).
 
-The unified script delegates Pi work to `scripts/setup-pi-fork.sh`, extension settings to `scripts/install-project-extensions.sh`, managed skill reconciliation to `scripts/install-agent-skills.sh`, and verification to `scripts/check-all.sh`. These lower-level helpers remain independently callable for debugging and specialized operations. The Pi setup helper refuses local/diverged work rather than stashing or resetting it; use its `--check` mode for a Pi-only read-only diagnostic.
+The unified script delegates Pi work to `scripts/setup-pi-fork.mjs`, extension settings to `scripts/install-project-extensions.mjs`, managed skill reconciliation to `scripts/install-agent-skills.mjs`, and verification to `scripts/check-all.mjs`. These lower-level helpers remain independently callable for debugging and specialized operations. The Pi setup helper refuses local/diverged work rather than stashing or resetting it; use its `--check` mode for a Pi-only read-only diagnostic.
 
-The default Pi checkout is the sibling directory `../GatPi` (pinned in `config/pi-fork.env`); set `PI_SOURCE_ROOT` to override it. `scripts/check-pi-drift.sh` performs only the final linked-runtime verification and also runs inside `check-all.sh`.
+The default Pi checkout is the sibling directory `../GatPi` (pinned in `config/pi-fork.env`); set `PI_SOURCE_ROOT` to override it. `scripts/check-pi-drift.mjs` performs only the final linked-runtime verification and also runs inside `check-all.mjs`.
 
 Build/link and legacy rollback details are in [`docs/pi-global-patches.md`](../docs/pi-global-patches.md); repository identities, minimum Node version, and the migrated-patch commit are pinned in [`config/pi-fork.env`](../config/pi-fork.env).
 
 Clean project-local runtime state:
 
 ```bash
-scripts/clean-runtime-state.sh --yes
+node scripts/clean-runtime-state.mjs --yes
 ```
 
 Run Hermes regression checks:

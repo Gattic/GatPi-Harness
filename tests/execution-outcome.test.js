@@ -1,4 +1,5 @@
 "use strict";
+const { assertNoGroupAccess } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -107,9 +108,9 @@ assert.equal(reloadedStore.list().length, 2);
 const root = path.join(tmp, ".pi", "execution-outcomes");
 const packetFile = path.join(root, "packets", `${loop.packetId}.json`);
 const indexFile = path.join(root, "index.jsonl");
-assert.equal(fs.statSync(root).mode & 0o077, 0, "state root is private");
-assert.equal(fs.statSync(packetFile).mode & 0o077, 0, "packet is private");
-assert.equal(fs.statSync(indexFile).mode & 0o077, 0, "index is private");
+assertNoGroupAccess(root, "state root is private");
+assertNoGroupAccess(packetFile, "packet is private");
+assertNoGroupAccess(indexFile, "index is private");
 const indexText = fs.readFileSync(indexFile, "utf8");
 assert.doesNotMatch(indexText, /workflow|toolNames|artifactRefs|private task text/, "index remains metadata-only");
 assert.equal(fs.existsSync(path.join(tmp, ".pi", "learning-loop")), false, "packet persistence does not create learning state");
@@ -155,6 +156,6 @@ assert.equal(buildGoalSettlementPacket({ id: "goal_action_block", goal: "block",
   assert.equal(drained.processed, 2);
   assert.equal(replayed.processed, 0);
   assert.equal(handled, 2, "consumer receipts make dispatch idempotent");
-  assert.equal(fs.statSync(path.join(root, "dispatch", "fixture-consumer.jsonl")).mode & 0o077, 0, "dispatch receipts are private");
+  assertNoGroupAccess(path.join(root, "dispatch", "fixture-consumer.jsonl"), "dispatch receipts are private");
   console.log("execution-outcome tests passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

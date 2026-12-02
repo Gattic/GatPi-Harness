@@ -1,8 +1,10 @@
 "use strict";
 
+const { FILE_MODE, applyPrivateMode } = require("./private-state.js");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathValue, withProgramExtensions } = require("./executable-lookup.js");
 
 const HERMES_READINESS_SCHEMA_VERSION = 1;
 const HERMES_READINESS_POLICY_VERSION = "hermes-readiness-v4";
@@ -38,8 +40,8 @@ function timeoutFor(kind, requested, policy = policyFromEnv()) {
 }
 function executableInfo(bin = "hermes", env = process.env) {
   const hasSep = String(bin).includes("/") || String(bin).includes("\\") || path.isAbsolute(String(bin));
-  const candidates = hasSep ? [path.resolve(String(bin))] : String(env.PATH || "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, String(bin)));
-  for (const candidate of candidates) { try { fs.accessSync(candidate, fs.constants.X_OK); return { found: true, path: candidate }; } catch {} }
+  const candidates = withProgramExtensions(hasSep ? [path.resolve(String(bin))] : pathValue(env).split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, String(bin))));
+  for (const candidate of candidates) { try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return { found: true, path: candidate }; } catch {} }
   return { found: false, path: null };
 }
 function identityFor(options = {}) {
@@ -68,7 +70,7 @@ function writeState(cwd, state) {
   let fd;
   try {
     fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
-    fs.writeFileSync(fd, `${JSON.stringify(state, null, 2)}\n`); fs.fchmodSync(fd, 0o600); fs.closeSync(fd); fd = undefined;
+    fs.writeFileSync(fd, `${JSON.stringify(state, null, 2)}\n`); applyPrivateMode(fd, FILE_MODE); fs.closeSync(fd); fd = undefined;
     fs.renameSync(temp, file); fs.chmodSync(file, 0o600); return true;
   } catch { try { fs.rmSync(temp, { force: true }); } catch {} return false; }
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -148,9 +149,9 @@ assert.match(formatSessionMiningReport(first), /Pi provider errors=4/);
 assert.match(formatSessionMiningReport(first), /unresolved=1/);
 assert.match(formatSessionMiningReport(first), /aggregate-only/);
 
-assert.equal(fs.statSync(stateDir).mode & 0o777, 0o700, "session-mining state directory is private");
+assertPrivateMode(stateDir, 0o700, "session-mining state directory is private");
 for (const file of [path.join(stateDir, "state.json"), path.join(stateDir, "latest.json"), path.join(stateDir, "history.jsonl")]) {
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600, `${path.basename(file)} is private`);
+  assertPrivateMode(file, 0o600, `${path.basename(file)} is private`);
   const persisted = fs.readFileSync(file, "utf8");
   assert.doesNotMatch(persisted, new RegExp(secret));
   assert.doesNotMatch(persisted, /private-customer-task|private-customer-project|private\/customer/);

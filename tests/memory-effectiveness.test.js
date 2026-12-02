@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -53,7 +54,7 @@ const unsafe = validatePrivacyBoundary({ prompt: "must not persist" });
 assert.equal(unsafe.ok, false);
 const tmp = tmpFixture("memory-effectiveness-"); const file = path.join(tmp, "private", "scorecard.json");
 writePrivateScorecard(file, scorecard);
-assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+assertPrivateMode(file, 0o600);
+assertPrivateMode(path.dirname(file), 0o700);
 
 console.log("memory effectiveness tests passed");

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -77,7 +78,7 @@ assert.equal(snapshot.cwd, undefined);
 assert.ok(snapshot.roots.every((row) => !Object.hasOwn(row, "root")));
 assert.ok(snapshot.extensions.every((row) => !Object.hasOwn(row, "file") && !Object.hasOwn(row, "relativeFile") && !Object.hasOwn(row, "imports")));
 assert.ok(!fs.readFileSync(snapshotOutput, "utf8").includes(root), "registry snapshot must not persist repository paths");
-assert.equal(fs.statSync(snapshotOutput).mode & 0o777, 0o600);
+assertPrivateMode(snapshotOutput, 0o600);
 const sessions = path.join(tmp, "sessions");
 fs.mkdirSync(sessions);
 const at = "2026-07-26T01:00:00Z";
@@ -89,6 +90,7 @@ writeSession("smoke", [{ type: "session", id: "smoke", cwd: "/workspace", timest
 writeSession("before", [{ type: "session", id: "before", cwd: "/workspace", timestamp: before }, { type: "message", timestamp: before, message: { role: "user", content: "older work" } }, { type: "message", timestamp: before, message: { role: "assistant", content: "done" } }]);
 const registry = path.join(tmp, "registry.json");
 fs.writeFileSync(registry, JSON.stringify({ roots: [{ scope: "fixture", root: "/private/root", exists: true }], extensions: [{ name: "fixture", scope: "fixture", file: path.join(tmp, "ext", "index.ts"), relativeFile: "ext/index.ts", tools: ["fixture_tool"], commands: [], events: [] }, { name: "command-fixture", scope: "fixture", file: path.join(tmp, "command-ext", "index.ts"), relativeFile: "command-ext/index.ts", tools: [], commands: ["fixture-command"], events: [] }], conflicts: {} }));
+if (CAPABILITIES.python) {
 const output = path.join(tmp, "audit", "latest.json");
 execFileSync("python3", [path.join(root, "scripts", "audit-pi-sessions.py"), "--sessions", sessions, "--repo", tmp, "--registry", registry, "--output", output, "--exclude-session", "current", "--since-at", "2026-07-25T00:00:00Z", "--source-version", "source-v1", "--config-version", "config-v1"], { cwd: root, stdio: "pipe", env: { ...process.env, PI_SESSION_FILE: "" } });
 const audit = JSON.parse(fs.readFileSync(output, "utf8"));
@@ -115,7 +117,7 @@ assert.equal(audit.cohort.sourceVersion, "source-v1");
 assert.equal(audit.cohort.configVersion, "config-v1");
 assert.equal(audit.cohort.observedInteractiveDays, 0);
 assert.equal(audit.cohort.eligibleForFourteenDayDecision, false, "elapsed wall-clock time without 14 observed interactive days is insufficient");
-assert.equal(fs.statSync(output).mode & 0o777, 0o600);
+assertPrivateMode(output, 0o600);
 const persisted = fs.readFileSync(output, "utf8");
 for (const forbidden of ["PRIVATE_CURRENT_PROMPT", "PRIVATE_ARGUMENT", "PRIVATE_OUTPUT", "/private/root", "/private/current", "ext/index.ts"]) assert.ok(!persisted.includes(forbidden), `audit must not persist ${forbidden}`);
 const unmatchedOutput = path.join(tmp, "audit", "unmatched.json");
@@ -126,6 +128,7 @@ assert.equal(unmatched.sessions.requestedActiveAuditSessionCount, 1);
 assert.equal(unmatched.sessions.excludedActiveAuditSessionCount, 0);
 assert.equal(unmatched.sessions.unmatchedActiveAuditSessionCount, 1);
 assert.equal(unmatched.sessions.scannedFiles, 4);
+} else console.log("phase7 session audit checks skipped (python3 unavailable)");
 
 const compatibleFreeze = {
   schemaVersion: 1,

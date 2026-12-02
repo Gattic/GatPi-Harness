@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -7,6 +8,7 @@ const { blenderRuntimeBinding, capabilityStatus, sandboxCommand, containmentProb
 const { blenderVerifier, domainCapabilities } = require("../src/specialist-verifiers");
 const { SubagentTasksAdapter, MemoryJsonStorage, MemoryEvidenceStore, MultiAgentTopologyAdapter } = require("../src/integration-boundary");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/specialist-runtime.test.js", "symlinks");
 
 (async () => {
   const cwd = tmpFixture("pi-blender-binding-");

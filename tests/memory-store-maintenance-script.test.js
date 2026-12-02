@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -49,9 +50,9 @@ try {
   assert.equal(applied.apply, true);
   assert.equal(applied.cognitiveMemory.written, true);
   assert.equal(applied.cognitiveMemory.backup.bytes > 0, true);
-  assert.equal(fs.statSync(path.join(root, applied.cognitiveMemory.backup.file)).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.join(root, applied.reasoningRuntime.backup.file)).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(receiptFile).mode & 0o777, 0o600);
+  assertPrivateMode(path.join(root, applied.cognitiveMemory.backup.file), 0o600);
+  assertPrivateMode(path.join(root, applied.reasoningRuntime.backup.file), 0o600);
+  assertPrivateMode(receiptFile, 0o600);
   const written = JSON.parse(fs.readFileSync(reasoningFile, "utf8"));
   assert.equal(written.artifacts.filter((row) => row.type === "executor_action").length, 2);
   assert.equal(written.artifacts.filter((row) => row.type === "plan").length, 1, "non-automated artifacts survive the bound");

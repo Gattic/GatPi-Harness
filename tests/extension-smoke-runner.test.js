@@ -217,7 +217,7 @@ function padded(bytes) {
     /expected stdout exactly "ok"/,
   );
 
-  const shellSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-extensions-smoke.sh"), "utf8");
+  const shellSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-extensions-smoke.mjs"), "utf8");
   const skillSmokeSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "check-skill-synthesis-tui.sh"), "utf8");
   const runnerSource = fs.readFileSync(path.join(__dirname, "..", "scripts", "extension-smoke-runner.js"), "utf8");
   assert(shellSource.includes("node scripts/extension-smoke-runner.js all"));

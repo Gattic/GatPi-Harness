@@ -131,9 +131,9 @@ From this task worktree:
 node tests/generic-agent-skills.test.js
 node tests/install-agent-skills.test.js
 node tests/pi-harness-refresh-script.test.js
-scripts/install-agent-skills.sh --list
-scripts/install-agent-skills.sh --dry-run
-scripts/install-agent-skills.sh --agents-only --dry-run
+node scripts/install-agent-skills.mjs --list
+node scripts/install-agent-skills.mjs --dry-run
+node scripts/install-agent-skills.mjs --agents-only --dry-run
 ```
 
 The installer reconciles Pi's user skill root (`~/.pi/agent/skills`) before
@@ -151,8 +151,8 @@ hash-identical supporting files, dry-run behavior, old managed-name pruning, and
 preservation of unrelated user content. The unified refresh fixture follows the
 new `skills/skills/` layout.
 
-Normal future refresh uses `scripts/install-agent-skills.sh` (or
-`scripts/pi-harness-refresh.sh --skills`). Its conservative unmanaged-entry policy
+Normal future refresh uses `scripts/install-agent-skills.mjs` (or
+`scripts/pi-harness-refresh.mjs --skills`). Its conservative unmanaged-entry policy
 is unchanged. This **one-time user-authorized full replacement** additionally
 archives/removes unmanaged legacy skills, including HyperFrames and the Pi-local
 TypeSafe/find-skills entries. The resulting shared and Claude install roots each
@@ -811,7 +811,7 @@ remain.
   `tests/skill-governance.test.js`, `tests/skill-intake.test.js`,
   `tests/skill-synthesis.test.js`, `tests/meta-prompt-skill-policy.test.js` and
   `tests/role-consumer-contracts.test.js` pass.
-- `scripts/install-agent-skills.sh` reconciled both destinations;
+- `scripts/install-agent-skills.mjs` reconciled both destinations;
   `~/.agents/skills` and `~/.claude/skills` each hold 129 managed directories,
   a manifest equal to the source manifest and a managed content digest equal to
   the source digest. No unmanaged skill was present on this machine.
@@ -834,7 +834,7 @@ host-home; `114 -> 134` on host-02; `118 -> 138` on host-04), and the
 independent verification phase was skipped. That gate assumed a constant managed
 catalog; it now compares the digest of user-owned (non-managed) skill
 directories instead (commit `8b87c31`, guarded by
-`tests/fleet-skill-gate.test.js`). `scripts/check-all.sh` passes 308 test files
+`tests/fleet-skill-gate.test.js`). `scripts/check-all.mjs` passes 308 test files
 after the fix.
 
 The re-run (`skills-pack-2.0-20261027-r2`) fast-forwarded every host to
@@ -994,7 +994,7 @@ lines. What remains:
   `tests/skill-extension-source.test.js`, `tests/skill-governance.test.js`,
   `tests/skill-intake.test.js`, `tests/skill-synthesis.test.js`,
   `tests/skill-lazy.test.js` and `tests/meta-prompt-skill-policy.test.js` pass.
-- `scripts/check-all.sh`, run on the `f349d63` base, covered 323 test files
+- `scripts/check-all.mjs`, run on the `f349d63` base, covered 323 test files
   with three failures, none in a skill test. `tests/subagent-task-rpc.test.js`
   and `tests/subagent-task-rpc-degraded.test.js` failed identically on
   unmodified `main` at `f349d63` (`role inference policy mismatch: expected
@@ -1007,7 +1007,7 @@ lines. What remains:
   this tree, as do `tests/role-model-derivation.test.js`,
   `tests/role-contract-revision.test.js`, `tests/skill-awareness.test.js`,
   `tests/role-consumer-contracts.test.js` and
-  `tests/generic-agent-skills.test.js`. The full `scripts/check-all.sh` was not
+  `tests/generic-agent-skills.test.js`. The full `scripts/check-all.mjs` was not
   repeated on the new base.
 - The skill-awareness roster grows from 5,041 to 5,323 characters for the
   `coder` role (bound 16,000), and the `roleRevisionHash` of all 22 roles
@@ -1019,7 +1019,7 @@ lines. What remains:
 
 ### Local installation
 
-`scripts/pi-harness-refresh.sh --skills --no-check`, run from the task worktree,
+`scripts/pi-harness-refresh.mjs --skills --no-check`, run from the task worktree,
 reconciled both destinations with no pruned name and no displaced Pi user skill
 (`~/.pi/agent/skills` is empty).
 
@@ -1165,14 +1165,14 @@ passes on this one.
   fail closed as described in `docs/subagents.md`.
 - **NOT TESTED:** the 1,211 designed evaluation prompts; Blender 5.2 and 5.3;
   any import of an exported asset into Unreal, Unity, Godot, Roblox or a web
-  viewer; render quality. `scripts/check-all.sh` was not run.
+  viewer; render quality. `scripts/check-all.mjs` was not run.
 
 ### Local installation
 
-`scripts/pi-harness-refresh.sh --skills --no-check`, run from the task worktree
+`scripts/pi-harness-refresh.mjs --skills --no-check`, run from the task worktree
 at `42b48cf` with `skills/` clean against that commit, reconciled both
 destinations with no pruned name and no displaced Pi user skill
-(`~/.pi/agent/skills` is empty). `--no-check` skips `scripts/check-all.sh`; the
+(`~/.pi/agent/skills` is empty). `--no-check` skips `scripts/check-all.mjs`; the
 gates listed under **Verification** were run on the committed tree instead.
 
 | Destination | Before | After | Manifest SHA-256 | Managed content digest |

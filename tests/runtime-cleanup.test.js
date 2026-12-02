@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -55,8 +56,8 @@ function size(file) { try { return fs.statSync(file).size; } catch { return 0; }
   assert.ok(fs.readdirSync(traceRoot).length <= 2, "global trace cleanup keeps newest files");
   const manifestText = fs.readFileSync(result.manifestPath, "utf8");
   assert.ok(!manifestText.includes("redacted-1"), "manifest must not include trace payload contents");
-  assert.equal(fs.statSync(path.dirname(result.manifestPath)).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(result.manifestPath).mode & 0o777, 0o600, "cleanup manifests are private");
+  assertPrivateMode(path.dirname(result.manifestPath), 0o700);
+  assertPrivateMode(result.manifestPath, 0o600, "cleanup manifests are private");
 }
 
 {
@@ -227,10 +228,10 @@ function size(file) { try { return fs.statSync(file).size; } catch { return 0; }
   const storage = new FileIntegrationStorage(root);
   const jsonFile = storage.writeJson("topologies/runs/private", { status: "succeeded" });
   const jsonlFile = storage.appendJsonl("topologies/runs", { runId: "private" });
-  assert.equal(fs.statSync(root).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(path.dirname(jsonFile)).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(jsonFile).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(jsonlFile).mode & 0o777, 0o600);
+  assertPrivateMode(root, 0o700);
+  assertPrivateMode(path.dirname(jsonFile), 0o700);
+  assertPrivateMode(jsonFile, 0o600);
+  assertPrivateMode(jsonlFile, 0o600);
 }
 
 console.log("runtime-cleanup tests passed");

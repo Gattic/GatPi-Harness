@@ -1,5 +1,6 @@
 "use strict";
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -15,7 +16,8 @@ const { VIEW_NAMES, validatePreview } = require("../src/specialist-vision");
 
 (async () => {
   const script = fs.readFileSync(path.join(__dirname, "fixtures/specialist-cube.py"), "utf8");
-  execFileSync("python3", ["-c", "import ast,sys; ast.parse(sys.stdin.read())"], { input: script });
+  if (CAPABILITIES.python) execFileSync("python3", ["-c", "import ast,sys; ast.parse(sys.stdin.read())"], { input: script });
+  else console.log("specialist blender fixture syntax check skipped (python3 unavailable)");
   if (!process.env.PI_TEST_BLENDER_RUNTIME) {
     console.log("SKIP native Blender fixture: PI_TEST_BLENDER_RUNTIME must name an explicitly approved runtime JSON; syntax only checked");
     return;

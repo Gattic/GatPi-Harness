@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -41,7 +42,7 @@ assert.equal(parseModelRef("provider/model with space"), null);
   const saved = writeModelConfig({ provider: "openai-codex", modelId: "gpt-6-astra" }, { env });
   assert.equal(saved.ok, true);
   assert.equal(formatModelRef(saved.config), "openai-codex/gpt-6-astra");
-  assert.equal(fs.statSync(saved.file).mode & 0o777, 0o600, "the machine-wide model config stays private");
+  assertPrivateMode(saved.file, 0o600, "the machine-wide model config stays private");
   const loaded = readModelConfig({ env });
   assert.equal(loaded.ok, true);
   assert.deepEqual(loaded.config, { provider: "openai-codex", modelId: "gpt-6-astra" });

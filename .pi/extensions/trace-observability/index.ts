@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { isShellTool } from "../../../src/shell-tools.js";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -136,7 +137,7 @@ export default function traceObservability(pi: ExtensionAPI) {
   pi.on("tool_call" as any, async (event: any, ctx: any) => {
     const name = event.toolName || event.name; const args = event.input || event.args || {};
     if (["edit", "write", "read"].includes(name) && args.path) { const full = join(ctx.cwd, args.path); preFiles[args.path] = { hash: fileHash(full), text: readText(full) }; }
-    emit(ctx, name === "bash" ? "shell_execution" : ["edit", "write"].includes(name) ? "file_edit" : "tool_exposure", "tool_call", "tools", { toolName: name, input: args });
+    emit(ctx, isShellTool(name) ? "shell_execution" : ["edit", "write"].includes(name) ? "file_edit" : "tool_exposure", "tool_call", "tools", { toolName: name, input: args });
   });
   pi.on("tool_result" as any, (event: any, ctx: any) => emit(ctx, "tool_exposure", "tool_result", "tools", { toolName: event.toolName, isError: event.isError, result: event.result }, event.isError ? "error" : "info"));
   pi.on("tool_execution_end" as any, async (event: any, ctx: any) => {
@@ -146,7 +147,7 @@ export default function traceObservability(pi: ExtensionAPI) {
       for (const [p, before] of Object.entries(preFiles)) { const after = readText(join(ctx.cwd, p)); payload.files[p] = { pre_hash: before.hash, post_hash: after ? sha256(after) : undefined, semantic_diff: semanticDiff(before.text, after) }; }
       preFiles = {};
     }
-    emit(ctx, event.toolName === "bash" ? "shell_execution" : ["edit", "write"].includes(event.toolName) ? "file_edit" : "tool_exposure", "tool_execution_end", "tools", payload, event.isError ? "error" : "info");
+    emit(ctx, isShellTool(event.toolName) ? "shell_execution" : ["edit", "write"].includes(event.toolName) ? "file_edit" : "tool_exposure", "tool_execution_end", "tools", payload, event.isError ? "error" : "info");
   });
   pi.on("user_bash" as any, (event: any, ctx: any) => emit(ctx, "shell_execution", "user_bash", "shell", event));
   pi.on("input" as any, (event: any, ctx: any) => { if (event.text?.startsWith("/")) emit(ctx, "session", "slash_or_input", "input", { source: event.source, text: event.text }); });

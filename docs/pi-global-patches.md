@@ -17,14 +17,14 @@ On a machine that already has this harness, pull once to obtain the unified refr
 ```bash
 cd /path/to/pi-harness
 git pull --ff-only origin main
-scripts/pi-harness-refresh.sh --pi
+node scripts/pi-harness-refresh.mjs --pi
 ```
 
-For a complete Pi, extension, and skill refresh use `scripts/pi-harness-refresh.sh --all`; add `--dry-run` to validate and preview or `--skip-pi-deps` to reuse an already-current Pi `node_modules`. The wrapper validates the configured Git roots, branches, remotes, and clean worktrees before delegating to `scripts/setup-pi-fork.sh`, then runs the full harness gate. If the Pi helper fast-forwards the harness, the wrapper restarts itself at the updated HEAD before continuing.
+For a complete Pi, extension, and skill refresh use `scripts/pi-harness-refresh.mjs --all`; add `--dry-run` to validate and preview or `--skip-pi-deps` to reuse an already-current Pi `node_modules`. The wrapper validates the configured Git roots, branches, remotes, and clean worktrees before delegating to `scripts/setup-pi-fork.mjs`, then runs the full harness gate. If the Pi helper fast-forwards the harness, the wrapper restarts itself at the updated HEAD before continuing.
 
 The lower-level Pi setup script checks required commands, Node/npm and the user-writable global prefix, free disk, repository remotes/branches/cleanliness, remote synchronization, patch ancestry, build outputs, and the active global link. Missing fork checkouts are cloned; existing repositories are fast-forwarded only. Dirty, locally ahead, diverged, misidentified, or detached repositories are refused without stashing or resetting.
 
-The build first runs Pi's `hydrate:model-data` workflow to create the ignored provider JSON required by a fresh checkout, then runs the canonical `build:offline` workflow. This compiles the committed AI catalog sources without rewriting them, validates and copies the hydrated data, and follows Pi's current workspace build order. Hydration requires access to the model-catalog endpoints. Use `scripts/setup-pi-fork.sh --check` for a Pi-only read-only diagnostic. The active `pi` executable must resolve to the fork's `packages/coding-agent/dist/bundle/cli.js`, and both checkouts must remain clean and match cached `origin/main`. On hosts where the pinned Node is not on the login PATH, `~/.local/bin/pi` may be a wrapper that execs the npm-linked `pi` beside that Node; `scripts/check-pi-drift.sh` resolves that launcher the same way `scripts/fleet-host-update.sh` does.
+The build first runs Pi's `hydrate:model-data` workflow to create the ignored provider JSON required by a fresh checkout, then runs the canonical `build:offline` workflow. This compiles the committed AI catalog sources without rewriting them, validates and copies the hydrated data, and follows Pi's current workspace build order. Hydration requires access to the model-catalog endpoints. Use `scripts/setup-pi-fork.mjs --check` for a Pi-only read-only diagnostic. The active `pi` executable must resolve to the fork's `packages/coding-agent/dist/bundle/cli.js`, and both checkouts must remain clean and match cached `origin/main`. On hosts where the pinned Node is not on the login PATH, `~/.local/bin/pi` may be a wrapper that execs the npm-linked `pi` beside that Node; `scripts/check-pi-drift.mjs` resolves that launcher the same way `scripts/fleet-host-update.sh` does.
 
 The patch files below are retained as a rollback and migration archive for old published npm installs. Direct edits under `$(npm root -g)` are no longer the normal runtime-management workflow because `pi update`, `npm install -g`, or a new dev box can overwrite them.
 
@@ -117,7 +117,7 @@ extensions/prompt-suggestions/
 Enable it by adding the extension directory to Pi settings or by symlinking it into an auto-discovered extension location:
 
 ```bash
-scripts/install-prompt-suggestions-extension.sh
+node scripts/install-prompt-suggestions-extension.mjs
 ```
 
 Manual equivalent:
@@ -175,6 +175,6 @@ PI_PATCH_VERSION=0.80.5 scripts/apply-pi-global-patches.sh
 pi --version
 ```
 
-`check-pi-drift.sh` intentionally fails in this fallback mode because the harness now requires the linked `Gattic/GatPi` source build as its normal runtime.
+`check-pi-drift.mjs` intentionally fails in this fallback mode because the harness now requires the linked `Gattic/GatPi` source build as its normal runtime.
 
 Rollback from the linked fork to the last published patched runtime: `npm install -g @earendil-works/pi-coding-agent@0.80.5 && PI_PATCH_VERSION=0.80.5 scripts/apply-pi-global-patches.sh`.

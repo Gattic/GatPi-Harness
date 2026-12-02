@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode } = require("./helpers/capabilities");
 
 // Antigravity ACP runtime, credential and provider tests. Every download,
 // process and network call is mocked; the real 1.5.2 archive is never fetched
@@ -194,7 +195,8 @@ async function main() {
       fs.readFileSync(path.join(extracted, "localharness_external"), "utf8"),
       "harness-binary",
     );
-    assert.equal(
+    // Execute bits exist only where POSIX modes do; Windows decides by file extension instead.
+    if (CAPABILITIES.posixModes) assert.equal(
       fs.statSync(path.join(extracted, "agy_acp_server.par")).mode & 0o111,
       0o111,
     );
@@ -251,10 +253,18 @@ async function main() {
     assert.equal(record.platform, "linux-x86_64");
     assert.equal(record.archiveSha256, entry.archiveSha256);
     assert.deepEqual(record.args, ["--uid="]);
-    assert.equal(
-      fs.readlinkSync(path.join(installRoot, "current")),
-      path.join("versions", entry.archiveSha256),
-    );
+    // Windows publishes `current` as a junction, which needs an absolute target; POSIX uses a relative link.
+    if (process.platform === "win32") {
+      assert.equal(
+        fs.realpathSync(path.join(installRoot, "current")),
+        fs.realpathSync(path.join(installRoot, "versions", entry.archiveSha256)),
+      );
+    } else {
+      assert.equal(
+        fs.readlinkSync(path.join(installRoot, "current")),
+        path.join("versions", entry.archiveSha256),
+      );
+    }
     assert.equal(
       fs.realpathSync(installModule.installedRuntime(installRoot).command),
       fs.realpathSync(installed.command),
@@ -375,7 +385,7 @@ async function main() {
       JSON.parse(fs.readFileSync(ensureSettingsPath, "utf8")).auth.type,
       "oauth-personal",
     );
-    assert.equal(fs.statSync(ensureSettingsPath).mode & 0o777, 0o600);
+    assertPrivateMode(ensureSettingsPath, 0o600);
     fs.writeFileSync(
       ensureSettingsPath,
       JSON.stringify({ auth: { type: "oauth-personal" }, keep: true }),
@@ -1675,8 +1685,8 @@ const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const update = (payload) =>
   send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "session-1", update: payload } });
 const root = process.cwd();
-const notes = root + "/notes.txt";
-const letters = root + "/a.txt";
+const notes = require("node:path").join(root, "notes.txt");
+const letters = require("node:path").join(root, "a.txt");
 const big = Array.from({ length: 40000 }, (_, index) => "line " + (index + 1)).join("\n");
 let promptId;
 let nextRequestId = 900;

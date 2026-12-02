@@ -9,7 +9,7 @@
 - **Mutation class:** process control
 - **Privacy class:** local command evidence; bounded output
 - **Success metric:** Pinned builds/tests return structured terminal status
-- **Dependency readiness:** flock (util-linux)
+- **Dependency readiness:** portable worker-slot lease
 - **Lifecycle:** core
 - **Default model exposure:** default
 - **Rollback/control:** PI_BUILD_RUNNER

@@ -42,7 +42,7 @@ output compactor: selected-tool canary on; model tool command-only
 Model automatic prompt refinement and Hermes skill drafting: off; one-time intent-gated Obsidian status on
 ```
 
-`scripts/install-project-extensions.sh` makes the defaults loader the first configured extension and supplies Pi's built-in compaction and bounded agent-level retry values only for settings that are unset, so an existing user preference (including `retry.enabled`) is preserved across reinstalls. Provider/model/theme and unrelated extension settings are preserved. The defaults loader fills only missing environment values, so an explicit launch environment remains the rollback/override authority.
+`scripts/install-project-extensions.mjs` makes the defaults loader the first configured extension and supplies Pi's built-in compaction and bounded agent-level retry values only for settings that are unset, so an existing user preference (including `retry.enabled`) is preserved across reinstalls. Provider/model/theme and unrelated extension settings are preserved. The defaults loader fills only missing environment values, so an explicit launch environment remains the rollback/override authority.
 
 ### Manual topologies enabled; automatic routing off
 
@@ -353,7 +353,7 @@ PI_ROLE_STATE_KEEP_RECENT=100           newest final files retained per role-sta
 PI_SUBAGENT_WORKSPACE_MAX_MB=512        retained isolated-worktree cleanup size threshold
 PI_SUBAGENT_WORKSPACE_MAX_AGE_DAYS=7    retained isolated-worktree cleanup age threshold
 PI_SUBAGENT_EXECUTION_FIXTURE_RESULT=... deterministic TUI subagent runner output
-PI_CHECK_TUI=1                         include optional TUI checks in scripts/check-all.sh
+PI_CHECK_TUI=1                         include optional TUI checks in scripts/check-all.mjs
 PI_COGNITIVE_CONTEXT_BUDGET_TOKENS=1800
 PI_COGNITIVE_VERIFY_DEBOUNCE_MS=1500
 PI_VERIFICATION_MAX_OUTPUT_BYTES=262144       per-stream verifier capture/normalization ceiling
@@ -906,13 +906,13 @@ Ordinary model-tool mutations return a versioned envelope containing only the ch
 Use the unified state-aware refresh workflow for extension settings and Agent Skills:
 
 ```bash
-scripts/pi-harness-refresh.sh              # extensions + skills + full checks
-scripts/pi-harness-refresh.sh --extensions # extension settings + full checks
-scripts/pi-harness-refresh.sh --skills     # managed skill reconciliation + full checks
-scripts/pi-harness-refresh.sh --all        # include the linked Pi source fork
+node scripts/pi-harness-refresh.mjs              # extensions + skills + full checks
+node scripts/pi-harness-refresh.mjs --extensions # extension settings + full checks
+node scripts/pi-harness-refresh.mjs --skills     # managed skill reconciliation + full checks
+node scripts/pi-harness-refresh.mjs --all        # include the linked Pi source fork
 ```
 
-Lower-level diagnostics remain `scripts/install-project-extensions.sh`, `scripts/install-agent-skills.sh`, `scripts/check-project-setup.sh`, and `scripts/check-all.sh`. Extension smoke timeout controls are `PI_EXTENSION_SMOKE_RPC_TIMEOUT_MS=15000` and `PI_EXTENSION_SMOKE_MODEL_TIMEOUT_MS=120000`.
+Lower-level diagnostics remain `scripts/install-project-extensions.mjs`, `scripts/install-agent-skills.mjs`, `scripts/check-project-setup.mjs`, and `scripts/check-all.mjs`. Extension smoke timeout controls are `PI_EXTENSION_SMOKE_RPC_TIMEOUT_MS=15000` and `PI_EXTENSION_SMOKE_MODEL_TIMEOUT_MS=120000`.
 
 Global settings load both repository extension roots:
 
@@ -1180,7 +1180,7 @@ PI_HERMES_SKILL_AUTO_DRAFT=0
 To clear local project cognitive state:
 
 ```bash
-scripts/clean-runtime-state.sh --yes
+node scripts/clean-runtime-state.mjs --yes
 node scripts/clean-stale-reasoning-state.js
 ```
 
@@ -1190,6 +1190,6 @@ To clear local trace files:
 rm -rf .pi/traces
 ```
 
-Hermes advisory receipts and quarantined drafts are project-local and covered by `scripts/clean-runtime-state.sh --yes`. Diagnostics and memory/performance explorers are repo-local by default; `--global` applies only to unrelated global trace/session state.
+Hermes advisory receipts and quarantined drafts are project-local and covered by `scripts/clean-runtime-state.mjs --yes`. Diagnostics and memory/performance explorers are repo-local by default; `--global` applies only to unrelated global trace/session state.
 
 Do not persist secrets, full transcripts, credentials, tokens, private keys, or sensitive local paths in durable memory notes.

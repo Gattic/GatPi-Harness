@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -64,12 +65,12 @@ function compressedRef(payload) {
   assert.equal(applied.summary.blockedFiles, 0);
   assert.equal(applied.summary.changedRecords, 6);
   assert(fs.existsSync(applied.backupRoot));
-  assert.equal(fs.statSync(applied.backupRoot).mode & 0o777, 0o700);
+  assertPrivateMode(applied.backupRoot, 0o700);
   for (const file of files) {
     const text = fs.readFileSync(file, "utf8");
     assert(!text.includes(providerShaped));
     assert(!text.includes(assignmentValue));
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assertPrivateMode(file, 0o600);
   }
   const cognitiveAfter = JSON.parse(fs.readFileSync(cognitive, "utf8"));
   assert.equal(cognitiveAfter.entries[0].id, "memory-1");
@@ -96,7 +97,7 @@ function compressedRef(payload) {
   const resultManifest = fs.readFileSync(path.join(cwd, applied.manifest), "utf8");
   assert(!resultManifest.includes(providerShaped));
   assert(!resultManifest.includes(assignmentValue));
-  assert.equal(fs.statSync(path.join(cwd, applied.manifest)).mode & 0o777, 0o600);
+  assertPrivateMode(path.join(cwd, applied.manifest), 0o600);
 
   const repeated = planManagedStateRemediation({ cwd, files, writeManifest: false });
   assert.equal(repeated.summary.candidateFiles, 0, "remediation is idempotent");
@@ -147,7 +148,7 @@ function compressedRef(payload) {
   const preview = execFileSync(process.execPath, [script, `--file=${entropy}`], { cwd, encoding: "utf8" });
   assert.match(preview, /candidate files: 1/);
   assert(!preview.includes(assignmentValue));
-  const manifestId = preview.match(/manifest: .*\/(privacy-remediation-[a-z0-9-]+)\.json/i)?.[1];
+  const manifestId = preview.match(/manifest: .*[\\/](privacy-remediation-[a-z0-9-]+)\.json/i)?.[1];
   assert(manifestId, "CLI preview returns an opaque manifest id");
   const applied = execFileSync(process.execPath, [script, "--apply", "--yes", `--manifest=${manifestId}`], { cwd, encoding: "utf8" });
   assert.match(applied, /"sanitizedFiles": 1/);

@@ -14,7 +14,7 @@ let shared;
 function queueReadiness({ env = process.env } = {}) {
   if (env.PI_QUEUE === "0") return { outcome: "disabled", ready: false, reason: "PI_QUEUE=0" };
   if (!fs.existsSync(path.join(runtimeRoot, "node_modules", "ioredis", "package.json"))) {
-    return { outcome: "not-installed", ready: false, reason: "Run scripts/setup-pi-queue.sh in pi-harness" };
+    return { outcome: "not-installed", ready: false, reason: "Run node scripts/setup-pi-queue.mjs in pi-harness" };
   }
   try {
     clientConfiguration(env);

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertNoGroupAccess } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -16,7 +17,7 @@ assert.equal(result.expected, "42");
 assert.equal(result.actual, "41");
 assert.equal(result.topFrames.length, 1);
 assert.ok(result.outputRef && fs.existsSync(path.join(tmp, result.outputRef.path)));
-assert.equal(fs.statSync(path.join(tmp, result.outputRef.path)).mode & 0o077, 0);
+assertNoGroupAccess(path.join(tmp, result.outputRef.path));
 assert.doesNotMatch(result.output, /\u001b/);
 assert.doesNotMatch(result.output, /50% progress/);
 assert.equal((result.output.match(/warning:/g) || []).length, 1);

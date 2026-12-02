@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { FileIntegrationStorage } = require("../src/file-integration-storage");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 process.env.PI_COGNITIVE_AUTO_VERIFY = "0";
 process.env.PI_COGNITIVE_ORCHESTRATION_ENABLED = "0";
@@ -19,7 +20,7 @@ delete process.env.PI_SUBAGENT_PARENT_ID;
 delete process.env.PI_COGNITIVE_STORAGE_ROOT;
 
 async function loadExtension(pi) {
-  const piRoot = fs.realpathSync(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent"));
+  const piRoot = fs.realpathSync(path.join(globalNpmRoot(), "@earendil-works", "pi-coding-agent"));
   const runtimePackage = (name, workspace) => {
     const installed = path.join(piRoot, "node_modules", "@earendil-works", name);
     return fs.realpathSync(fs.existsSync(path.join(installed, "package.json")) ? installed : path.resolve(piRoot, "..", workspace));

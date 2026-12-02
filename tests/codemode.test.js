@@ -7,6 +7,7 @@ const { createRuntime, installedRuntime } = require("./helpers/codemode-runtime"
 const { CODEMODE_LIMITS, GUIDANCE, OUTPUT_CONTRACT, boundedScript, governedCodemode } = require("../src/codemode-policy");
 const { TOOL_OUTPUT_SCHEMAS, structuredToolResult } = require("../src/tool-result-contracts");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { assertNoGroupAccess } = require("./helpers/capabilities");
 process.env.PI_OUTPUT_COMPACTOR_MODE = "all";
 const text = result => result.content.filter(item => item.type === "text").map(item => item.text).join("\n");
 
@@ -110,7 +111,7 @@ const text = result => result.content.filter(item => item.type === "text").map(i
       const file = result.details.fullOutputPath;
       const stat = fs.lstatSync(file);
       assert(stat.isFile() && !stat.isSymbolicLink(), "spill is a regular file");
-      assert.equal(stat.mode & 0o077, 0, "spill file is private even in the shared temp directory");
+      assertNoGroupAccess(file, "spill file is private even in the shared temp directory");
       fs.unlinkSync(file);
     }
   } finally { await runtime.close(); }

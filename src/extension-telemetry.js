@@ -65,8 +65,9 @@ function sourceFingerprintForFile(file) {
 }
 function inferExtensionSourceFile(stack = new Error().stack) {
   for (const line of String(stack || "").split("\n")) {
-    const match = line.match(/(?:file:\/\/)?(\/[^\s()]+[\/](?:\.pi[\/])?extensions[\/][^\/]+[\/]index\.[cm]?[jt]s)(?::\d+){0,2}/i);
-    if (match?.[1]) return match[1];
+    // POSIX (/a/extensions/x/index.ts), Windows (C:\a\extensions\x\index.ts) and file:// URLs of either.
+    const match = line.match(/(?:file:\/\/)?((?:\/[A-Za-z]:)?(?:[A-Za-z]:)?[\/\\][^\s()]+[\/\\](?:\.pi[\/\\])?extensions[\/\\][^\/\\]+[\/\\]index\.[cm]?[jt]s)(?::\d+){0,2}/i);
+    if (match?.[1]) return process.platform === "win32" ? match[1].replace(/^\/(?=[A-Za-z]:)/, "") : match[1];
   }
   return null;
 }

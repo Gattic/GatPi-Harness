@@ -118,7 +118,7 @@ assert.equal(isTestPath("tests/new.test.js"), true);
 
   const liveFixture = tmpFixture("pi-test-runner-live-");
   fs.mkdirSync(path.join(liveFixture, "scripts"), { recursive: true });
-  fs.writeFileSync(path.join(liveFixture, "scripts", "check-all.sh"), "#!/usr/bin/env bash\nexit 0\n");
+  fs.writeFileSync(path.join(liveFixture, "scripts", "check-all.mjs"), "process.exit(0);\n");
   fs.writeFileSync(path.join(liveFixture, "scripts", "check-live.sh"), "#!/usr/bin/env bash\nexit 0\n");
   const live = inferCommands(liveFixture);
   assert.equal(live.profiles.full[0].id, "script:check-all");

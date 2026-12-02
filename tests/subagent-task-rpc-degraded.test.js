@@ -3,6 +3,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { skipFile } = require("./helpers/capabilities");
+
+// The fixture is a #!/bin/sh stand-in for a bwrap that cannot create a network namespace; Windows has neither.
+if (process.platform === "win32") skipFile("subagent task rpc degraded tests", "POSIX shell fixtures");
 
 const cwd = tmpFixture("pi-rpc-degraded-");
 const fakeBin = path.join(cwd, "bin");

@@ -42,7 +42,7 @@ Kinds are `bg_run` for `job-*` ids and `run_deck` for `run-*` ids.
 Example:
 
 ```text
-/bg scripts/check-all.sh
+/bg scripts/check-all.mjs
 /monitor-start bg_run job-abc123 30 1800 :: all checks passed
 ```
 

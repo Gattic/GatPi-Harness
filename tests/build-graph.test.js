@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertNoGroupAccess } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -28,7 +29,7 @@ const tmp = tmpFixture("pi-build-graph-store-");
 const files = new FileBuildGraphStore(tmp);
 const saved = files.write("fixture", graph);
 assert.ok(fs.existsSync(saved.file));
-assert.equal(fs.statSync(saved.file).mode & 0o077, 0, "build graph cache must be private");
+assertNoGroupAccess(saved.file, "build graph cache must be private");
 assert.equal(files.read("fixture").fingerprint(), fingerprint);
 assert.equal(files.list().length, 1);
 assert.equal(files.remove("fixture"), true);

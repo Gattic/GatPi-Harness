@@ -5,6 +5,7 @@
 // Keep subprocess timeout, environment, and process-group handling here.
 
 const { spawn } = require("node:child_process");
+const { stopProcessTree } = require("./shell-runtime.js");
 
 const HERMES_DEFAULT_TIMEOUT_MS = 60_000;
 const HERMES_DEFAULT_MAX_BUFFER = 20 * 1024 * 1024;
@@ -92,9 +93,7 @@ async function runHermes(args, options = {}) {
     const commandLine = formatHermesCommand(bin, args);
 
     const killGroup = (sig) => {
-      if (child.pid) {
-        try { process.kill(-child.pid, sig); } catch { /* group already gone */ }
-      }
+      if (child.pid) stopProcessTree(child.pid, sig);
       try { child.kill(sig); } catch { /* already gone */ }
     };
     const destroyPipes = () => {

@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
@@ -11,6 +12,7 @@ const { SubagentService, SubagentRunner } = require("../src/subagents");
 const { DEFAULT_ROLE_CONTRACTS } = require("../src/role-contracts");
 const { createRoleResultEnvelope } = require("../src/role-result-schemas");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/subagent-workspaces.test.js", "symlinks");
 
 function git(cwd, args, input) { return execFileSync("git", args, { cwd, input, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Pi Test", GIT_AUTHOR_EMAIL: "pi@example.invalid", GIT_COMMITTER_NAME: "Pi Test", GIT_COMMITTER_EMAIL: "pi@example.invalid" } }).trim(); }
 function repo() {
@@ -37,7 +39,7 @@ function hash(file) { return crypto.createHash("sha256").update(fs.readFileSync(
     const lease = manager.acquire({ subagentId: "sub_seed", parentSessionId: "sess", task: "seed dirty tree" });
     assert.equal(lease.policy, "isolated-worktree");
     assert.deepEqual(new Set(lease.inheritedChangedPaths), new Set(["notes.md", "staged.txt", "tracked.txt"]), "the private lease records only safe inherited dirty paths");
-    assert.equal(fs.statSync(lease.workspaceDir).mode & 0o777, 0o700);
+    assertPrivateMode(lease.workspaceDir, 0o700);
     assert.equal(fs.readFileSync(path.join(lease.cwd, "tracked.txt"), "utf8"), "parent unstaged\n");
     assert.equal(fs.readFileSync(path.join(lease.cwd, "staged.txt"), "utf8"), "parent staged\n");
     assert.equal(fs.readFileSync(path.join(lease.cwd, "notes.md"), "utf8"), "parent untracked\n");
@@ -54,7 +56,7 @@ function hash(file) { return crypto.createHash("sha256").update(fs.readFileSync(
     assert(capture.patchBytes > 0);
     assert(capture.changedPaths.some((entry) => entry.path === "tracked.txt"));
     assert(capture.changedPaths.some((entry) => entry.path === "new.bin"));
-    assert.equal(fs.statSync(capture.patchFile).mode & 0o777, 0o600);
+    assertPrivateMode(capture.patchFile, 0o600);
     assert.deepEqual(repositoryFingerprint(cwd), before, "capturing a child patch does not touch the parent tree");
     const verificationLease = manager.acquire({ subagentId: "sub_verify_seed", parentSessionId: "sess", task: "verify seeded proposal", seedPatches: [capture] });
     assert.equal(fs.readFileSync(path.join(verificationLease.cwd, "tracked.txt"), "utf8"), "child tracked\n", "downstream isolated workspaces receive upstream proposed changes");

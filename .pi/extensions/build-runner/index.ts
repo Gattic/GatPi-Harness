@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -21,12 +21,12 @@ export default function buildRunner(pi: ExtensionAPI) {
   pi.registerCommand("build", { description: "Build the project (pinned .pi/project.json or detected cmake/npm): /build [target] [--configure]", handler: async (args: string, ctx: any) => {
     const configure = /--configure/.test(args || "");
     const target = String(args || "").replace(/--configure/g, "").trim() || undefined;
-    const result = await runBuild(ctx.cwd, { target, ...(configure ? { configure: true } : {}) });
+    const result = await runBuild(ctx.cwd, { target, shell: getShellConfig(), ...(configure ? { configure: true } : {}) });
     if (!result.ok) setTurnExitCode(ctx);
     notify(ctx, formatRunResult(result), result.ok ? "info" : "warning");
   }});
   pi.registerCommand("test", { description: "Run project tests with optional filter (pinned or detected binaries; auto-backtrace on native crash): /test [filter]", handler: async (args: string, ctx: any) => {
-    const result = await runTests(ctx.cwd, { filter: String(args || "").trim() || undefined });
+    const result = await runTests(ctx.cwd, { filter: String(args || "").trim() || undefined, shell: getShellConfig() });
     if (!result.ok) setTurnExitCode(ctx);
     notify(ctx, formatRunResult(result), result.ok ? "info" : "warning");
   }});
@@ -43,6 +43,7 @@ export default function buildRunner(pi: ExtensionAPI) {
     async execute(_id: string, params: any, signal: any, onUpdate: any, ctx: any) {
       const result = await runBuild(ctx.cwd, {
         target: params.target,
+        shell: getShellConfig(),
         configure: params.configure,
         configureArgs: params.configureArgs,
         signal,
@@ -68,6 +69,7 @@ export default function buildRunner(pi: ExtensionAPI) {
     async execute(_id: string, params: any, signal: any, onUpdate: any, ctx: any) {
       const result = await runTests(ctx.cwd, {
         filter: params.filter,
+        shell: getShellConfig(),
         backtrace: params.backtrace,
         signal,
         onProgress: onUpdate ? (progress: any) => onUpdate({

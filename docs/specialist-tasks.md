@@ -719,7 +719,7 @@ training labels or measured delegation benefit.
 Narrow gates use `test_runner infer` then `run`; the task/domain suites exercise
 G1–G10 portions without providers. `node scripts/extension-smoke-runner.js rpc`
 is the existing provider-free real Pi lifecycle mode. The canonical
-`scripts/check-all.sh` also invokes a **live full-fleet model smoke**, so it cannot
+`scripts/check-all.mjs` also invokes a **live full-fleet model smoke**, so it cannot
 be run under provider-free authorization. Optional extended TUI gates and the
 known RPC terminal-timeout/skill-performance histories remain separate; no
 unchanged failure is rerun to manufacture a pass. Final Git-aware checks do not
@@ -751,7 +751,7 @@ Current provider-free evidence:
 
 Root roadmap outcomes: **5/6 complete** (M0–M4). M5 live comparison remains unrun;
 R1–R5 have implementation/local acceptance evidence, while R6's live comparative
-benefit is not established. Automatic routing remains off. Full `check-all.sh`
+benefit is not established. Automatic routing remains off. Full `check-all.mjs`
 includes live-provider smoke and was not run; historical HTTP-429/field evidence
 is preserved rather than relabeled. No commit or publish was performed.
 
@@ -783,7 +783,7 @@ not be counted as a passed native-domain task.
   below. The initial unconfigured check reported 226 diagnostics; resolving the
   installed SDK exposed five baseline errors, now repaired. The configured
   two-extension check has zero errors; this is not full-release readiness.
-- Full `check-all.sh`, extended TUI cohort, native Blender/formal acceptance and
+- Full `check-all.mjs`, extended TUI cohort, native Blender/formal acceptance and
   live benefit evaluation: **not run** in this provider-free delivery.
 
 Private evidence is retained in `.pi/planning/dedicated-subagents/`:
@@ -947,7 +947,7 @@ Owner decisions still open at that checkpoint (superseded by the update below):
 - Approve real domain tasks and the separate six-pair matched live pilot: exact
   model/thinking identities, task/criterion manifests, numeric token/tool/time/
   spend/retention ceilings, stopping rules and quality/cost/latency bars.
-- Full `check-all.sh` still includes live model smoke; no full-suite pass is
+- Full `check-all.mjs` still includes live model smoke; no full-suite pass is
   claimed. Automatic-delegate/canary TUI scripts require non-off routing and were
   deliberately not run. Prior fixed-attempt experiments remain untouched.
 

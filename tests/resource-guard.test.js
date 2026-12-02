@@ -12,6 +12,12 @@ const {
 } = require("../src/resource-guard.js");
 const { startJob, jobStatus, stopJob } = require("../src/bg-jobs.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { configureTestShell } = require("./helpers/shell-config");
+
+if (!configureTestShell()) {
+  console.log("resource-guard tests skipped (no shell configuration available)");
+  process.exit(0);
+}
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate, timeoutMs = 8_000, intervalMs = 20) {

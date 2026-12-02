@@ -72,7 +72,8 @@ function emulate(data, rows) {
 }
 
 (async () => {
-  const { TuiMainScreen } = await import(tuiPath);
+  // A file:// URL: the ESM loader rejects a bare C:\ path on Windows.
+  const { TuiMainScreen } = await import(require("node:url").pathToFileURL(tuiPath).href);
   const ROWS = 46;
   let out = "";
   const term = { columns: 80, rows: ROWS, write: (chunk) => { out += chunk; }, start: () => {}, stop: () => {}, hideCursor: () => {}, showCursor: () => {} };

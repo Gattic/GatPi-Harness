@@ -2,7 +2,7 @@
 
 // Reconciles Pi's global extension list with this harness checkout.
 //
-// scripts/install-project-extensions.sh writes absolute extension paths into
+// scripts/install-project-extensions.mjs writes absolute extension paths into
 // ~/.pi/agent/settings.json. When the harness moves or a second checkout
 // exists, the previous absolute paths stay in settings and Pi loads the same
 // tools twice, reporting a conflict for every tool on startup. Stale harness

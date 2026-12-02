@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -15,6 +16,7 @@ const { createRoleResultEnvelope } = require("../src/role-result-schemas");
 const { verifyDossier } = require("../src/specialist-verifiers");
 const { createDiagnosticEvidenceCollector } = require("../src/diagnostic-evidence");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/specialist-diagnostics.test.js", "symlinks");
 
 (async () => {
   const cwd = tmpFixture("pi-specialist-diagnostics-");

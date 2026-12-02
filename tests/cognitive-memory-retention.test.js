@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -37,7 +38,7 @@ try {
   assert(saved.audit.some((row) => row.action === "retention" && row.decisions.some((decision) => decision.action === "deduplicate-exact")));
   // Persistence is atomic and private: a crash can leave the previous file
   // intact, and no temporary sibling is left behind.
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assertPrivateMode(file, 0o600);
   assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((entry) => entry.endsWith(".tmp")), []);
 
   // Caps bound future growth and never delete verified entries to satisfy a cap.

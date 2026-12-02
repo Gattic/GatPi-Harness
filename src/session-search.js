@@ -2,8 +2,8 @@
 
 const crypto = require("node:crypto");
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
+const { homeDir, expandHome } = require("./platform-paths");
 const { projectIdentity } = require("./project-identity");
 const { redactMemoryText } = require("./memory-content-scanner");
 
@@ -36,8 +36,8 @@ function readSafeText(file, maxBytes) {
 }
 function sessionRoots(env = process.env) {
   const configured = String(env.PI_SESSION_SEARCH_ROOTS || "").split(path.delimiter).map((item) => item.trim()).filter(Boolean);
-  const roots = configured.length ? configured : [path.join(os.homedir(), ".pi", "agent", "sessions")];
-  return [...new Set(roots.map((root) => path.resolve(root.replace(/^~(?=$|\/)/, os.homedir()))))];
+  const roots = configured.length ? configured : [path.join(homeDir(), ".pi", "agent", "sessions")];
+  return [...new Set(roots.map((root) => path.resolve(expandHome(root))))];
 }
 function listSessionFiles(roots, limits, projectRoot) {
   const rows = [];

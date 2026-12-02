@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { evaluatePolicy, normalizePathValue, serializablePolicy } = require("./runtime-policy");
+const { isShellTool } = require("./shell-tools");
 
 function stableStringify(value) {
   if (value == null || typeof value !== "object") return JSON.stringify(value);
@@ -24,9 +25,9 @@ function normalizePathArg(value) {
 
 function toolRequests(toolName, input = {}) {
   const requests = [{ kind: "tool", tool: toolName }];
-  if (toolName === "bash" || toolName === "user_bash") {
+  if (isShellTool(toolName)) {
     const command = input.command || input.text || input.args;
-    if (command) requests.push({ kind: "shell", command });
+    if (command) requests.push({ kind: "shell", command, shellTool: toolName });
   }
   const addPath = (p, kind = "path") => { if (typeof p === "string" && p.trim()) requests.push({ kind, path: normalizePathArg(p) }); };
   if (toolName === "read") addPath(input.path, "read");

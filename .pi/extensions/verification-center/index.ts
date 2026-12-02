@@ -85,8 +85,8 @@ function discoverCommands(cwd: string, profile: Profile): CommandSpec[] {
       }
     }
   } catch {}
-  if (profile === "full" && existsSync(join(cwd, "scripts", "check-all.sh"))) add("check-all", "integration", "bash", ["scripts/check-all.sh"], DEFAULT_TIMEOUT_MS * 4);
-  if (profile !== "full" && existsSync(join(cwd, "scripts", "check-integration-boundary.sh"))) add("integration-boundary", "integration", "bash", ["scripts/check-integration-boundary.sh"]);
+  if (profile === "full" && existsSync(join(cwd, "scripts", "check-all.mjs"))) add("check-all", "integration", "node", ["scripts/check-all.mjs"], DEFAULT_TIMEOUT_MS * 4);
+  if (profile !== "full" && existsSync(join(cwd, "scripts", "check-integration-boundary.mjs"))) add("integration-boundary", "integration", "node", ["scripts/check-integration-boundary.mjs"]);
   if (scripts.test) add("npm-test", "unit", "npm", ["test"]);
   if (scripts.lint) add("npm-lint", "lint", "npm", ["run", "lint"]);
   if (scripts.typecheck) add("npm-typecheck", "compile", "npm", ["run", "typecheck"]);
@@ -94,7 +94,7 @@ function discoverCommands(cwd: string, profile: Profile): CommandSpec[] {
     if (!specs.length && existsSync(join(cwd, "tests", "integration-boundary.test.js"))) add("integration-boundary-test", "unit", "node", ["tests/integration-boundary.test.js"]);
   }
   if (profile === "full") {
-    if (!specs.some((s) => s.id === "check-all") && existsSync(join(cwd, "scripts", "check-extensions-smoke.sh"))) add("extensions-smoke", "integration", "bash", ["scripts/check-extensions-smoke.sh"]);
+    if (!specs.some((s) => s.id === "check-all") && existsSync(join(cwd, "scripts", "check-extensions-smoke.mjs"))) add("extensions-smoke", "integration", "node", ["scripts/check-extensions-smoke.mjs"]);
   }
   const seen = new Set<string>();
   return specs.filter((s) => { const key = `${s.command} ${s.args.join(" ")}`; if (seen.has(key)) return false; seen.add(key); return true; });
@@ -299,7 +299,7 @@ export default function verificationCenter(pi: ExtensionAPI) {
   }});
   pi.registerCommand("verify-doctor", { description: "Diagnose verifier discovery and evidence state", handler: async (_args: string, ctx: any) => {
     const l = latest(ctx.cwd); const pkg = existsSync(join(ctx.cwd, "package.json"));
-    notify(ctx, JSON.stringify({ packageJson: pkg, scripts: packageScripts(ctx.cwd), checkAll: existsSync(join(ctx.cwd, "scripts", "check-all.sh")), quickCommands: discoverCommands(ctx.cwd, "quick"), fullCommands: discoverCommands(ctx.cwd, "full"), latestOk: l?.evidence?.ok, stateDir: join(ctx.cwd, STATE_DIR) }, null, 2), "info");
+    notify(ctx, JSON.stringify({ packageJson: pkg, scripts: packageScripts(ctx.cwd), checkAll: existsSync(join(ctx.cwd, "scripts", "check-all.mjs")), quickCommands: discoverCommands(ctx.cwd, "quick"), fullCommands: discoverCommands(ctx.cwd, "full"), latestOk: l?.evidence?.ok, stateDir: join(ctx.cwd, STATE_DIR) }, null, 2), "info");
   }});
   pi.registerCommand("verify-policy", { description: "Show verification policy defaults", handler: async (_args: string, ctx: any) => notify(ctx, JSON.stringify({ requiredKinds: [], failOnAnyVerifierFailure: true, evidenceRequiredForClaims: true, optionalProviders: ["codegraph", "semgrep", "visual"], providerDefault: "degraded-advisory", explicitGateInput: { requiredProviders: ["codegraph", "semgrep", "visual"] }, baselineMutation: "separate-command-only-script", profiles: ["quick", "changed", "full", "learning"], timeoutMs: DEFAULT_TIMEOUT_MS }, null, 2), "info") });
   pi.registerCommand("verify-watch", { description: "Show watch-mode guidance (non-blocking by default)", handler: async (_args: string, ctx: any) => notify(ctx, "Verification watch is intentionally manual/non-blocking in this extension. Use /verify-run changed after edits, or enable existing PI_COGNITIVE_AUTO_VERIFY=1 for debounced automatic verification.", "info") });

@@ -90,7 +90,7 @@ const dirRollbackStorage = new FileIntegrationStorage(dirRollbackRoot, { chunkBy
 const dirRollbackKey = "rollback/dir";
 dirRollbackStorage.writeJson(dirRollbackKey, oldValue);
 fs.renameSync = (from, to) => {
-  if (String(from).includes(".tmp") && !String(from).includes(".json") && String(to).endsWith("rollback/dir")) {
+  if (String(from).includes(".tmp") && !String(from).includes(".json") && String(to).replaceAll("\\", "/").endsWith("rollback/dir")) {
     throw new Error("injected directory rename failure");
   }
   return realRenameSync(from, to);

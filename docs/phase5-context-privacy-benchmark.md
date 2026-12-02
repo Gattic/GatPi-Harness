@@ -92,6 +92,6 @@ A fresh Pi RPC process loaded the modified Privacy Guard and scanned cognitive s
 - Fresh changed-extension RPC smokes: 3/3 passed.
 - Focused `p/default` Semgrep: zero findings and zero errors.
 - Fresh Privacy Guard RPC scan: zero actionable and zero ignored findings.
-- `bash scripts/check-all.sh`: passed, including all tests, 47 RPC extension smokes, full-fleet model/TUI checks, project setup, Pi drift, and local Pi/Hermes regressions.
+- `node scripts/check-all.mjs`: passed, including all tests, 47 RPC extension smokes, full-fleet model/TUI checks, project setup, Pi drift, and local Pi/Hermes regressions.
 
 Live post-change cohort confirmation remains a Phase 7 rollout gate; this Phase 5 result is deterministic and version-bounded, not a claim about future user acceptance.

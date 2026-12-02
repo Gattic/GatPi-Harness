@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -108,7 +109,7 @@ function fakeClient(result) {
   assert.equal(turnRecordDir(env), path.join(agentDir, "typesafe"), "field records live in Pi's agent directory");
   const stored = fs.readFileSync(turnsFile, "utf8");
   assert.equal(stored.includes("Orient me"), false, "turn records never contain prompt text");
-  assert.equal(fs.statSync(turnsFile).mode & 0o777, 0o600);
+  assertPrivateMode(turnsFile, 0o600);
   // Sessions launched in different projects share one record file, so the
   // field report sees all of them (records were per-project before).
   const otherProjectDir = tmpFixture("pi-typesafe-project-");

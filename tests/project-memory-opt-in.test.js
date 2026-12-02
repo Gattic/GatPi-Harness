@@ -1,5 +1,6 @@
 "use strict";
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 // Real extension handlers and Pi SessionManager, without an LLM/provider. Each
 // phase runs in a fresh process using harness defaults and isolated vault/state.
@@ -90,7 +91,7 @@ function vaultSnapshot(dir) {
 
 async function main() {
   if (process.argv[2] === "--session") return sessionPhase(...process.argv.slice(3));
-  const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+  const globalRoot = globalNpmRoot();
   const piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works/pi-coding-agent"));
   const root = tmpFixture("pi-memory-opt-in-");
   for (const dir of ["repo/.git", "other-project/.git", "vault/.obsidian"]) fs.mkdirSync(path.join(root, dir), { recursive: true });

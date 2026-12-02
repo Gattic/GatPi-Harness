@@ -6,6 +6,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { homeDir } = require("./platform-paths");
 const { executable, inSystemRuntime, blenderRuntimeBinding } = require("./specialist-primitives");
 
 // A Blender MCP contract is only runnable when pi is configured to reach that
@@ -17,7 +18,7 @@ function blenderMcpStatus(mcp, { env = process.env, cwd = process.cwd() } = {}) 
   const server = String(mcp?.server || "").trim();
   if (!server) return ["blender-mcp:server-undeclared"];
   const reasons = [];
-  const candidates = [env.HOME ? path.join(env.HOME, ".pi", "agent", "mcp.json") : null, path.join(cwd, ".pi", "mcp.json")].filter(Boolean);
+  const candidates = [path.join(env.HOME || homeDir(), ".pi", "agent", "mcp.json"), path.join(cwd, ".pi", "mcp.json")];
   const configured = candidates.some(file => {
     try { return Boolean(JSON.parse(fs.readFileSync(file, "utf8"))?.mcpServers?.[server]); }
     catch { return false; }

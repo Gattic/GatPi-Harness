@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -50,7 +51,7 @@ if (previousSettingsFile === undefined) delete process.env.PI_SETTINGS_FILE;
 else process.env.PI_SETTINGS_FILE = previousSettingsFile;
 assert.equal(frozen.value.runtimeSourceHash, first.runtimeSourceHash, "freeze and benchmark use the same runtime fingerprint");
 assert.equal(frozen.value.runtimeFileCount, first.runtimeFileCount);
-assert.equal(fs.statSync(frozen.file).mode & 0o777, 0o600);
+assertPrivateMode(frozen.file, 0o600);
 assert.equal(first.metrics.execution.falseSuccesses, 0);
 assert.equal(first.metrics.execution.falseFailures, 0);
 assert.equal(first.metrics.budgets.unreportedOverruns, 0);
@@ -262,8 +263,8 @@ assert.equal(roleToolResultOverride({ toolName: "run_topology", details: { statu
 const outputRoot = tmpFixture("pi-role-benchmark-");
 const output = path.join(outputRoot, "nested", "report.json");
 execFileSync(process.execPath, [path.join(root, "scripts", "benchmark-role-runtime.js"), "--fixture-only", "--manifest", manifest, "--output", output], { cwd: root, stdio: "pipe" });
-assert.equal(fs.statSync(path.dirname(output)).mode & 0o777, 0o700);
-assert.equal(fs.statSync(output).mode & 0o777, 0o600);
+assertPrivateMode(path.dirname(output), 0o700);
+assertPrivateMode(output, 0o600);
 const saved = JSON.parse(fs.readFileSync(output, "utf8"));
 assert.equal(saved.promotion.overallPassed, true);
 assert.equal(JSON.stringify(saved).includes("synthetic provider failure"), false, "reports never copy transcript/error bodies");

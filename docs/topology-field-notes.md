@@ -87,8 +87,8 @@ Validation smoke completed against a temporary git repo with `package.json`, `.g
 After fixes:
 
 ```bash
-scripts/check-all.sh
-PI_CHECK_TUI=1 scripts/check-all.sh
+node scripts/check-all.mjs
+PI_CHECK_TUI=1 scripts/check-all.mjs
 ```
 
 Both passed in `pi-harness`.

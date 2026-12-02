@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -9,6 +10,7 @@ const { SubagentService, SubagentRunner, MERGE_POLICIES } = require("../src/suba
 const { DEFAULT_DELEGATE_MODEL } = require("../src/role-contracts");
 const { AgentRoleRegistry } = require("../src/multi-agent-topologies");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/subagents.test.js", "symlinks");
 
 (async () => {
   const originalSubagentFullSnapshots = process.env.PI_SUBAGENT_FULL_BRANCH_SNAPSHOTS;
@@ -53,9 +55,9 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   assert.equal(result.diagnostics.tool_calls, 1);
   assert.equal(service.getSubagent({ subagentId: sub.id }).result.final_response, "done inspect repo");
   assert.equal(service.getSubagent({ subagentId: sub.id }).result.task, undefined, "durable result envelopes omit raw delegated tasks");
-  assert.equal(fs.statSync(service.store.recordFile(sub.id)).mode & 0o777, 0o600, "subagent records are private");
-  assert.equal(fs.statSync(service.store.resultFile(sub.id)).mode & 0o777, 0o600, "subagent results are private");
-  assert.equal(fs.statSync(service.store.recordsDir).mode & 0o777, 0o700, "subagent state directories are private");
+  assertPrivateMode(service.store.recordFile(sub.id), 0o600, "subagent records are private");
+  assertPrivateMode(service.store.resultFile(sub.id), 0o600, "subagent results are private");
+  assertPrivateMode(service.store.recordsDir, 0o700, "subagent state directories are private");
   assert.match(capturedPrompts.at(-1), /Do not spawn additional subagents, call create_subagent, or invoke slash-command skills/, "subagent prompts should prevent recursive skill/subagent fanout");
   assert.equal(branchManager.requireBranch(sub.branchId).agents[0].active, false);
   const replay = branchManager.replay(sub.branchId);
@@ -194,7 +196,7 @@ process.stdin.on("data", (chunk) => {
   assert(rpcResult.diagnostics.execution_duration_ms >= 0);
   assert.equal(rpcResult.diagnostics.totalDurationMs, rpcResult.diagnostics.queueWaitMs + rpcResult.diagnostics.executionDurationMs, "total duration is exactly queue wait plus child execution");
   assert.equal(rpcResult.diagnostics.wall_clock_budget_ms, 1000);
-  assert.equal(fs.statSync(rpcResult.diagnostics.rpc_session_dir).mode & 0o777, 0o700, "RPC session directory is private after execution");
+  assertPrivateMode(rpcResult.diagnostics.rpc_session_dir, 0o700, "RPC session directory is private after execution");
   const fakeRpcArgs = JSON.parse(fs.readFileSync(fakeRpcArgv, "utf8"));
   assert(fakeRpcArgs.includes("--mode") && fakeRpcArgs.includes("rpc"), "RPC sidecar starts Pi in rpc mode");
   assert(fakeRpcArgs.includes("--session-dir") && fakeRpcArgs.some((a) => String(a).includes(path.join(".pi", "subagents", "rpc-sessions", rpcSub.id))), "RPC sidecar uses per-subagent session dir");
@@ -418,7 +420,7 @@ setInterval(() => {}, 1000);
     fs.symlinkSync(outsideState, linkedRecord);
     assert.throws(() => service.store.save({ id: "sub_symlink_state", status: "succeeded" }), /unsafe|real file|symbolic/i, "subagent state writes refuse symlink destinations");
     assert.equal(fs.readFileSync(outsideState, "utf8"), "unchanged");
-    assert.equal(fs.statSync(outsideState).mode & 0o777, 0o644, "subagent state refusal never chmods a symlink target");
+    assertPrivateMode(outsideState, 0o644, "subagent state refusal never chmods a symlink target");
   }
 
   if (originalSubagentFullSnapshots === undefined) delete process.env.PI_SUBAGENT_FULL_BRANCH_SNAPSHOTS; else process.env.PI_SUBAGENT_FULL_BRANCH_SNAPSHOTS = originalSubagentFullSnapshots;

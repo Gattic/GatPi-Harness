@@ -2,7 +2,7 @@
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const assert = require("node:assert/strict");
-const { execFileSync } = require("node:child_process");
+const { globalNpmRoot } = require("./helpers/global-root");
 const fs = require("node:fs");
 const path = require("node:path");
 const { before, test } = require("node:test");
@@ -11,7 +11,7 @@ process.env.PI_EXTENSION_TELEMETRY = "0";
 
 let factory;
 before(async () => {
-  const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+  const globalRoot = globalNpmRoot();
   const piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works", "pi-coding-agent"));
   const { createJiti } = require(require.resolve("jiti", { paths: [piRoot] }));
   const file = path.resolve(__dirname, "../extensions/git-evidence-courier/index.ts");
@@ -183,7 +183,7 @@ test("a killed ownership lookup cannot claim that the container was already remo
 
 for (const failure of [{ code: 0, killed: true }, { code: null }]) {
   test(`interrupted schema discovery ${JSON.stringify(failure)} fails closed`, async t => {
-    const runner = setup(t, call => call.command === "test" && call.args[1].endsWith("prisma/schema.prisma") ? failure : undefined);
+    const runner = setup(t, call => call.command === "test" && call.args[1].replaceAll("\\", "/").endsWith("prisma/schema.prisma") ? failure : undefined);
     await assert.rejects(runner.verify(), /Could not check/);
     assert.deepEqual(shellCommands(runner.calls), [], "an unknown datasource must never run without isolation");
     assert.ok(!runner.calls.some(call => call.command === "docker"));

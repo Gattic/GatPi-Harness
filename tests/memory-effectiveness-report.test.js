@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 // The report script reads only declared measurements. Reviewed-gold and privacy
 // rollout evidence artifacts are retired, so stale files must be ignored.
@@ -45,7 +46,7 @@ assert.equal(output.highestAuthorizedStage, undefined, "artifact stage authoriza
 
 const scorecardFile = path.join(cwd, ".pi", "memory-effectiveness", "scorecard.json");
 const scorecard = JSON.parse(fs.readFileSync(scorecardFile, "utf8"));
-assert.equal(fs.statSync(scorecardFile).mode & 0o777, 0o600);
+assertPrivateMode(scorecardFile, 0o600);
 assert.equal(scorecard.authority, "reporting-only");
 assert.equal(scorecard.source.revision, currentMemorySourceEvidence({ implementationRoot: root }).revision);
 assert.equal(scorecard.scores.retrievalPrecisionAt5.status, "pass");

@@ -1,3 +1,5 @@
+import { CAPABILITIES, skipFile  } from "./helpers/capabilities.js";
+if (!CAPABILITIES.symlinks) skipFile("tests/pi-drift-check-script.test.js", "symlinks");
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -5,10 +7,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpFixture } from "./helpers/tmp-fixture.js";
 
-const scriptPath = fileURLToPath(new URL("../scripts/check-pi-drift.sh", import.meta.url));
+const scriptPath = fileURLToPath(new URL("../scripts/check-pi-drift.mjs", import.meta.url));
+const libraryPath = fileURLToPath(new URL("../scripts/lib/harness.mjs", import.meta.url));
 const forkUrl = "git@github.com:example/pi.git";
 
-const syntax = spawnSync("bash", ["-n", scriptPath], { encoding: "utf8" });
+const syntax = spawnSync(process.execPath, ["--check", scriptPath], { encoding: "utf8" });
 assert.equal(syntax.status, 0, syntax.stderr || syntax.stdout);
 
 function run(command, args, options = {}) {
@@ -36,8 +39,9 @@ function setupLinkedFork() {
   // resolve against the fixture's npm-linked pi instead of this machine's.
   fs.writeFileSync(path.join(nodeBin, "node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`);
   fs.chmodSync(path.join(nodeBin, "node"), 0o755);
-  fs.copyFileSync(scriptPath, path.join(scriptsDir, "check-pi-drift.sh"));
-  fs.chmodSync(path.join(scriptsDir, "check-pi-drift.sh"), 0o755);
+  fs.mkdirSync(path.join(scriptsDir, "lib"), { recursive: true });
+  fs.copyFileSync(libraryPath, path.join(scriptsDir, "lib", "harness.mjs"));
+  fs.copyFileSync(scriptPath, path.join(scriptsDir, "check-pi-drift.mjs"));
   fs.writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({ version: "0.80.6", bin: { pi: "dist/bundle/cli.js" } }));
   fs.writeFileSync(path.join(distDir, "cli.js"), "#!/usr/bin/env node\nconsole.log('0.80.6');\n");
   fs.chmodSync(path.join(distDir, "cli.js"), 0o755);
@@ -69,7 +73,7 @@ function setupLinkedFork() {
     PATH: `${binDir}:${nodeBin}:/usr/bin:/bin`,
   };
   const check = (checkoutRoot = harnessRoot) =>
-    spawnSync("bash", [path.join(checkoutRoot, "scripts", "check-pi-drift.sh")], {
+    spawnSync(process.execPath, [path.join(checkoutRoot, "scripts", "check-pi-drift.mjs")], {
       encoding: "utf8",
       cwd: checkoutRoot,
       env,

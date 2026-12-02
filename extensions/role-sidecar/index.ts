@@ -25,9 +25,9 @@ function verificationCommand(executable: string, args: string[], timeoutMs: numb
 const ROLE_VERIFY_COMMANDS: Record<string, { executable: string; args: string[]; timeoutMs: number }> = {
   "git-diff-check": verificationCommand("git", ["diff", "--check"], 30_000),
   "git-status": verificationCommand("git", ["status", "--short"], 30_000),
-  "harness-integration-boundary": verificationCommand("bash", ["scripts/check-integration-boundary.sh"], 120_000),
+  "harness-integration-boundary": verificationCommand("node", ["scripts/check-integration-boundary.mjs"], 120_000),
   "parallel-evidence-benchmark": verificationCommand("node", ["tests/parallel-evidence-benchmark.test.js"], 120_000),
-  "check-all": verificationCommand("bash", ["scripts/check-all.sh"], 480_000),
+  "check-all": verificationCommand("node", ["scripts/check-all.mjs"], 480_000),
 };
 
 type RoleContract = {

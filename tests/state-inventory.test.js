@@ -1,9 +1,11 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { inventoryState, scanTextInventory } = require("../src/state-inventory");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/state-inventory.test.js", "symlinks");
 
 const root = tmpFixture("state-inventory-");
 fs.mkdirSync(path.join(root, "nested"));

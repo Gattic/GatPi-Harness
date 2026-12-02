@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -86,11 +87,11 @@ telemetry.featureSignal("output-compactor", "bypassed", { tool: "semgrep_scan", 
 const events = readTelemetryEvents({ cwd: tmp, stateDir });
 assert.equal(events.length, 14);
 assert.equal(readTelemetryEvents({ cwd: tmp, stateDir, sinceAt: "2026-07-25T20:00:02.000Z", untilAt: "2026-07-25T20:00:04.000Z" }).length, 3, "cohort reads are bounded by telemetry timestamps");
-assert.equal(fs.statSync(telemetry.file).mode & 0o777, 0o600);
-assert.equal(fs.statSync(path.dirname(telemetry.file)).mode & 0o777, 0o700);
+assertPrivateMode(telemetry.file, 0o600);
+assertPrivateMode(path.dirname(telemetry.file), 0o700);
 const persisted = fs.readFileSync(telemetry.file, "utf8");
 for (const forbidden of ["PRIVATE_ARGUMENT_FIXTURE", "PRIVATE_OUTPUT_FIXTURE", "/private/project", "private-session-id", '"arguments"', '"path"', '"output"']) assert(!persisted.includes(forbidden), `telemetry must omit ${forbidden}`);
-assert.equal(fs.statSync(path.join(stateDir, "session-token.key")).mode & 0o777, 0o600);
+assertPrivateMode(path.join(stateDir, "session-token.key"), 0o600);
 const summary = readExtensionTelemetry({ cwd: tmp, stateDir });
 assert.equal(summary.eventCount, 14);
 assert.equal(summary.versionCohorts.length, 1);

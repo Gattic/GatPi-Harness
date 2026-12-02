@@ -1,9 +1,11 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+if (!CAPABILITIES.symlinks) skipFile("tests/roadmap-remediation.test.js", "symlinks");
 const {
   ROADMAP_ERROR_CODES,
   addSubtaskRoadmap,
@@ -179,9 +181,9 @@ let durable = createRoadmap("Durable", ["Persist"]);
 durable = saveRoadmap(persistenceRoot, durable);
 durable = setStatus(durable, "1", "done");
 saveRoadmap(persistenceRoot, durable);
-assert.equal(fs.statSync(path.dirname(stateFile(persistenceRoot))).mode & 0o777, 0o700);
-assert.equal(fs.statSync(stateFile(persistenceRoot)).mode & 0o777, 0o600);
-assert.equal(fs.statSync(lastKnownGoodFile(persistenceRoot)).mode & 0o777, 0o600);
+assertPrivateMode(path.dirname(stateFile(persistenceRoot)), 0o700);
+assertPrivateMode(stateFile(persistenceRoot), 0o600);
+assertPrivateMode(lastKnownGoodFile(persistenceRoot), 0o600);
 fs.writeFileSync(stateFile(persistenceRoot), "{interrupted");
 const recovered = loadRoadmap(persistenceRoot);
 assert.equal(recovered.items[0].status, "done", "malformed active state recovers the last-known-good packet");
@@ -246,7 +248,7 @@ const deterministicEvidence = { status: "passed", sourceVersion: ROADMAP_COHORT_
 const excluded = summarizeRoadmapTelemetry(telemetryEvents, { excludeSessionToken: "session-31" });
 assert.equal(excluded.sample.independentInteractiveSessions, 30, "active-session exclusion is exact");
 assert.equal(excluded.excludedActiveSession.matchedEvents, 1);
-assert.equal(fs.statSync(path.join(telemetryRoot, ".pi", "roadmap", "telemetry", "events.jsonl")).mode & 0o777, 0o600);
+assertPrivateMode(path.join(telemetryRoot, ".pi", "roadmap", "telemetry", "events.jsonl"), 0o600);
 const unexcludedField = createRoadmapFieldReport({ events: telemetryEvents, fixtureHash, deterministic: deterministicEvidence });
 assert.equal(unexcludedField.decision, "no-go", "field rollout cannot ship without exact active-session exclusion");
 assert.match(unexcludedField.blockers.join("\n"), /active-session exclusion/);

@@ -93,6 +93,7 @@ assert.equal(incomplete.termination.code, "incomplete_tool_use", "unmatched tool
   const fakeRpc = path.join(tmp, "budget-rpc.js");
   fs.writeFileSync(fakeRpc, `
 const scenario = process.argv[2];
+const delayMs = Number(process.argv[3]) || 180;
 let buffer = "";
 const messages = [{ role: "assistant", content: [{ type: "text", text: "delayed final" }], stopReason: "stop", timestamp: Date.now() }];
 function emit(value) { process.stdout.write(JSON.stringify(value) + "\\n"); }
@@ -108,7 +109,7 @@ process.stdin.on("data", (chunk) => {
       if (scenario === "model") for (let i = 0; i < 3; i++) emit({ type: "message_start", message: { role: "assistant", timestamp: Date.now() + i } });
       else if (scenario === "tools") for (let i = 0; i < 3; i++) emit({ type: "tool_execution_start", toolCallId: "tool-" + i, toolName: "read", args: {} });
       else if (scenario === "output") emit({ type: "message_update", message: { role: "assistant" }, assistantMessageEvent: { type: "text_delta", delta: "123456789012345678901" } });
-      else if (scenario === "delayed") setTimeout(() => emit({ type: "agent_end", messages, willRetry: false }), 180);
+      else if (scenario === "delayed") setTimeout(() => emit({ type: "agent_end", messages, willRetry: false }), delayMs);
     } else if (message.type === "get_state") emit({ type: "response", id: message.id, command: "get_state", success: true, data: { sessionFile: "/tmp/synthetic-budget-session.jsonl", isStreaming: false } });
     else if (message.type === "get_messages") emit({ type: "response", id: message.id, command: "get_messages", success: true, data: { messages } });
     else if (message.type === "abort") emit({ type: "response", command: "abort", success: true });
@@ -156,12 +157,17 @@ process.stdin.on("data", (chunk) => {
   assert.equal(rssLimited.termination.code, "rss_limit");
   assert.ok(rssLimited.diagnostics.peakRssBytes > rssLimited.diagnostics.rssLimitBytes, "RPC sidecars report the owned process-group RSS breach");
 
-  const delayedSubs = [0, 1].map((index) => service.createSubagent({ parentSessionId: "queue-does-not-spend-execution", parentBranchId: parent.id, task: `delayed-${index}`, budget: { wallClockMs: 250, maxQueueWaitMs: 700 } }));
-  const delayedResults = await Promise.all(delayedSubs.map((sub) => service.runSubagent({ subagentId: sub.id, context: { executionMode: "tool-rpc", cwd: tmp, rpc: { command: process.execPath, argsPrefix: [fakeRpc, "delayed"], concurrency: 1, timeoutMs: 250 } } })));
+  // Windows reads process identity with a synchronous PowerShell query (about half a second) while a subagent
+  // starts, which counts against its startup budget; the budgets here grow there and keep their proportions.
+  const T = process.platform === "win32" ? 6 : 1;
+  const delayedSubs = [0, 1].map((index) => service.createSubagent({ parentSessionId: "queue-does-not-spend-execution", parentBranchId: parent.id, task: `delayed-${index}`, budget: { wallClockMs: 250 * T, maxQueueWaitMs: 700 * T } }));
+  const delayedResults = await Promise.all(delayedSubs.map((sub) => service.runSubagent({ subagentId: sub.id, context: { executionMode: "tool-rpc", cwd: tmp, rpc: { command: process.execPath, argsPrefix: [fakeRpc, "delayed", String(180 * T)], concurrency: 1, timeoutMs: 250 * T } } })));
   assert(delayedResults.every((result) => result.status === "succeeded"), `queued runs retain their full child execution wall-clock budget: ${JSON.stringify(delayedResults.map((result) => ({ status: result.status, termination: result.termination, diagnostics: result.diagnostics })))}`);
-  assert(delayedResults[1].diagnostics.queueWaitMs >= 150);
-  assert(delayedResults[1].diagnostics.executionDurationMs >= 150);
-  assert(delayedResults[1].diagnostics.totalDurationMs > 250, "the queued run may exceed its execution budget in total without timing out");
+  // The first run's synchronous identity query stalls before the second run's queue clock starts on Windows, so less of its
+  // delay shows up as queue wait there.
+  assert(delayedResults[1].diagnostics.queueWaitMs >= (process.platform === "win32" ? 100 : 150) * T);
+  assert(delayedResults[1].diagnostics.executionDurationMs >= 150 * T);
+  assert(delayedResults[1].diagnostics.totalDurationMs > 250 * T, "the queued run may exceed its execution budget in total without timing out");
   assert.equal(delayedResults[1].diagnostics.totalDurationMs, delayedResults[1].diagnostics.queueWaitMs + delayedResults[1].diagnostics.executionDurationMs);
 
   const cancellationService = new SubagentService({ cwd: tmp, branchManager, config: { maxConcurrentPerParent: 20, defaultWallClockMs: 1000 }, runner: new SubagentRunner({ execute: async () => { await delay(80); return { final_response: "late success", summary: "late" }; } }) });

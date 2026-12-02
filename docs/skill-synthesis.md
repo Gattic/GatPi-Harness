@@ -31,7 +31,7 @@ Captures can be created manually or from topology runs/traces:
 ```js
 const capture = boundary.skills.captureTopologyRun(topologyRun, {
   repository: { path: process.cwd() },
-  verification: { ok: true, commands: ["scripts/check-all.sh"] },
+  verification: { ok: true, commands: ["scripts/check-all.mjs"] },
 });
 ```
 
@@ -276,5 +276,5 @@ node tests/skill-performance.test.js
 node examples/skill-synthesis-example.js
 node examples/skill-synthesis-workflows-example.js
 scripts/check-skill-synthesis-tui.sh
-scripts/check-all.sh
+node scripts/check-all.mjs
 ```

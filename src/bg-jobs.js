@@ -11,6 +11,7 @@ const crypto = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { emptyUsage, writePrivateJson, recordManagedProcessEvent } = require("./managed-process-metrics.js");
 const { processIdentity } = require("./resource-guard.js");
+const { WINDOWS, currentShell, stopProcessTree, treeAlive } = require("./shell-runtime.js");
 
 const STATE_DIR = ".pi/jobs";
 const SUPERVISOR = path.join(__dirname, "managed-job-supervisor.js");
@@ -48,11 +49,14 @@ function startJob(cwd, command, options = {}) {
   // The small detached supervisor owns the command process group for its full
   // lifetime, monitors descendant RSS, and writes terminal evidence after
   // TERM/KILL escalation even after this Pi turn exits.
+  // The supervisor runs in its own process, so it receives Pi's shell
+  // configuration (getShellConfig()) through the launch record.
   writePrivateJson(launchFile, {
     schemaVersion: 1,
     jobId,
     cwd,
     command,
+    shell: options.shell || currentShell(),
     logFile,
     exitFile,
     guardFile,
@@ -84,12 +88,7 @@ function startJob(cwd, command, options = {}) {
 }
 
 function pidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  return treeAlive(pid);
 }
 
 function requireJob(cwd, jobId) {
@@ -142,8 +141,16 @@ function stopJob(cwd, jobId) {
     throw new Error(`job ${job.jobId} has no harness-owned supervisor`);
   }
   let stopped = false;
+  let identityVerified = false;
   const currentIdentity = processIdentity(job.supervisorPid);
-  if (currentIdentity?.startTime === job.ownership.startTime) {
+  if (WINDOWS) {
+    // Windows has no /proc: the ownership record and a live pid are the only
+    // checks available here, so the result reports the weaker verification.
+    if (treeAlive(job.supervisorPid)) {
+      stopped = stopProcessTree(job.supervisorPid, "SIGKILL").sent;
+    }
+  } else if (currentIdentity?.startTime === job.ownership.startTime) {
+    identityVerified = true;
     try {
       // Signal only the recorded harness-owned supervisor. It forwards SIGTERM
       // to its owned command group and escalates to SIGKILL after the configured
@@ -153,7 +160,7 @@ function stopJob(cwd, jobId) {
     } catch {}
   }
   writeJob(cwd, { ...job, ...(stopped ? { killedAt: new Date().toISOString() } : {}) });
-  return { jobId: job.jobId, stopped };
+  return { jobId: job.jobId, stopped, identityVerified };
 }
 
 function listJobs(cwd) {

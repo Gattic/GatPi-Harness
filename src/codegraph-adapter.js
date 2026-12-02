@@ -6,6 +6,8 @@ const crypto = require("node:crypto");
 const { execFile, execFileSync, spawnSync } = require("node:child_process");
 const { readChangeSet, readChangeSetAsync, runGitAsync, workingTreeRevision, revisionId, fileContentIdentity, sourceKindForPath } = require("./code-context-revision.js");
 const { assertProjectScope, projectScope, owningRoot } = require("./project-scope.js");
+const { pathValue, withProgramExtensions } = require("./executable-lookup.js");
+const { isShellTool, isUnstructuredShellTool } = require("./shell-tools.js");
 const {
   codegraphQueryEnvelope,
   codegraphAffectedEnvelope,
@@ -309,9 +311,9 @@ function attachResultMetadata(output, cwd, options = {}) {
 }
 function executableInfo(bin = "codegraph", env = process.env) {
   const hasSep = bin.includes("/") || bin.includes("\\") || path.isAbsolute(bin);
-  const candidates = hasSep ? [path.resolve(bin)] : String(env.PATH || "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, bin));
+  const candidates = withProgramExtensions(hasSep ? [path.resolve(bin)] : pathValue(env).split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, bin)));
   for (const candidate of candidates) {
-    try { fs.accessSync(candidate, fs.constants.X_OK); return { bin, found: true, path: candidate }; } catch {}
+    try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return { bin, found: true, path: candidate }; } catch {}
   }
   return { bin, found: false, path: hasSep ? path.resolve(bin) : null };
 }
@@ -367,7 +369,7 @@ function extractAffectedTestsFromOutput(output) {
     const tests = Array.from(new Set(extractStringPaths(parsed).map((s) => s.replace(/\\/g, "/")).filter(isLikelyTestFile)));
     return { tests, parsed, parseError: null };
   } catch (e) {
-    const tests = Array.from(new Set(text.split(/\r?\n/).map((s) => s.trim()).filter(isLikelyTestFile)));
+    const tests = Array.from(new Set(text.split(/\r?\n/).map((s) => s.trim().replace(/\\/g, "/")).filter(isLikelyTestFile)));
     return { tests, parsed: null, parseError: String(e?.message || e) };
   }
 }
@@ -506,11 +508,11 @@ function shouldMarkStaleFromTool(toolName, input = {}, details) {
     return { stale: Boolean(applied || restored), reason: applied || restored ? "CodeGraph may be stale after lexical refactor mutation" : undefined };
   }
   if (["edit", "write"].includes(name)) return { stale: true, reason: `CodeGraph may be stale after ${name}` };
-  if (name === "bash" && bashLooksModifying(input.command || input.cmd || input.text || "")) return { stale: true, reason: "CodeGraph may be stale after modifying shell command" };
+  if (isShellTool(name) && (isUnstructuredShellTool(name) || bashLooksModifying(input.command || input.cmd || input.text || ""))) return { stale: true, reason: "CodeGraph may be stale after a shell command" };
   return { stale: false };
 }
 function touchedFilesFromTool(cwd, toolName, input = {}) {
-  if (String(toolName || "") === "bash") return gitChangedFiles(cwd);
+  if (isShellTool(toolName)) return gitChangedFiles(cwd);
   return Array.from(new Set(inputPathCandidates(input).map((p) => {
     try { return normalizeProjectFile(cwd, p); } catch { return null; }
   }).filter(Boolean)));
@@ -542,7 +544,7 @@ function filesystemMutationObservation(projectPath, explicitFiles) {
   return { mutationFingerprint: sha256([...files]), fileIdentities: files, changedPaths: [...files.keys()] };
 }
 async function toolMutationSnapshot(cwd, toolName, input = {}, config = configFromEnv(), options = {}) {
-  if (toolName !== "bash" && !shouldMarkStaleFromTool(toolName, input).stale) return new Map();
+  if (!isShellTool(toolName) && !shouldMarkStaleFromTool(toolName, input).stale) return new Map();
   const sessionCwd = physicalPath(cwd);
   const root = resolveProjectPath({ cwd: sessionCwd }, undefined, config);
   const run = await runGitAsync(root, ["worktree", "list", "--porcelain", "-z"], { ...options, timeoutMs: 3000 });
@@ -805,6 +807,7 @@ module.exports = {
   configFromEnv,
   createCodegraphAdapter,
   codegraphAffectedTests,
+  extractAffectedTestsFromOutput,
   codegraphProjectSnapshot,
   codegraphDoctor,
   formatDoctor,

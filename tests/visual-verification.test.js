@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -19,6 +20,7 @@ const {
 const { previewBaseline, applyBaseline } = require("../src/visual-baselines");
 const { scanEvidence } = require("../src/evidence-inbox");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/visual-verification.test.js", "symlinks");
 
 (async () => {
   const cwd = tmpFixture("pi-visual-verification-");

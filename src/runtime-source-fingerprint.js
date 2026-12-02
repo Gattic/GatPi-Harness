@@ -24,7 +24,8 @@ function filesUnder(root, relative, out = []) {
   let entries = [];
   try { entries = fs.readdirSync(target, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)); } catch { return out; }
   for (const entry of entries) {
-    const child = path.join(relative, entry.name);
+    // Relative names are hashed, so they use "/" on every platform: one revision for the same source on any host.
+    const child = path.posix.join(relative.split(path.sep).join("/"), entry.name);
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
       if (!RUNTIME_IGNORED_DIRS.has(entry.name)) filesUnder(root, child, out);

@@ -13,8 +13,9 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { execFileSync } = require("node:child_process");
+const { findProcesses } = require("./process-data.js");
 const { startJob, jobStatus } = require("./bg-jobs.js");
+const { treeAlive } = require("./shell-runtime.js");
 const { emptyUsage, writePrivateJson, recordManagedProcessEvent, managedEvidenceFreshness, treeFingerprintSummary } = require("./managed-process-metrics.js");
 
 const STATE_DIR = ".pi/run-deck";
@@ -117,20 +118,11 @@ function resolveNewestLog(cwd, pattern) {
 }
 
 function pidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+  return treeAlive(pid);
 }
 
 function pgrepAlive(pattern) {
-  try {
-    return execFileSync("pgrep", ["-f", pattern], { timeout: 3000, encoding: "utf8" }).trim().length > 0;
-  } catch {
-    return false;
-  }
+  return findProcesses(pattern).length > 0;
 }
 
 function readTail(file, maxBytes = DEFAULT_TAIL_BYTES) {
@@ -182,7 +174,7 @@ function gpuSnapshot() {
 
 function launchRun(cwd, command, options = {}) {
   if (!String(command || "").trim()) throw new Error("launchRun requires a command");
-  const job = startJob(cwd, command, { name: options.name, metricsEligible: false });
+  const job = startJob(cwd, command, { name: options.name, metricsEligible: false, shell: options.shell });
   const runId = `run-${slugify(options.name || command)}-${crypto.randomBytes(2).toString("hex")}`;
   return writeRun(cwd, {
     runId,

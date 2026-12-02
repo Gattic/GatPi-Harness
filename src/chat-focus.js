@@ -1,8 +1,8 @@
 "use strict";
 
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
+const { homeDir, expandHome } = require("./platform-paths");
 const { publicRecord } = require("./subagent-lifecycle");
 
 const FINAL_SUBAGENT_STATUSES = new Set(["succeeded", "failed", "cancelled", "timed_out"]);
@@ -283,16 +283,10 @@ function sessionInfoFromFile(file) {
   };
 }
 
-function expandHome(file) {
-  if (file === "~") return os.homedir();
-  if (file?.startsWith("~/")) return path.join(os.homedir(), file.slice(2));
-  return file;
-}
-
 function defaultSessionDir(cwd) {
   const custom = process.env.PI_CODING_AGENT_SESSION_DIR;
   if (custom) return path.resolve(expandHome(custom));
-  const agentDir = path.resolve(expandHome(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), ".pi", "agent")));
+  const agentDir = path.resolve(expandHome(process.env.PI_CODING_AGENT_DIR || path.join(homeDir(), ".pi", "agent")));
   const resolvedCwd = path.resolve(cwd || process.cwd());
   const safePath = `--${resolvedCwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`;
   return path.join(agentDir, "sessions", safePath);

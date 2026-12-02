@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,7 @@ export default function bgRun(pi: ExtensionAPI) {
   pi.registerCommand("bg", { description: "Run a long command as a detached background job: /bg <command>", handler: async (args: string, ctx: any) => {
     const command = String(args || "").trim();
     if (!command) return notify(ctx, "Usage: /bg <command>", "warning");
-    const job = startJob(ctx.cwd, command);
+    const job = startJob(ctx.cwd, command, { shell: getShellConfig() });
     notify(ctx, `started ${job.jobId} (pid ${job.pid}): ${job.name}\nlogs: /bg-logs ${job.jobId}`, "info");
   }});
   pi.registerCommand("bg-status", { description: "Show background jobs: /bg-status [job-id]", handler: async (args: string, ctx: any) => {
@@ -53,7 +53,7 @@ export default function bgRun(pi: ExtensionAPI) {
       let details: any;
       if (op === "start") {
         if (!params.command) throw new Error("bg_run start requires command");
-        details = startJob(ctx.cwd, params.command, { name: params.name });
+        details = startJob(ctx.cwd, params.command, { name: params.name, shell: getShellConfig() });
       } else if (op === "logs") details = jobLogs(ctx.cwd, params.jobId, { maxChars: params.maxChars, recordInteraction: true });
       else if (op === "stop") details = stopJob(ctx.cwd, params.jobId);
       else details = params.jobId ? jobStatus(ctx.cwd, params.jobId, { recordInteraction: true }) : listJobs(ctx.cwd);

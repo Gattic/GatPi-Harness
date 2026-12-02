@@ -113,7 +113,7 @@ Deterministic TUI validation is available with:
 
 ```bash
 scripts/check-subagent-tui.sh
-PI_CHECK_TUI=1 scripts/check-all.sh
+PI_CHECK_TUI=1 scripts/check-all.mjs
 ```
 
 A bounded, transcript-free corpus audit is available with:
@@ -236,7 +236,7 @@ Environment variables:
 - Specialist task RPC uses bubblewrap PID-namespace containment when the containment probe is usable. If unprivileged namespaces are unavailable, it falls back to the non-namespaced direct transport; results report `transport=direct` and `containment=unavailable`, and preflight blocks tasks that require contained command or domain execution
 - RPC depth is fixed at one: parent → sidecar is allowed and sidecar → sidecar is always rejected.
 - `PI_SUBAGENT_EXECUTION_FIXTURE_RESULT` supplies deterministic runner output for TUI tests
-- `PI_CHECK_TUI=1` includes subagent TUI validation in `scripts/check-all.sh`
+- `PI_CHECK_TUI=1` includes subagent TUI validation in `scripts/check-all.mjs`
 - `PI_CHAT_FOCUS_RECENT_FINAL_SUBAGENTS` defaults to `4` and bounds completed/failed/cancelled/timed-out subagents shown in the Chat Focus strip; active subagents and an older currently focused subagent remain visible. This does not delete durable records; use `/subagent-prune` for storage cleanup.
 
 ## Observability and Hermes sync

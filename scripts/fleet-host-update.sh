@@ -347,7 +347,7 @@ do_update() {
 
   # Prove the observable runtime identity: version, source package version, the
   # launcher resolving to this checkout's built bundle, the fork's exec fix, the
-  # cached tracking ref and the patch commit. Used when setup-pi-fork.sh --check
+  # cached tracking ref and the patch commit. Used when setup-pi-fork.mjs --check
   # cannot run because the worktree is not pristine.
   pi_runtime_identity() {
     local pi_version source_version linked_pi
@@ -378,13 +378,13 @@ do_update() {
   if [[ "$pi_head_before" != "$TARGET_PI" ]]; then
     [[ "$shallow" == false ]] || fail "Pi checkout is a shallow clone; run 'git -C $pi_source fetch --unshallow' first so the update can be verified"
     if [[ -n "$(untracked_list "$harness")" ]]; then
-      fail "harness has untracked runtime state ($(untracked_list "$harness")); scripts/setup-pi-fork.sh requires a clean worktree — add the entry to .gitignore or remove the file first"
+      fail "harness has untracked runtime state ($(untracked_list "$harness")); node scripts/setup-pi-fork.mjs requires a clean worktree — add the entry to .gitignore or remove the file first"
     fi
-    scripts/setup-pi-fork.sh > "$backup/pi-setup.log" 2>&1 || { tail -n 40 "$backup/pi-setup.log" >&2; fail "Pi fork setup failed"; }
+    node scripts/setup-pi-fork.mjs > "$backup/pi-setup.log" 2>&1 || { tail -n 40 "$backup/pi-setup.log" >&2; fail "Pi fork setup failed"; }
     [[ "$(git_out "$pi_source" rev-parse HEAD)" == "$TARGET_PI" ]] || fail "Pi HEAD $(git_out "$pi_source" rev-parse HEAD) != target after setup"
     printf 'PI_ACTION=updated\nPI_CHECK=setup-pi-fork\n'
   elif [[ "$shallow" == false && "$launcher_kind" == symlink && "$upstream_present" == yes ]]; then
-    if scripts/setup-pi-fork.sh --check > "$backup/pi-check.log" 2>&1; then
+    if node scripts/setup-pi-fork.mjs --check > "$backup/pi-check.log" 2>&1; then
       printf 'PI_ACTION=already-current\nPI_CHECK=setup-pi-fork-check\n'
     elif [[ -z "$(unexpected_untracked "$harness")" ]] && [[ "$(git -C "$harness" status --porcelain --untracked-files=no | wc -l)" == 0 ]]; then
       # The only obstacle is the allowlisted runtime artifact that the fork setup
@@ -404,7 +404,7 @@ do_update() {
   printf 'PI_HEAD=%s\n' "$(git_out "$pi_source" rev-parse HEAD)"
 
   # ------------------------------------------- extensions + managed skills
-  scripts/pi-harness-refresh.sh --extensions --skills --no-check > "$backup/refresh.log" 2>&1 || { tail -n 40 "$backup/refresh.log" >&2; fail "harness refresh failed"; }
+  node scripts/pi-harness-refresh.mjs --extensions --skills --no-check > "$backup/refresh.log" 2>&1 || { tail -n 40 "$backup/refresh.log" >&2; fail "harness refresh failed"; }
   printf 'REFRESH=ok\n'
   grep -E 'shadow|would shadow|moved' "$backup/refresh.log" > "$backup/shadow-actions.log" 2>/dev/null || true
   printf 'SHADOW_ACTIONS=%s\n' "$(wc -l < "$backup/shadow-actions.log")"
@@ -535,7 +535,7 @@ NODE
 
   # ------------------------------------------------- provider-free health gate
   set +e
-  scripts/check-project-setup.sh > "$backup/setup-check.log" 2>&1
+  node scripts/check-project-setup.mjs > "$backup/setup-check.log" 2>&1
   setup_status=$?
   set -e
   setup_failures="$(awk '/^not ok - / { sub(/^not ok - /, ""); print }' "$backup/setup-check.log" | paste -sd ';' -)"

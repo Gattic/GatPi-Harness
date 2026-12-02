@@ -54,7 +54,9 @@ assert(ambiguous.reasons.includes("configure-pi-obsidian-vault"));
 const fallback = resolver.resolveVaultSelection({ cwd }, { discoveredCandidates: [] });
 assert.equal(fallback.source, "default-managed");
 assert.equal(fallback.path, path.join(tmp, "default-managed"));
-const denied = createObsidianAdapter({ allowOutsideCwd: false }).resolveVaultSelection({ cwd }, { vault: path.join(tmp, "denied-vault") });
+// Outside the cwd and the home directory. On Windows the temp directory sits inside the profile, so a path under
+// tmp would be allowed; the filesystem root never is.
+const denied = createObsidianAdapter({ allowOutsideCwd: false }).resolveVaultSelection({ cwd }, { vault: path.join(path.parse(tmp).root, "pi-denied-vault") });
 assert.equal(denied.source, "denied");
 assert.equal(denied.path, null);
 

@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -7,6 +8,7 @@ const { MemoryMaintenanceAdapter } = require("../src/memory-maintenance");
 const { ProjectMemoryDecisionStore } = require("../src/project-memory-decisions");
 const { RETENTION_POLICIES } = require("../src/state-retention");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/memory-maintenance.test.js", "symlinks");
 
 function treeState(root, exclude = () => false) {
   const rows = [];
@@ -81,7 +83,7 @@ assert.equal(first.stageMetrics.modelCalls, 0);
 assert.equal(JSON.stringify(first).includes(sentinel), false, "maintenance report omits source bodies");
 assert.equal(JSON.stringify(first).includes("PRIVATE_DECISION_REASON"), false, "maintenance report hashes free-form decision reasons");
 assert.equal(JSON.stringify(first).includes(cwd), false, "maintenance report omits full paths");
-assert.equal(fs.statSync(path.join(cwd, first.storage.relativePath)).mode & 0o777, 0o600, "preview report is private");
+assertPrivateMode(path.join(cwd, first.storage.relativePath), 0o600, "preview report is private");
 assert.deepEqual(treeState(path.join(cwd, ".pi"), (file) => file.startsWith(maintenanceRoot)), before, "preview mutates only its private report root");
 
 const second = adapter.preview(options);

@@ -20,6 +20,12 @@ const {
 } = require("../src/run-deck.js");
 const { managedProcessMetrics } = require("../src/managed-process-metrics.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { configureTestShell } = require("./helpers/shell-config");
+
+if (!configureTestShell()) {
+  console.log("run-deck tests skipped (no shell configuration available)");
+  process.exit(0);
+}
 
 (async () => {
   const tmp = tmpFixture("pi-run-deck-");

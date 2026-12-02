@@ -2,7 +2,8 @@
 
 const AUTO_ROUTE_MUTATION_BLOCKED = "AUTO_ROUTE_MUTATION_BLOCKED";
 const MUTATING_AUTO_ROUTE_ROLES = new Set(["coder", "refactorer", "verifier", "benchmark", "memory-curator", "tool-specialist"]);
-const MUTATING_AUTO_ROUTE_TOOLS = new Set(["bash", "edit", "write", "test", "lint", "typecheck", "benchmark", "memory.write"]);
+const { SHELL_TOOLS } = require("./shell-tools.js");
+const MUTATING_AUTO_ROUTE_TOOLS = new Set([...SHELL_TOOLS, "edit", "write", "test", "lint", "typecheck", "benchmark", "memory.write"]);
 
 function inspectAutoRouteSafety({ topology, roles = [], runtimeV2Available = false, allowIsolatedDelegation = false } = {}) {
   if (!topology) return { ok: false, code: AUTO_ROUTE_MUTATION_BLOCKED, reason: "topology not found", mutatingNodes: [] };

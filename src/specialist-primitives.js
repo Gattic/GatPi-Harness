@@ -6,15 +6,17 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { homeDir, isFilesystemRoot } = require("./platform-paths");
 const { spawn, spawnSync } = require("node:child_process");
 const { StringDecoder } = require("node:string_decoder");
 const crypto = require("node:crypto");
 const { acquireManagedWorker, ownProcessGroup, terminateOwnedProcessGroup, watchOwnedProcessGroupRss, resourceGuardConfig } = require("./resource-guard");
 const { safeRelative, pathForbidden } = require("./subagent-workspaces");
 const { validateGpuDevices } = require("./specialist-gpu");
+const { pathValue, withProgramExtensions } = require("./executable-lookup");
 
 function executable(name, env = process.env) {
-  const candidates = path.isAbsolute(name) ? [name] : String(env.PATH || "").split(path.delimiter).map(dir => path.join(dir, name));
+  const candidates = withProgramExtensions(path.isAbsolute(name) ? [name] : pathValue(env).split(path.delimiter).map(dir => path.join(dir, name)));
   for (const file of candidates) {
     try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return fs.realpathSync(file); } catch {}
   }
@@ -52,7 +54,7 @@ function blenderRuntimeBinding(runtime, { cwd } = {}) {
     if (root !== runtime.root || !fs.statSync(root).isDirectory() || binary !== path.join(root, runtime.executable)) throw new Error("alias");
   } catch { throw new Error("SPECIALIST_BLENDER_RUNTIME_UNAVAILABLE"); }
   const workspace = cwd && fs.realpathSync(cwd);
-  if (root === "/" || root === process.env.HOME || !binary.startsWith(`${root}${path.sep}`) || (workspace && (root === workspace || workspace.startsWith(`${root}${path.sep}`)))) throw new Error("SPECIALIST_BLENDER_RUNTIME_ROOT_INVALID");
+  if (isFilesystemRoot(root) || root === homeDir() || !binary.startsWith(`${root}${path.sep}`) || (workspace && (root === workspace || workspace.startsWith(`${root}${path.sep}`)))) throw new Error("SPECIALIST_BLENDER_RUNTIME_ROOT_INVALID");
   const fingerprint = executableFingerprint(binary);
   if (!fingerprint.available) throw new Error("SPECIALIST_BLENDER_EXECUTABLE_UNAVAILABLE");
   if (fingerprint.sha256 !== runtime.sha256) throw new Error("SPECIALIST_BLENDER_EXECUTABLE_STALE");
@@ -63,6 +65,12 @@ function confinedFile(cwd, relative) {
   const root = fs.realpathSync(cwd), file = fs.realpathSync(path.join(root, relative));
   if (!file.startsWith(`${root}${path.sep}`) || !fs.statSync(file).isFile()) throw new Error("SPECIALIST_PATH_DENIED");
   return file;
+}
+// Windows has no bubblewrap, and no Windows sandbox replaces it (D6). Say what
+// a user can do instead, so a refused contained role is actionable.
+const CONTAINMENT_WINDOWS_REASON = "bwrap-unavailable-on-windows: bubblewrap containment does not exist on Windows; run this role uncontained, or run Pi inside WSL";
+function containmentRefusal(platform = process.platform) {
+  return platform === "win32" ? CONTAINMENT_WINDOWS_REASON : "bwrap-unavailable";
 }
 let containmentMode = null;
 function sandboxCommand({ cwd, command, args = [], writable = false, runtimeRoot, addonRoot, readZones, writeZones = [], outputBytes, gpuDevices = [], hardwareMetadata = false, privateShm = false, netUnshare = containmentMode?.netUnshare ?? true, env = process.env }) {
@@ -86,13 +94,13 @@ function sandboxCommand({ cwd, command, args = [], writable = false, runtimeRoot
   if (!inSystemRuntime(binary) && !runtimeRoot) throw new Error("SPECIALIST_RUNTIME_ROOT_REQUIRED");
   if (runtimeRoot) {
     const runtime = fs.realpathSync(runtimeRoot);
-    if ((!inSystemRuntime(binary) && !binary.startsWith(`${runtime}${path.sep}`)) || runtime === "/" || runtime === process.env.HOME || root === runtime || root.startsWith(`${runtime}${path.sep}`)) throw new Error("SPECIALIST_RUNTIME_ROOT_INVALID");
+    if ((!inSystemRuntime(binary) && !binary.startsWith(`${runtime}${path.sep}`)) || isFilesystemRoot(runtime) || runtime === homeDir() || root === runtime || root.startsWith(`${runtime}${path.sep}`)) throw new Error("SPECIALIST_RUNTIME_ROOT_INVALID");
     argv.push("--ro-bind", runtime, "/runtime");
     if (!inSystemRuntime(binary)) sandboxBinary = `/runtime/${path.relative(runtime, binary)}`;
   }
   if (addonRoot) {
     const addon = fs.realpathSync(addonRoot);
-    if (addon !== addonRoot || addon === "/" || addon === process.env.HOME || root === addon || root.startsWith(`${addon}${path.sep}`)) throw new Error("SPECIALIST_BLENDERAI_ROOT_INVALID");
+    if (addon !== addonRoot || isFilesystemRoot(addon) || addon === homeDir() || root === addon || root.startsWith(`${addon}${path.sep}`)) throw new Error("SPECIALIST_BLENDERAI_ROOT_INVALID");
     argv.push("--ro-bind", addon, "/blenderai/blender_mcp_assistant");
   }
   if (readZones) {
@@ -187,7 +195,10 @@ function assertWriteAllocation(cwd, policy, writes) {
   let bytes = 0, count = 0;
   const seen = new Set(), missingDirectories = new Set();
   const statOrMissing = file => { try { return fs.lstatSync(file); } catch (error) { if (error.code === "ENOENT") return null; throw error; } };
-  const allocation = stat => Math.max(stat.size, Number(stat.blocks || 0) * 512, stat.isDirectory() ? blockBytes : 0) + 256;
+  // Windows reports no block count (stat.blocks is always 0), so an existing file would be charged only its length while a
+  // file about to be written is charged whole clusters. Round existing files up the same way, so the budget agrees.
+  const clusterBytes = stat => process.platform === "win32" && stat.isFile() ? Math.ceil(stat.size / blockBytes) * blockBytes : 0;
+  const allocation = stat => Math.max(stat.size, Number(stat.blocks || 0) * 512, stat.isDirectory() ? blockBytes : 0, clusterBytes(stat)) + 256;
   const check = () => { if (!Number.isSafeInteger(policy.storageBytes) || count > 1000 || bytes > policy.storageBytes) throw new Error("SPECIALIST_STORAGE_BUDGET_EXHAUSTED"); };
   const walk = file => {
     if (seen.has(file)) return;
@@ -233,8 +244,9 @@ function probeContainment(netUnshare) {
 }
 function containmentProbe() {
   if (containmentMode) return containmentMode;
+  if (process.platform === "win32") { containmentMode = { available: false, reason: CONTAINMENT_WINDOWS_REASON }; return containmentMode; }
   const binary = executable("bwrap");
-  if (!binary) { containmentMode = { available: false, reason: "bwrap-unavailable" }; return containmentMode; }
+  if (!binary) { containmentMode = { available: false, reason: containmentRefusal() }; return containmentMode; }
   const full = probeContainment(true);
   if (full.ok) { containmentMode = { available: true, reason: null, netUnshare: true }; return containmentMode; }
   const fallback = probeContainment(false);
@@ -244,4 +256,4 @@ function containmentProbe() {
   return containmentMode;
 }
 
-module.exports = { executable, executableFingerprint, inSystemRuntime, blenderRuntimeBinding, confinedFile, sandboxCommand, runContained, assertWriteAllocation, guardMutation, containmentProbe };
+module.exports = { CONTAINMENT_WINDOWS_REASON, containmentProbe, containmentRefusal, executable, executableFingerprint, inSystemRuntime, blenderRuntimeBinding, confinedFile, sandboxCommand, runContained, assertWriteAllocation, guardMutation };

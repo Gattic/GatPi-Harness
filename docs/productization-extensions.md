@@ -43,7 +43,7 @@ Model tool: `verification_center` with operations `status`, `plan`, `run`, `evid
 
 State/evidence: `.pi/verification-center/`.
 
-Profiles are local-first and discovered from repo files. `full` prefers `scripts/check-all.sh`; quick/changed prefer smaller checks when available; `learning` runs the learning-loop self-benchmark profile. The extension stays manual by default so correctness can be raised without adding hot-path prompt latency.
+Profiles are local-first and discovered from repo files. `full` prefers `scripts/check-all.mjs`; quick/changed prefer smaller checks when available; `learning` runs the learning-loop self-benchmark profile. The extension stays manual by default so correctness can be raised without adding hot-path prompt latency.
 
 Evidence statuses (2026-07-11): `pass`/`fail`/`blocked` behave as before; an empty change set now yields `ok: null` with `status: "not-applicable"` (nothing to verify is not a failure), and a real change with no matching/discovered verifiers stays fail-closed but carries `status: "no-verifiers"`. Learning-loop ingestion skips not-applicable evidence and records no-verifier evidence as a `verification-coverage-gap` outcome instead of a `verification-failure` — mined state showed 23 of 33 recorded proofs (and 4 of 4 learning outcomes) were empty-change false FAILs before this.
 
@@ -69,6 +69,7 @@ Commands:
 /doctor-memory
 /doctor-context
 /doctor-extensions
+/doctor-windows
 /doctor-hot-path
 /doctor-export
 /doctor-cleanup-preview
@@ -80,7 +81,9 @@ Commands:
 /harness-metrics [--json]
 ```
 
-Model tool: `runtime_doctor` with operations `summary`, `latency`, `memory`, `context`, `extensions`, `hotPath`, `export`, `cleanupPreview`, `cleanupApply`, `cleanupPolicy`, `cleanupHistory`, `sessionHygiene`, `sessionPermissionsApply`, and `harnessMetrics`. Session archive moves remain manual-command/script only.
+`/doctor-windows` reports Git Bash (Pi's `bash` tool), PowerShell and its CurrentUser execution policy, long-path support, Developer Mode, Windows Terminal, and the WSL distributions that can host contained roles; elsewhere it says the checks do not apply. `formatDoctor` includes the same section, so `/doctor` states it on a Windows machine.
+
+Model tool: `runtime_doctor` with operations `summary`, `latency`, `memory`, `context`, `extensions`, `hotPath`, `export`, `cleanupPreview`, `cleanupApply`, `cleanupPolicy`, `cleanupHistory`, `sessionHygiene`, `sessionPermissionsApply`, `harnessMetrics`, and `windows`. Session archive moves remain manual-command/script only.
 
 `/harness-metrics` (backed by `src/harness-metrics.js`) aggregates the harness's own effectiveness signals from repo-local state: goal success rate from `.pi/goal-state/`, verification run/catch rate from `.pi/verification-center/`, semantic patch outcomes, recall/failure/slow-event activity from recent traces, and learning-loop outcome/pattern/decision accumulation. It is the measurement baseline for deciding which harness features earn further investment.
 
@@ -572,7 +575,7 @@ Manifests and archives are stored under `.pi/runtime-cleanup/` and contain file 
 Extension smoke checks auto-discover all project and version-controlled global extension entrypoints. Each gets a bounded model-free Pi RPC lifecycle probe; one full-fleet model-backed turn covers provider/agent interaction without multiplying provider latency by the extension count:
 
 ```bash
-scripts/check-extensions-smoke.sh
+node scripts/check-extensions-smoke.mjs
 ```
 
 Focused Obsidian adapter checks:

@@ -7,6 +7,11 @@ const { SessionBranchManager, SnapshotStore } = require("../src/session-branches
 const { SubagentService, SubagentRunner } = require("../src/subagents");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
+// Every delay and budget here is a multiple of T. Windows reads process identity with a synchronous PowerShell query
+// (about half a second) while a subagent starts, and that stall counts against the startup budget, so the sub-second
+// budgets this suite uses on Linux have to grow there; the relations the assertions check do not change.
+const T = process.platform === "win32" ? 6 : 1;
+
 (async () => {
   const tmp = tmpFixture("pi-subagent-rpc-deadlines-");
   const fixture = path.join(tmp, "rpc.js");
@@ -24,15 +29,15 @@ process.stdin.on("data", chunk => {
       const accept = () => emit({ type: "response", id: request.id, command: "prompt", success: true });
       const complete = () => emit({ type: "agent_end", messages });
       if (scenario === "slow-accept") {
-        setTimeout(() => { accept(); setTimeout(complete, 300); }, 300);
+        setTimeout(() => { accept(); setTimeout(complete, ${300 * T}); }, ${300 * T});
       } else if (scenario === "no-accept") {
         emit({ type: "response", id: "unrelated", command: "prompt", success: true });
         emit({ type: "agent_start" });
         complete(); // Even a terminal transcript cannot replace prompt acceptance.
       } else if (scenario === "duplicate-accept") {
         accept();
-        setTimeout(accept, 300);
-        setTimeout(complete, 600); // A reset on the duplicate would wrongly allow success.
+        setTimeout(accept, ${300 * T});
+        setTimeout(complete, ${600 * T}); // A reset on the duplicate would wrongly allow success.
       } else if (scenario === "reject") {
         emit({ type: "response", id: request.id, command: "prompt", success: false, error: "rejected" });
       }
@@ -48,17 +53,17 @@ process.stdin.on("data", chunk => {
   const parent = branches.createBranch({ type: "verification", name: "deadline regression" });
   const service = new SubagentService({ cwd: tmp, branchManager: branches, runner: new SubagentRunner() });
   async function run(scenario, signal) {
-    const sub = service.createSubagent({ parentSessionId: `deadline-${scenario}`, parentBranchId: parent.id, task: scenario, budget: { wallClockMs: 500, maxQueueWaitMs: 700 } });
+    const sub = service.createSubagent({ parentSessionId: `deadline-${scenario}`, parentBranchId: parent.id, task: scenario, budget: { wallClockMs: 500 * T, maxQueueWaitMs: 700 * T } });
     const result = await service.runSubagent({ subagentId: sub.id, context: { cwd: tmp, executionMode: "tool-rpc", signal, rpc: { command: process.execPath, argsPrefix: [fixture, scenario] } } });
-    assert.equal(result.diagnostics.wallClockBudgetMs, 500);
+    assert.equal(result.diagnostics.wallClockBudgetMs, 500 * T);
     return result;
   }
 
   const slow = await run("slow-accept");
   assert.equal(slow.status, "succeeded", "startup/prompt delivery must not spend the accepted prompt's execution allowance");
-  assert(slow.diagnostics.startupDurationMs >= 250);
-  assert(slow.diagnostics.promptDurationMs >= 250);
-  assert(slow.diagnostics.executionDurationMs > 500, "individually bounded startup and execution may exceed one phase budget together");
+  assert(slow.diagnostics.startupDurationMs >= 250 * T);
+  assert(slow.diagnostics.promptDurationMs >= 250 * T);
+  assert(slow.diagnostics.executionDurationMs > 500 * T,"individually bounded startup and execution may exceed one phase budget together");
 
   const missing = await run("no-accept");
   assert.equal(missing.status, "timed_out");
@@ -69,7 +74,7 @@ process.stdin.on("data", chunk => {
   const execution = await run("duplicate-accept");
   assert.equal(execution.status, "timed_out");
   assert.equal(execution.termination.code, "wall_clock", "duplicate acceptance must not renew the execution deadline");
-  assert(execution.diagnostics.promptDurationMs >= 450);
+  assert(execution.diagnostics.promptDurationMs >= 450 * T);
 
   const rejected = await run("reject");
   assert.equal(rejected.status, "failed");

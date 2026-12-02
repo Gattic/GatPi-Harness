@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -8,6 +10,7 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const { mock } = require("node:test");
 const { freshness, recordSyncState, toolMutationSnapshot, createCodegraphAdapter, codegraphProjectSnapshot, codegraphAffectedTests } = require("../src/codegraph-adapter.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/codegraph-worktrees.test.js", "symlinks");
 
 const sandbox = tmpFixture("pi-codegraph-worktrees-");
 const repo = path.join(sandbox, "repo");
@@ -68,7 +71,7 @@ else throw new Error('unexpected operation: ' + operation);
     process.env.PI_CODEGRAPH_AUTO_SYNC_DEBOUNCE_MS = "100";
     process.env.PI_CODEGRAPH_BIN = fake;
 
-    const piRoot = fs.realpathSync(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent"));
+    const piRoot = fs.realpathSync(path.join(globalNpmRoot(), "@earendil-works", "pi-coding-agent"));
     const { createJiti } = require(require.resolve("jiti", { paths: [piRoot] }));
     const extensionFile = path.resolve(__dirname, "..", ".pi", "extensions", "codegraph", "index.ts");
     const jiti = createJiti(extensionFile, {

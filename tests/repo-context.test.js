@@ -14,7 +14,7 @@ fs.writeFileSync(path.join(repo, "CLAUDE.md"), "# Rules\n\nAlways run tests befo
 fs.writeFileSync(path.join(repo, "README.md"), "# Demo\n\nA demo repo.\n");
 fs.mkdirSync(path.join(repo, "src"), { recursive: true });
 fs.writeFileSync(path.join(repo, "src", "a.js"), "console.log(1)\n");
-execSync("git add -A && git commit -qm 'first commit'", { cwd: repo });
+execSync("git add -A && git commit -qm \"first commit\"", { cwd: repo });
 fs.writeFileSync(path.join(repo, "src", "a.js"), "console.log(2)\n");
 fs.writeFileSync(path.join(repo, "new.txt"), "x\n");
 

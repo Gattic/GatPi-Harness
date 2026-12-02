@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertNoGroupAccess } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -32,7 +33,7 @@ assert.equal(historical[0].gatingSafe, false);
 index.ingestHistorical(historical);
 assert.equal(index.summary().historical, 1);
 const file = index.persist();
-assert.equal(fs.statSync(file).mode & 0o077, 0);
+assertNoGroupAccess(file);
 const restored = new TestEvidenceIndex(tmp);
 assert.equal(restored.summary().edges, 3);
 

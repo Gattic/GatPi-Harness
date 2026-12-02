@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -6,6 +7,12 @@ const path = require("node:path");
 const { startJob, jobStatus, jobLogs, stopJob, listJobs } = require("../src/bg-jobs.js");
 const { managedProcessMetrics, compareManagedProcessMetrics } = require("../src/managed-process-metrics.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { configureTestShell } = require("./helpers/shell-config");
+
+if (!configureTestShell()) {
+  console.log("bg-jobs tests skipped (no shell configuration available)");
+  process.exit(0);
+}
 
 const cwd = tmpFixture("pi-bg-jobs-");
 
@@ -56,8 +63,8 @@ function waitFor(predicate, timeoutMs = 8000, intervalMs = 100) {
   assert.equal(metrics.eligibleForFourteenDayDecision, false);
   assert.equal(compareManagedProcessMetrics(managedProcessMetrics(cwd), managedProcessMetrics(cwd)).status, "insufficient-data", "a short fixture never fabricates the 14-day reduction gate");
   const jobState = path.join(cwd, ".pi", "jobs", `${ok.jobId}.json`);
-  assert.equal(fs.statSync(path.dirname(jobState)).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(jobState).mode & 0o777, 0o600);
+  assertPrivateMode(path.dirname(jobState), 0o700);
+  assertPrivateMode(jobState, 0o600);
 
   // Unknown job errors clearly.
   assert.throws(() => jobStatus(cwd, "nope"), /not found/i);

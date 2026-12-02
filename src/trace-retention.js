@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { withStorageLock, hardenPrivateFile } = require("./file-integration-storage");
+const { FILE_MODE, privateModeSatisfied } = require("./private-state");
 const { readDebugProtected } = require("./state-retention");
 const { inspectTracePrivacy } = require("./runtime-cleanup");
 
@@ -53,7 +54,7 @@ function retainTraceFiles(root, { cwd = process.cwd(), maxTotalBytes = 128 * 102
       const file = path.join(root, name); let stat;
       try { stat = fs.lstatSync(file); } catch (error) { if (error.code === "ENOENT") return []; throw error; }
       if (!stat.isFile() || stat.isSymbolicLink()) return [];
-      if (apply && (stat.mode & 0o777) !== 0o600) hardenPrivateFile(file);
+      if (apply && !privateModeSatisfied(stat, FILE_MODE)) hardenPrivateFile(file);
       const unrotated = name.endsWith(".jsonl");
       const pinned = protectedNames.has(name) || fs.existsSync(`${file}.keep`);
       // Local debug references cannot authorize deleting foreign-project or

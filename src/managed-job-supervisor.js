@@ -3,7 +3,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { configureShell, spawnShell } = require("./shell-runtime.js");
 const {
   ownProcessGroup,
   processGroupAlive,
@@ -35,6 +35,7 @@ function signalExitCode(signal) {
 
 async function supervise(launchFile) {
   const launch = readLaunch(launchFile);
+  configureShell(launch.shell);
   const config = resourceGuardConfig(launch.resourceGuard || {});
   const logFd = fs.openSync(launch.logFile, "a", 0o600);
   let child;
@@ -102,7 +103,7 @@ async function supervise(launchFile) {
 
   try {
     if (stopReason) throw Object.assign(new Error("managed job stopped before launch"), { name: "AbortError" });
-    child = spawn("sh", ["-c", launch.command], {
+    child = spawnShell(launch.command, {
       cwd: launch.cwd,
       detached: true,
       stdio: ["ignore", logFd, logFd],

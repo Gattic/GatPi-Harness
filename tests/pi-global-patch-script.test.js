@@ -94,6 +94,11 @@ apply_patch_by_file "$PATCH_FILE" "$(dirname "$WORK_DIR")"
     encoding: "utf8",
     env: {
       ...process.env,
+      // The script patches installed package files with `git apply`, which writes CRLF where core.autocrlf=true (the
+      // Git for Windows default). Keep the result independent of the user's git configuration.
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.autocrlf",
+      GIT_CONFIG_VALUE_0: "false",
       WORK_DIR: tempDir,
       PATCH_FILE: patchPath,
     },

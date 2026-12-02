@@ -1,5 +1,6 @@
 "use strict";
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { globalNpmRoot } = require("./helpers/global-root");
 
 const assert = require("node:assert/strict");
 const { execFileSync, spawnSync } = require("node:child_process");
@@ -47,13 +48,15 @@ async function checkStartup(mode) {
   // network access or readiness caches. Keep the integration boundary real.
   Module._load = function(request, ...args) {
     const exports = load.call(this, request, ...args);
-    if (request.endsWith("/src/project-intelligence.js")) {
+    // The extension builds these requests with path.join, so Windows requests carry backslashes.
+    const normalized = typeof request === "string" ? request.replaceAll("\\", "/") : "";
+    if (normalized.endsWith("/src/project-intelligence.js")) {
       return { ...exports, createProjectIndex: () => {
         discoveryCalls++;
         return { verifierProfiles: [{ id: "startup-fixture", automatic: true, kind: "unit", command: "node", args: ["-e", "process.exit(0)"] }] };
       }};
     }
-    if (request.endsWith("/src/integration-boundary.js")) {
+    if (normalized.endsWith("/src/integration-boundary.js")) {
       return { ...exports, createPiIntegrationBoundary: config => {
         boundary = exports.createPiIntegrationBoundary(config);
         return boundary;
@@ -63,7 +66,7 @@ async function checkStartup(mode) {
   };
 
   try {
-    const piRoot = fs.realpathSync(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent"));
+    const piRoot = fs.realpathSync(path.join(globalNpmRoot(), "@earendil-works", "pi-coding-agent"));
     const runtimePackage = (name, workspace) => {
       const installed = path.join(piRoot, "node_modules", "@earendil-works", name);
       return fs.realpathSync(fs.existsSync(path.join(installed, "package.json")) ? installed : path.resolve(piRoot, "..", workspace));

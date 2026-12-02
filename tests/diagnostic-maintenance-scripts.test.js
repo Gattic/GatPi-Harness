@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -20,7 +21,7 @@ try {
   assert.equal(applied.sessionFilesTouched, false);
   assert.equal(applied.canonicalMemoryTouched, false);
   const receipt = path.join(root, ".pi", "diagnostic-maintenance", "latest.json");
-  assert.equal(fs.statSync(receipt).mode & 0o777, 0o600);
+  assertPrivateMode(receipt, 0o600);
   const diagnostic = run("collect-memory-diagnostics.js", [], { PI_PROJECT_MEMORY_DIAGNOSTICS: "1", PI_PROJECT_MEMORY_STAGE: "M0", PI_PROJECT_MEMORY_AUTO_SAVE: "0", PI_PROJECT_MEMORY_POSTURE: "env" });
   assert.equal(diagnostic.canonicalWrites, false);
   assert.equal(diagnostic.effectiveStage, "M0");

@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -40,7 +40,7 @@ export default function runDeck(pi: ExtensionAPI) {
   pi.registerCommand("run-launch", { description: "Launch a run as a detached job and register it: /run-launch <command> [:: name [:: log path/pattern]]", handler: async (args: string, ctx: any) => {
     const [command, name, logPath] = String(args || "").split("::").map((part) => part.trim());
     if (!command) return notify(ctx, "Usage: /run-launch <command> [:: name [:: log path/pattern]]", "warning");
-    try { const run = launchRun(ctx.cwd, command, { name: name || undefined, logPath: logPath || undefined }); notify(ctx, `registered ${run.runId} (job ${run.jobId}, pid ${run.pid})`, "info"); }
+    try { const run = launchRun(ctx.cwd, command, { name: name || undefined, logPath: logPath || undefined, shell: getShellConfig() }); notify(ctx, `registered ${run.runId} (job ${run.jobId}, pid ${run.pid})`, "info"); }
     catch (error: any) { notify(ctx, error.message || String(error), "warning"); }
   }});
   pi.registerCommand("run-attach", { description: "Register an externally-launched run: /run-attach <log path or pattern like logs/x_*/run.log> [:: name [:: pgrep pattern]]", handler: async (args: string, ctx: any) => {
@@ -78,7 +78,7 @@ export default function runDeck(pi: ExtensionAPI) {
       const op = params.operation;
       let details: any;
       let text: string;
-      if (op === "launch") { details = launchRun(ctx.cwd, params.command, params); text = `registered ${details.runId} (job ${details.jobId}, pid ${details.pid})`; }
+      if (op === "launch") { details = launchRun(ctx.cwd, params.command, { ...params, shell: getShellConfig() }); text = `registered ${details.runId} (job ${details.jobId}, pid ${details.pid})`; }
       else if (op === "attach") { details = attachRun(ctx.cwd, params); text = `attached ${details.runId}: ${details.name}`; }
       else if (op === "status") { details = runStatus(ctx.cwd, params.runId, { recordInteraction: true }); text = formatRunStatus(details); }
       else if (op === "watch") { if (!String(params.pattern || "").trim()) throw new Error("run_deck operation=watch requires a milestone pattern. Use operation=status for one point-in-time inspection, or run_monitor for periodic settlement notification."); details = await watchRun(ctx.cwd, params.runId, { ...params, recordInteraction: true }); text = `${details.outcome} after ${Math.round(details.elapsedMs / 1000)}s${details.tail ? `\n${details.tail}` : ""}`; }

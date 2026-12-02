@@ -2,6 +2,7 @@
 
 /** Preview-first, structure-preserving remediation for managed-state payloads. */
 
+const { FILE_MODE, applyPrivateMode } = require("./private-state.js");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -263,7 +264,7 @@ function replaceFileAtomically(file, beforeIdentity, current, output) {
   try {
     descriptor = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
     fs.writeFileSync(descriptor, output);
-    fs.fchmodSync(descriptor, 0o600);
+    applyPrivateMode(descriptor, FILE_MODE);
     fs.fsyncSync(descriptor);
     fs.closeSync(descriptor);
     descriptor = undefined;

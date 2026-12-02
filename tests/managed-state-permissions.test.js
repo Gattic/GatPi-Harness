@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -13,15 +14,15 @@ const preview = previewManagedPermissions({ cwd, vault, home: path.join(tmp, "ho
 assert.equal(preview.files.noncompliant, 5);
 assert.equal(preview.boundaries.entireVaultInScope, false);
 assert.equal(JSON.stringify(preview).includes(tmp), false);
-assert.equal(fs.statSync(cognitive).mode & 0o777, 0o644, "preview is non-mutating");
+assertPrivateMode(cognitive, 0o644, "preview is non-mutating");
 const unreviewed = applyManagedPermissions({ cwd, vault, home: path.join(tmp, "home"), apply: true });
 assert.equal(unreviewed.reason, "permission-preview-manifest-required");
-assert.equal(fs.statSync(cognitive).mode & 0o777, 0o644, "apply cannot bypass a separately reviewed manifest");
+assertPrivateMode(cognitive, 0o644, "apply cannot bypass a separately reviewed manifest");
 const applied = applyManagedPermissions({ cwd, vault, home: path.join(tmp, "home"), manifestId: preview.manifestId, apply: true });
 assert.equal(applied.ok, true);
-assert.equal(fs.statSync(cognitive).mode & 0o777, 0o600);
-for (const file of [advisory, candidate, obsidian]) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-assert.equal(fs.statSync(note).mode & 0o777, 0o600);
-assert.equal(fs.statSync(path.dirname(note)).mode & 0o777, 0o700);
-assert.equal(fs.statSync(unrelated).mode & 0o777, 0o644, "unrelated user-managed Research notes are never chmodded");
+assertPrivateMode(cognitive, 0o600);
+for (const file of [advisory, candidate, obsidian]) assertPrivateMode(file, 0o600);
+assertPrivateMode(note, 0o600);
+assertPrivateMode(path.dirname(note), 0o700);
+assertPrivateMode(unrelated, 0o644, "unrelated user-managed Research notes are never chmodded");
 console.log("managed state permission tests passed");

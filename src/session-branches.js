@@ -9,6 +9,7 @@
  * and assigned to isolated agents.
  */
 
+const { DIRECTORY_MODE, FILE_MODE, applyPrivateMode, privateModeSatisfied } = require("./private-state.js");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -215,7 +216,7 @@ function restoreFileState(cwd, fileState, { removeExtra = false, ignore = DEFAUL
     const fd = fs.openSync(target.full, flags, mode);
     try {
       fs.writeFileSync(fd, state.text ? String(state.content || "") : Buffer.from(state.content || "", "base64"));
-      if (state.mode) try { fs.fchmodSync(fd, mode); } catch {}
+      if (state.mode) try { applyPrivateMode(fd, mode); } catch {}
     } finally { fs.closeSync(fd); }
   }
 }
@@ -471,12 +472,12 @@ function snapshotMaintenancePlan(root, options = {}) {
     root: resolvedRoot,
     generatedAt: new Date(now).toISOString(),
     policy: { maxSnapshots, olderThanMs, maxSnapshotBytes, lineageProtected: true, exportPolicy: "metadata-only" },
-    summary: { branches: branches.length, snapshots: snapshots.length, protectedSnapshots: snapshots.filter((snapshot) => snapshot.protected).length, rewrites: rewrites.length, privatePathsRemoved: rewrites.reduce((sum, snapshot) => sum + snapshot.privateBefore, 0), removals: remove.size, oversizedProtected: oversizedProtected.length, fileModeChanges: allFiles.filter((file) => (fs.lstatSync(file).mode & 0o777) !== 0o600).length, directoryModeChanges: allDirs.filter((dir) => (fs.lstatSync(dir).mode & 0o777) !== 0o700).length },
+    summary: { branches: branches.length, snapshots: snapshots.length, protectedSnapshots: snapshots.filter((snapshot) => snapshot.protected).length, rewrites: rewrites.length, privatePathsRemoved: rewrites.reduce((sum, snapshot) => sum + snapshot.privateBefore, 0), removals: remove.size, oversizedProtected: oversizedProtected.length, fileModeChanges: allFiles.filter((file) => !privateModeSatisfied(fs.lstatSync(file), FILE_MODE)).length, directoryModeChanges: allDirs.filter((dir) => !privateModeSatisfied(fs.lstatSync(dir), DIRECTORY_MODE)).length },
     rewrites: rewrites.map(({ id, file, identity, privateBefore, safeBytes }) => ({ id, file, identity, privateBefore, safeBytes })),
     removals: [...remove.values()].map(({ id, file, identity }) => ({ id, file, identity })),
     oversizedProtected: oversizedProtected.map(({ id, safeBytes }) => ({ id, safeBytes })),
-    permissionFiles: allFiles.filter((file) => (fs.lstatSync(file).mode & 0o777) !== 0o600).map((file) => ({ file, identity: stateIdentity(file) })),
-    permissionDirs: allDirs.filter((dir) => (fs.lstatSync(dir).mode & 0o777) !== 0o700).map((dir) => { const stat = fs.lstatSync(dir); return { dir, identity: { dev: stat.dev, ino: stat.ino } }; }),
+    permissionFiles: allFiles.filter((file) => !privateModeSatisfied(fs.lstatSync(file), FILE_MODE)).map((file) => ({ file, identity: stateIdentity(file) })),
+    permissionDirs: allDirs.filter((dir) => !privateModeSatisfied(fs.lstatSync(dir), DIRECTORY_MODE)).map((dir) => { const stat = fs.lstatSync(dir); return { dir, identity: { dev: stat.dev, ino: stat.ino } }; }),
   };
 }
 function applySnapshotMaintenance(plan, { dryRun = true } = {}) {

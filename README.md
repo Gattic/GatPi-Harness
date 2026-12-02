@@ -55,13 +55,13 @@ curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bas
 source ~/.bashrc && nvm install 22
 
 # 2. Build and link the Pi source fork (first run skips the full gate)
-scripts/pi-harness-refresh.sh --pi --no-check
+node scripts/pi-harness-refresh.mjs --pi --no-check
 
 # 3. Install the extensions and Agent Skills
-scripts/pi-harness-refresh.sh --extensions --skills --no-check
+node scripts/pi-harness-refresh.mjs --extensions --skills --no-check
 
 # 4. Check the setup (no model login needed)
-scripts/check-project-setup.sh
+node scripts/check-project-setup.mjs
 ```
 
 Then start Pi and authenticate:
@@ -74,11 +74,40 @@ pi
 The first runs use `--no-check` because optional adapters are not installed yet. Routine updates use the full gate:
 
 ```bash
-scripts/pi-harness-refresh.sh --all          # Pi + extensions + skills + checks
-scripts/pi-harness-refresh.sh --check-only   # checks without deploying
+node scripts/pi-harness-refresh.mjs --all          # Pi + extensions + skills + checks
+node scripts/pi-harness-refresh.mjs --check-only   # checks without deploying
 ```
 
 Restart Pi after a `--pi` refresh; use `/reload` after extension or skill changes. Install the optional adapters (Hermes, CodeGraph, Semgrep, Obsidian) and see the migration guide in **[wiki/installation.md](wiki/installation.md)**.
+
+### Windows
+
+The harness runs on native Windows (10 and 11) under PowerShell 7, Windows PowerShell 5.1, Git Bash or WSL2. Every install, update and check script is a Node script, so PowerShell runs the same commands as a POSIX shell:
+
+```powershell
+# 1. Clone the harness and install Node 22.19+
+git clone https://github.com/Gattic/GatPi-Harness.git $HOME\GatPi-Harness
+cd $HOME\GatPi-Harness
+winget install OpenJS.NodeJS.LTS        # or https://nodejs.org/en/download
+
+# 2. Build and link the Pi source fork (first run skips the full gate)
+node scripts/pi-harness-refresh.mjs --pi --no-check
+
+# 3. Install the extensions and Agent Skills
+node scripts/pi-harness-refresh.mjs --extensions --skills --no-check
+
+# 4. Check the setup
+node scripts/check-project-setup.mjs
+```
+
+Then start Pi and authenticate. PowerShell prefers `pi.ps1` over `pi.cmd`, and the default execution policy blocks `.ps1` files; if that happens, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, or use `pi.cmd`.
+
+What differs on Windows:
+
+- Pi's shell is Git Bash. Install Git for Windows (default options) so the `bash` tool works; Pi finds it itself. A `powershell` tool call asks for approval, because its command cannot be structurally classified.
+- Contained specialist roles (bubblewrap) are refused with a reason; uncontained subagents and worktree-based roles work. Run Pi inside WSL2 for containment.
+- Private state has no mode bits: the harness refuses links and non-files, and keeps state under your profile or the project, whose ACL protects it.
+- Tests that need symlinks, POSIX modes, `/proc`, `pgrep` or bubblewrap report themselves skipped with the reason; `node scripts/check-all.mjs` prints that count.
 
 ## Memory rollout evidence
 
@@ -91,7 +120,7 @@ node scripts/memory-evidence-window.js --json     # same result as JSON
 node scripts/memory-evidence-window.js --strict   # exit 1 and list the failing keys
 ```
 
-`--strict` exits non-zero when any criterion is short on count or distinct days and prints `strict: incomplete criteria: …` to stderr; `--json` keeps stdout parseable. To make an incomplete window fail CI, run `scripts/check-memory-evidence.sh`, or set `PI_MEMORY_EVIDENCE_STRICT=1` for `scripts/check-all.sh`. It is opt-in so the deterministic suite stays green while the window accrues.
+`--strict` exits non-zero when any criterion is short on count or distinct days and prints `strict: incomplete criteria: …` to stderr; `--json` keeps stdout parseable. To make an incomplete window fail CI, run `scripts/check-memory-evidence.mjs`, or set `PI_MEMORY_EVIDENCE_STRICT=1` for `scripts/check-all.mjs`. It is opt-in so the deterministic suite stays green while the window accrues.
 
 ## Documentation
 

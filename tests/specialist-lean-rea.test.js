@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -14,6 +15,7 @@ const { SubagentService, SubagentRunner } = require("../src/subagents");
 const { createRoleResultEnvelope } = require("../src/role-result-schemas");
 const { digest } = require("../src/subagent-task-contracts");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/specialist-lean-rea.test.js", "symlinks");
 function dossier(source, locator, observation) {
   return { assumptions: [], limitations: [{ id: "scope", statement: "Provider-free exact target acceptance only; no live-model quality, general mathematical correctness, dynamic target behavior or human approval." }], proofObligations: [], claims: [{ id: "claim", statement: observation, status: "inferred", assumptionIds: [], evidenceIds: ["source"], limitationIds: ["scope"], proofObligationIds: [] }], evidenceRefs: [{ id: "source", source, locator, observation }] };
 }

@@ -5,7 +5,7 @@ const { ReasoningRuntime, AUTOMATED_RETENTION, rotateSnapshotKeys } = require(".
 
 const runtime = new ReasoningRuntime({});
 runtime.createPlan({ objective: "Bound reasoning runtime growth", steps: ["inspect", "bound"] });
-for (let index = 0; index < 12; index++) runtime.recordExecutorAction({ summary: `Executor action ${index}`, command: "node scripts/check-all.sh", outcome: "ok" });
+for (let index = 0; index < 12; index++) runtime.recordExecutorAction({ summary: `Executor action ${index}`, command: "node scripts/check-all.mjs", outcome: "ok" });
 for (let index = 0; index < 5; index++) runtime.recordVerifierEvidence({ claim: `Automated claim ${index}`, ok: true, status: "passed", kind: "automated", method: "verification-adapter", verifier: "cognitive-automation" });
 
 const before = runtime.metrics();
@@ -37,7 +37,7 @@ assert.equal(quiet.remaining, after.artifacts);
 // Feedback that requests a change to a pruned action is removed with it, so no
 // artifact keeps a dangling target.
 const cascade = new ReasoningRuntime({});
-const actions = Array.from({ length: 4 }, (_, index) => cascade.recordExecutorAction({ summary: `Action ${index}`, command: "node scripts/check-all.sh", outcome: "failed" }));
+const actions = Array.from({ length: 4 }, (_, index) => cascade.recordExecutorAction({ summary: `Action ${index}`, command: "node scripts/check-all.mjs", outcome: "failed" }));
 const evidence = cascade.recordVerifierEvidence({ claim: "Action 0 failed", ok: false, status: "failed", kind: "automated", method: "verification-adapter", verifier: "cognitive-automation" });
 cascade.addVerifierFeedback({ evidenceId: evidence.id, targetArtifactId: actions[0].id, status: "needs_revision", message: "Retry action 0" });
 cascade.addVerifierFeedback({ evidenceId: evidence.id, targetArtifactId: actions[3].id, status: "needs_revision", message: "Retry the newest action" });

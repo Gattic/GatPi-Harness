@@ -8,12 +8,16 @@ const { test } = require("node:test");
 const { SubagentWorkspaceManager, repositoryFingerprint } = require("../src/subagent-workspaces");
 const { SubagentPatchService } = require("../src/subagent-patches");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES } = require("./helpers/capabilities");
 
 for (const operation of ["delete", "rename"]) test(`${operation} proposals seed read-only review and downstream workspaces`, async () => {
   const cwd = tmpFixture("pi-workspace-deletion-");
   try {
     const git = args => execFileSync("git", args, { cwd, stdio: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid" } });
     git(["init", "-q"]);
+    // The fixture writes LF files straight into the work tree. Git for Windows defaults to core.autocrlf=true, which
+    // would check them out as CRLF in the seeded workspaces and make the byte-exact candidate comparison differ.
+    git(["config", "core.autocrlf", "false"]);
     fs.writeFileSync(path.join(cwd, ".gitignore"), ".pi/\n");
     fs.writeFileSync(path.join(cwd, "old.sh"), "#!/bin/sh\nprintf fixture\\n\n");
     fs.chmodSync(path.join(cwd, "old.sh"), 0o755);
@@ -32,7 +36,7 @@ for (const operation of ["delete", "rename"]) test(`${operation} proposals seed 
     assert.equal(fs.existsSync(path.join(review.cwd, "old.sh")), false);
     if (operation === "rename") {
       assert.equal(fs.readFileSync(path.join(review.cwd, "new.sh"), "utf8"), fs.readFileSync(path.join(cwd, "old.sh"), "utf8"));
-      assert.equal(fs.statSync(path.join(review.cwd, "new.sh")).mode & 0o100, 0o100);
+      if (CAPABILITIES.posixModes) assert.equal(fs.statSync(path.join(review.cwd, "new.sh")).mode & 0o100, 0o100);
     }
     const reviewed = manager.capture(review, { status: "succeeded" });
     assert.equal(reviewed.patchHash, proposal.patchHash, "review preserves the deletion/rename patch exactly");

@@ -49,7 +49,7 @@ if [[ "$failures" -eq 0 ]]; then
   echo "  1. npm install -g @earendil-works/pi-coding-agent@$resolved_agent_version"
   echo "  2. Update DEFAULT_EXPECTED_VERSION in scripts/apply-pi-global-patches.sh"
   echo "  3. scripts/apply-pi-global-patches.sh && pi --version"
-  echo "  Note: scripts/check-pi-drift.sh now requires the linked Pi fork source build."
+  echo "  Note: node scripts/check-pi-drift.mjs now requires the linked Pi fork source build."
 else
   echo "$failures patch file(s) need porting before upgrading to $resolved_agent_version."
   echo "Re-derive stale hunks against the extracted dists (kept until this shell exits):"

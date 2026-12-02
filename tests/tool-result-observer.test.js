@@ -3,8 +3,9 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync, spawnSync } = require("node:child_process");
+const { spawnSync } = require("node:child_process");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { globalNpmRoot } = require("./helpers/global-root");
 const { readTelemetryEvents } = require("../src/extension-telemetry.js");
 
 if (!process.argv[2]) {
@@ -21,7 +22,7 @@ if (!process.argv[2]) {
     if (process.argv[2] === "canary") process.env.PI_OUTPUT_COMPACTOR_CANARY_TOOLS = "read,bash,roadmap_update";
     process.env.PI_OUTPUT_COMPACTOR = "1";
     process.env.PI_EXTENSION_TELEMETRY = "1";
-    const globalRoot = execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim();
+    const globalRoot = globalNpmRoot();
     const piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works/pi-coding-agent"));
     const { createJiti } = require(require.resolve("jiti", { paths: [piRoot] }));
     const file = path.resolve(".pi/extensions/output-compactor/index.ts");

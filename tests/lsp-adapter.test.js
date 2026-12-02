@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -8,6 +9,7 @@ const path = require("node:path");
 const { createLspAdapter } = require("../src/lsp-adapter.js");
 const { inferLanguage, serverRegistry } = require("../src/lsp-server-registry.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/lsp-adapter.test.js", "symlinks");
 
 (async () => {
   const tmp = tmpFixture("pi-lsp-adapter-");

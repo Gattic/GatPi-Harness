@@ -77,11 +77,11 @@ What each host gets:
 Gates on every host: tracked-clean worktrees, exact HEADs and tracking refs,
 runtime identity, AGENTS.md hash/mode, skill manifests and content digests,
 settings wiring, unchanged settings mode/model defaults, unchanged credential
-fingerprints across the window, declared memory posture, scripts/check-project-setup.sh
+fingerprints across the window, declared memory posture, node scripts/check-project-setup.mjs
 and the offline extension RPC smoke. Model-backed checks are deliberately absent.
 
 A Pi runtime update requires a clean worktree in ~/GatPi-Harness, including untracked
-files, because it runs scripts/setup-pi-fork.sh. The harness-defaults runtime
+files, because it runs node scripts/setup-pi-fork.mjs. The harness-defaults runtime
 artifact .pi/harness-defaults/posture.json is currently unignored, so it must be
 added to .gitignore (or removed) before Pi updates can proceed on a host.
 
@@ -150,7 +150,7 @@ else
   [[ -n "$live_harness" ]] || fail "cannot read live origin/$PI_HARNESS_BRANCH; rerun with --offline if GitHub is unreachable"
   [[ -n "$live_pi" ]] || fail "cannot read live origin/$PI_FORK_BRANCH; rerun with --offline if GitHub is unreachable"
   [[ "$harness_sha" == "$live_harness" ]] || fail "pi-harness HEAD $harness_sha != live origin/$PI_HARNESS_BRANCH $live_harness; update this checkout first"
-  [[ "$pi_sha" == "$live_pi" ]] || fail "Pi fork HEAD $pi_sha != live origin/$PI_FORK_BRANCH $live_pi; run scripts/setup-pi-fork.sh first"
+  [[ "$pi_sha" == "$live_pi" ]] || fail "Pi fork HEAD $pi_sha != live origin/$PI_FORK_BRANCH $live_pi; run node scripts/setup-pi-fork.mjs first"
   printf 'TARGET_SOURCE=live-origin\n'
 fi
 

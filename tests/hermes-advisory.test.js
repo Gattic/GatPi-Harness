@@ -7,11 +7,14 @@ const { FileIntegrationStorage } = require("../src/file-integration-storage.js")
 const { HermesAdvisoryAdapter, validatePromptSuggestionPacket, validateSkillDraft } = require("../src/hermes-advisory.js");
 const hermesReadiness = require("../src/hermes-readiness.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
+
+if (!CAPABILITIES.fakeExecutables) skipFile("hermes advisory tests", "single-executable build");
 
 (async () => {
   const cwd = tmpFixture("pi-hermes-advisory-");
-  const binary = path.join(cwd, "hermes");
-  fs.writeFileSync(binary, "#!/bin/sh\nexit 0\n"); fs.chmodSync(binary, 0o755);
+  const binary = writeFakeExecutable(path.join(cwd, "hermes"), { posix: "#!/bin/sh\nexit 0\n", node: "process.exit(0);" });
   assert.equal(new HermesAdvisoryAdapter({ cwd, env: { ...process.env, PI_HERMES_ADVISORY: "0" } }).enabled, false);
   let malformedPlan = false;
   let promptSuggestionPrompt = "";
@@ -85,9 +88,7 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   // Exercise the real process client through the typed boundary, with both
   // auth and refinement slower than the old requested/configured deadline.
   const slowCwd = tmpFixture("pi-hermes-slow-suggestion-");
-  const slowBinary = path.join(slowCwd, "hermes");
-  fs.writeFileSync(slowBinary, `#!/usr/bin/env node\nsetTimeout(() => console.log(process.argv.includes("Reply with exactly HERMES_ADVISORY_AUTH_OK.") ? "HERMES_ADVISORY_AUTH_OK" : "Inspect the next unfinished task"), 1100);\n`);
-  fs.chmodSync(slowBinary, 0o755);
+  const slowBinary = writeFakeExecutable(path.join(slowCwd, "hermes"), `setTimeout(() => console.log(process.argv.includes("Reply with exactly HERMES_ADVISORY_AUTH_OK.") ? "HERMES_ADVISORY_AUTH_OK" : "Inspect the next unfinished task"), 1100);\n`);
   const slowAdapter = new HermesAdvisoryAdapter({ cwd: slowCwd, bin: slowBinary, policy: { promptTimeoutMs: 1000, authProbeTimeoutMs: 1000 } });
   assert.equal((await slowAdapter.promptSuggestion(promptPacket, { probeAuth: true, timeoutMs: 1000 })).value, "Inspect the next unfinished task");
   const noProofAdapter = new HermesAdvisoryAdapter({ cwd: tmpFixture("pi-hermes-no-proof-"), bin: binary, run });

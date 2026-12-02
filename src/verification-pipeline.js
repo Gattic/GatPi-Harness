@@ -13,6 +13,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { launchFor } = require("./command-launch.js");
 const { ImpactAccumulator, UNSAFE_PATTERN, contentState, fingerprintChangeSet } = require("./verification-change-set.js");
 
 const DEFAULT_REQUIRED_KINDS = Object.freeze([
@@ -485,7 +486,12 @@ function summarizeVerificationResult(result, { maxVerifiers = 20, maxTextChars =
 
 function runCommand({ command, args, cwd, env, timeoutMs, maxOutputBytes = verifierOutputLimit(), parser }) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, shell: process.platform === "win32" });
+    // No shell: a Windows shell re-splits the command line, so a path with a space (C:\Program Files\nodejs\node.exe)
+    // or an argument with a quote never reached the program intact, and a shell would expand %VARIABLES% in arguments
+    // that come from tool calls. npm and npx are started through the program their shim runs (see command-launch.js).
+    const childEnv = { ...process.env, ...env };
+    const launch = launchFor(command, args, { env: childEnv });
+    const child = spawn(launch.file, launch.args, { cwd, env: childEnv });
     const stdoutCapture = new BoundedCommandOutput(maxOutputBytes);
     const stderrCapture = new BoundedCommandOutput(maxOutputBytes);
     const timer = setTimeout(() => { child.kill("SIGKILL"); }, timeoutMs);

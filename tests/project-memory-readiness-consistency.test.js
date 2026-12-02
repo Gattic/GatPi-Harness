@@ -92,9 +92,11 @@ const obsidian = createObsidianAdapter({ vault, allowOutsideCwd: true, hermesEna
   assert.equal(ambiguous.selection.ambiguous, true);
   assert.equal(ambiguous.adapter.enabled, false);
 
-  const deniedEnv = { ...env, PI_OBSIDIAN_ALLOW_OUTSIDE: "0", PI_OBSIDIAN_VAULT: path.join(tmp, "denied") };
+  // Outside the home directory: on Windows the temp directory is inside the profile, so a path under tmp is not "outside".
+  const deniedVault = path.join(path.parse(tmp).root, "pi-denied-vault");
+  const deniedEnv = { ...env, PI_OBSIDIAN_ALLOW_OUTSIDE: "0", PI_OBSIDIAN_VAULT: deniedVault };
   const denied = projectMemoryRuntimeConfig(cwd, deniedEnv);
-  const deniedAdapter = createObsidianAdapter({ vault: path.join(tmp, "denied"), allowOutsideCwd: false });
+  const deniedAdapter = createObsidianAdapter({ vault: deniedVault, allowOutsideCwd: false });
   assert.equal(denied.selection.selectionId, deniedAdapter.resolveVaultSelection({ cwd }).selectionId);
   assert.equal(denied.selection.source, "denied");
   assert.equal(denied.adapter.enabled, false);
