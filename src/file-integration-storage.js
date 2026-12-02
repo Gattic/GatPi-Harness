@@ -2,6 +2,7 @@
 
 /** Filesystem-backed implementation of the integration storage interface. */
 
+const { DIRECTORY_MODE, FILE_MODE, applyPrivateMode, assertPrivateStateRoot } = require("./private-state.js");
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
@@ -36,13 +37,13 @@ function openValidated(target, type, flags = fs.constants.O_RDONLY) {
 function ensurePrivateDir(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const { fd, opened } = openValidated(dir, "directory");
-  try { fs.fchmodSync(fd, 0o700); assertPathIdentity(dir, opened, "directory"); }
+  try { applyPrivateMode(fd, DIRECTORY_MODE); assertPathIdentity(dir, opened, "directory"); }
   finally { fs.closeSync(fd); }
   return dir;
 }
 function hardenPrivateFile(file) {
   const { fd, opened } = openValidated(file, "file");
-  try { fs.fchmodSync(fd, 0o600); assertPathIdentity(file, opened, "file"); }
+  try { applyPrivateMode(fd, FILE_MODE); assertPathIdentity(file, opened, "file"); }
   finally { fs.closeSync(fd); }
   return file;
 }
@@ -52,7 +53,7 @@ function writePrivateExclusive(file, content) {
     const opened = fs.fstatSync(fd);
     assertRealPath(file, opened, "file");
     assertPathIdentity(file, opened, "file");
-    fs.fchmodSync(fd, 0o600);
+    applyPrivateMode(fd, FILE_MODE);
     fs.writeFileSync(fd, content);
     assertPathIdentity(file, opened, "file");
     return opened;
@@ -74,7 +75,7 @@ function appendPrivateFile(file, content) {
     const opened = fs.fstatSync(fd);
     assertRealPath(file, opened, "file");
     assertPathIdentity(file, opened, "file");
-    fs.fchmodSync(fd, 0o600);
+    applyPrivateMode(fd, FILE_MODE);
     fs.writeFileSync(fd, content);
     assertPathIdentity(file, opened, "file");
   } finally { fs.closeSync(fd); }
@@ -208,7 +209,7 @@ function diagnosticRows(text, fallbackAt) {
 function maintainDiagnosticJsonl(file, policy, now, force = false) {
   const { fd, opened } = openValidated(file, "file");
   try {
-    fs.fchmodSync(fd, 0o600);
+    applyPrivateMode(fd, FILE_MODE);
     const cached = diagnosticState.get(file);
     if (!force && cached && sameIdentity(cached, opened) && cached.bytes === opened.size && cached.count <= policy.maxRecords && opened.size <= policy.maxBytes && cached.oldestAt >= now - policy.maxAgeMs) return { bytes: opened.size, records: cached.count, compacted: false, dropped: 0 };
     // Include the preceding byte so a suffix already on a record boundary
@@ -283,6 +284,7 @@ class FileIntegrationStorage {
     this.chunkBytes = Math.min(jsonByteLimit(options.chunkBytes ?? process.env.PI_INTEGRATION_STORAGE_CHUNK_BYTES ?? 8 * 1024 * 1024), this.maxJsonBytes);
     this.oversizedReads = new Map();
     this.lastOversizedBackup = null;
+    assertPrivateStateRoot(root, { projectRoot: options.projectRoot ?? process.cwd() });
     ensurePrivateDir(root);
   }
   jsonPath(key) { return path.join(this.root, `${safeKey(key)}.json`); }
@@ -481,7 +483,7 @@ class FileIntegrationStorage {
       const temporaryIdentity = fs.fstatSync(temporaryFd);
       assertRealPath(temporary, temporaryIdentity, "file");
       assertPathIdentity(temporary, temporaryIdentity, "file");
-      fs.fchmodSync(temporaryFd, 0o600);
+      applyPrivateMode(temporaryFd, FILE_MODE);
       const buffer = Buffer.allocUnsafe(64 * 1024);
       for (;;) {
         const bytes = fs.readSync(sourceFd, buffer, 0, buffer.length, null);

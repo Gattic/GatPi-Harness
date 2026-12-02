@@ -1,5 +1,6 @@
 "use strict";
 
+const { DIRECTORY_MODE, FILE_MODE, applyPrivateMode, privateModeSatisfied } = require("./private-state.js");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -50,7 +51,7 @@ function writePrivateFileExclusive(file, content) {
     const opened = fs.fstatSync(fd);
     assertPathType(file, opened, "file");
     assertPathStillOpen(file, opened, "file");
-    fs.fchmodSync(fd, 0o600);
+    applyPrivateMode(fd, FILE_MODE);
     fs.writeFileSync(fd, content);
     assertPathStillOpen(file, opened, "file");
   } finally { fs.closeSync(fd); }
@@ -58,7 +59,7 @@ function writePrivateFileExclusive(file, content) {
 function ensurePrivateDir(dir) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const { fd, opened } = openValidatedPath(dir, "directory");
-  try { fs.fchmodSync(fd, 0o700); assertPathStillOpen(dir, opened, "directory"); }
+  try { applyPrivateMode(fd, DIRECTORY_MODE); assertPathStillOpen(dir, opened, "directory"); }
   finally { fs.closeSync(fd); }
 }
 function writePrivateFileAtomic(file, content) {
@@ -70,7 +71,7 @@ function writePrivateFileAtomic(file, content) {
     writePrivateFileExclusive(tmp, content);
     fs.renameSync(tmp, file);
     const { fd, opened } = openValidatedPath(file, "file");
-    try { fs.fchmodSync(fd, 0o600); assertPathStillOpen(file, opened, "file"); }
+    try { applyPrivateMode(fd, FILE_MODE); assertPathStillOpen(file, opened, "file"); }
     finally { fs.closeSync(fd); }
   } finally { try { fs.unlinkSync(tmp); } catch {} }
 }
@@ -277,7 +278,7 @@ function planSessionHygiene(options = {}) {
     try { stat = fs.lstatSync(dir); } catch { continue; }
     const currentMode = stat.mode & 0o777;
     increment(modeCounts.directories, modeLabel(currentMode));
-    if (currentMode !== 0o700) permissionChanges.push({ path: dir, type: "directory", fromMode: currentMode, toMode: 0o700, identity: identityOf(stat) });
+    if (!privateModeSatisfied(stat, DIRECTORY_MODE)) permissionChanges.push({ path: dir, type: "directory", fromMode: currentMode, toMode: DIRECTORY_MODE, identity: identityOf(stat) });
   }
   for (const file of listed.files) {
     let stat;
@@ -288,7 +289,7 @@ function planSessionHygiene(options = {}) {
     totalBytes += stat.size;
     const isActive = activeSessionFile && path.resolve(file) === activeSessionFile;
     if (isActive) activeFilesExcluded += 1;
-    else if (currentMode !== 0o600) permissionChanges.push({ path: file, type: "file", fromMode: currentMode, toMode: 0o600, identity: identityOf(stat) });
+    else if (!privateModeSatisfied(stat, FILE_MODE)) permissionChanges.push({ path: file, type: "file", fromMode: currentMode, toMode: FILE_MODE, identity: identityOf(stat) });
     if (isActive) continue;
     if (olderThanMs && now - stat.mtimeMs < olderThanMs) continue;
     const summary = summarizeSessionFile(file, { maxBytes: maxScanBytesPerFile });
@@ -317,7 +318,7 @@ function planSessionHygiene(options = {}) {
 
 function hardenPlannedPath(item) {
   const { fd, opened } = openValidatedPath(item.path, item.type, item.identity);
-  try { fs.fchmodSync(fd, item.toMode); assertPathStillOpen(item.path, opened, item.type); }
+  try { applyPrivateMode(fd, item.toMode); assertPathStillOpen(item.path, opened, item.type); }
   finally { fs.closeSync(fd); }
 }
 
@@ -398,7 +399,7 @@ function archiveSessionCandidates(plan, options = {}) {
         assertPathStillOpen(item.path, opened, "file");
         fs.renameSync(item.path, destination);
         assertPathStillOpen(destination, opened, "file");
-        fs.fchmodSync(fd, 0o600);
+        applyPrivateMode(fd, FILE_MODE);
         assertPathStillOpen(destination, opened, "file");
       } catch (error) { errors.push({ relativePath: item.relativePath, error: error?.message || String(error) }); continue; }
       finally { if (fd !== undefined) fs.closeSync(fd); }
@@ -421,10 +422,10 @@ function hardenActiveSessionFile(file) {
   try {
     const dirStat = fs.lstatSync(dir);
     if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw new Error(`refusing symbolic link or non-directory session path: ${dir}`);
-    if ((dirStat.mode & 0o777) !== 0o700) { hardenPlannedPath({ path: dir, type: "directory", identity: identityOf(dirStat), toMode: 0o700 }); changes.push({ path: dir, mode: 0o700 }); }
+    if (!privateModeSatisfied(dirStat, DIRECTORY_MODE)) { hardenPlannedPath({ path: dir, type: "directory", identity: identityOf(dirStat), toMode: DIRECTORY_MODE }); changes.push({ path: dir, mode: DIRECTORY_MODE }); }
     const fileStat = fs.lstatSync(target);
     if (fileStat.isSymbolicLink() || !fileStat.isFile()) throw new Error(`refusing symbolic link or non-file session path: ${target}`);
-    if ((fileStat.mode & 0o777) !== 0o600) { hardenPlannedPath({ path: target, type: "file", identity: identityOf(fileStat), toMode: 0o600 }); changes.push({ path: target, mode: 0o600 }); }
+    if (!privateModeSatisfied(fileStat, FILE_MODE)) { hardenPlannedPath({ path: target, type: "file", identity: identityOf(fileStat), toMode: FILE_MODE }); changes.push({ path: target, mode: FILE_MODE }); }
     return { changed: changes.length > 0, changes };
   } catch (error) { return { changed: false, error: error?.message || String(error) }; }
 }

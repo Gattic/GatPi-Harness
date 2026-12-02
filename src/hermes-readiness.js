@@ -1,5 +1,6 @@
 "use strict";
 
+const { FILE_MODE, applyPrivateMode } = require("./private-state.js");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -68,7 +69,7 @@ function writeState(cwd, state) {
   let fd;
   try {
     fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW || 0), 0o600);
-    fs.writeFileSync(fd, `${JSON.stringify(state, null, 2)}\n`); fs.fchmodSync(fd, 0o600); fs.closeSync(fd); fd = undefined;
+    fs.writeFileSync(fd, `${JSON.stringify(state, null, 2)}\n`); applyPrivateMode(fd, FILE_MODE); fs.closeSync(fd); fd = undefined;
     fs.renameSync(temp, file); fs.chmodSync(file, 0o600); return true;
   } catch { try { fs.rmSync(temp, { force: true }); } catch {} return false; }
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
