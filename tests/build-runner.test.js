@@ -18,6 +18,12 @@ const {
   formatRunResult,
 } = require("../src/build-runner.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { configureTestShell } = require("./helpers/shell-config");
+
+if (!configureTestShell()) {
+  console.log("build-runner tests skipped (no shell configuration available)");
+  process.exit(0);
+}
 
 function mkRepo(setup) {
   const dir = tmpFixture("pi-build-runner-");

@@ -22,6 +22,14 @@ declare module "@earendil-works/pi-coding-agent" {
   export const withFileMutationQueue: any;
   export const convertToLlm: any;
   export const serializeConversation: any;
+  export interface ShellConfig {
+    shell: string;
+    args: string[];
+  }
+  export function getShellConfig(): ShellConfig;
+  export function getPowerShellConfig(): ShellConfig;
+  export function getShellEnv(): NodeJS.ProcessEnv;
+  export function killProcessTree(pid: number, signal?: NodeJS.Signals): void;
   export const DEFAULT_MAX_BYTES: number;
   export const DEFAULT_MAX_LINES: number;
   export function formatSize(bytes: number): string;

@@ -6,6 +6,12 @@ const path = require("node:path");
 const { startJob, jobStatus, jobLogs, stopJob, listJobs } = require("../src/bg-jobs.js");
 const { managedProcessMetrics, compareManagedProcessMetrics } = require("../src/managed-process-metrics.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { configureTestShell } = require("./helpers/shell-config");
+
+if (!configureTestShell()) {
+  console.log("bg-jobs tests skipped (no shell configuration available)");
+  process.exit(0);
+}
 
 const cwd = tmpFixture("pi-bg-jobs-");
 

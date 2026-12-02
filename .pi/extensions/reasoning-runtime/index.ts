@@ -1,4 +1,4 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createHash, randomUUID } from "node:crypto";
@@ -10,6 +10,7 @@ import { join, relative, resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { parentSessionId: getParentSessionId, sessionIdHash: sessionIdHashFor } = require("../../../src/session-identity.js");
+const { stopProcessTree } = require("../../../src/shell-runtime.js");
 let renderInjectedReasoningContext: any;
 let richScaffold: any;
 let dedupeInjectedContext: any;
@@ -980,8 +981,22 @@ function topologyShell(cwd: string, command: string, args: string[] = []) {
   const reason = topologyUnsafeReason([command, ...args].join(" "), cwd);
   if (reason) return Promise.resolve({ ok: false, command, args, blocked: true, stderr: reason, code: "TOPOLOGY_UNSAFE_COMMAND" });
   return new Promise((resolve) => {
-    execFile(command, args, { cwd, timeout: Number(process.env.PI_TOPOLOGY_TOOL_TIMEOUT_MS || 30000), maxBuffer: 512 * 1024 }, (error, stdout, stderr) => resolve({ ok: !error, command, args, stdout: short(String(stdout || ""), 4000), stderr: short(String(stderr || error?.message || ""), 4000), code: (error as any)?.code || 0 }));
+    const timeoutMs = Number(process.env.PI_TOPOLOGY_TOOL_TIMEOUT_MS || 30000);
+    const child = execFile(command, args, { cwd, maxBuffer: 512 * 1024 }, (error, stdout, stderr) => {
+      clearTimeout(timer);
+      resolve({ ok: !error, command, args, stdout: short(String(stdout || ""), 4000), stderr: short(String(stderr || error?.message || ""), 4000), code: (error as any)?.code || 0 });
+    });
+    const timer = setTimeout(() => {
+      // Stop the shell and whatever it started, not only the direct child.
+      if (child.pid) stopProcessTree(child.pid, "SIGKILL");
+      try { child.kill("SIGKILL"); } catch {}
+    }, timeoutMs);
   });
+}
+/** Bash comes from Pi: a topology shell command runs in the shell getShellConfig() resolves. */
+function topologyShellCommand(cwd: string, command: string) {
+  const shell = getShellConfig();
+  return topologyShell(cwd, shell.shell, [...(shell.args || []), String(command)]);
 }
 function makeTopologyTools(cwd: string, boundary: any) {
   return {
@@ -990,10 +1005,10 @@ function makeTopologyTools(cwd: string, boundary: any) {
     rg: async (pattern = "", file = ".") => topologyShell(cwd, "rg", [String(pattern), String(file)]),
     find: async (dir = ".") => topologyShell(cwd, "find", [String(dir), "-maxdepth", "3", "-type", "f"]),
     diff: async () => topologyShell(cwd, "git", ["diff", "--stat"]),
-    bash: async (cmd = "true") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
-    test: async (cmd = "scripts/check-all.mjs") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
-    lint: async (cmd = "true") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
-    typecheck: async (cmd = "true") => topologyShell(cwd, "bash", ["-lc", String(cmd)]),
+    bash: async (cmd = "true") => topologyShellCommand(cwd, String(cmd)),
+    test: async (cmd = "scripts/check-all.mjs") => topologyShellCommand(cwd, String(cmd)),
+    lint: async (cmd = "true") => topologyShellCommand(cwd, String(cmd)),
+    typecheck: async (cmd = "true") => topologyShellCommand(cwd, String(cmd)),
     "memory.read": async (query = "project") => boundary.memory.retrieve(String(query), { limit: 8 }),
     "memory.write": async (entry: any = {}) => boundary.memory.remember({ type: "semantic", title: entry.title || "Topology memory", content: entry.content || JSON.stringify(entry), verification: entry.verification || "inferred", provenance: { source: "topology-tool", ...(entry.provenance || {}) } }),
   };

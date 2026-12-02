@@ -5,6 +5,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
+const { stopProcessTree } = require("./shell-runtime.js");
 const { resolveEvidenceArtifact } = require("./evidence-inbox");
 
 const VISUAL_SCHEMA_VERSION = 1;
@@ -204,7 +205,10 @@ function runBounded(command, args, options = {}) {
   return new Promise((resolve) => {
     const detached = process.platform !== "win32";
     const child = spawn(command, args, { cwd: options.cwd, env: options.env || process.env, shell: false, detached, stdio: ["ignore", "pipe", "pipe"] });
-    const kill = () => { if (detached && child.pid) { try { process.kill(-child.pid, "SIGKILL"); return; } catch {} } try { child.kill("SIGKILL"); } catch {} };
+    const kill = () => {
+      if (child.pid) stopProcessTree(child.pid, "SIGKILL");
+      try { child.kill("SIGKILL"); } catch {}
+    };
     let stdout = Buffer.alloc(0); let stderr = Buffer.alloc(0); let overflow = false; let timedOut = false; let spawnCode = null;
     const add = (current, chunk) => { const combined = Buffer.concat([current, Buffer.from(chunk)]); if (combined.length > MAX_PROCESS_OUTPUT) { overflow = true; return combined.subarray(0, MAX_PROCESS_OUTPUT); } return combined; };
     child.stdout.on("data", (chunk) => { stdout = add(stdout, chunk); if (overflow) kill(); });

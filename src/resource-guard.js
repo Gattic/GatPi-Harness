@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { spawn, spawnSync } = require("node:child_process");
+const { WINDOWS, stopProcessTree, treeAlive } = require("./shell-runtime.js");
 const crypto = require("node:crypto");
 const WORKER_ROOT = path.join(os.tmpdir(), `pi-managed-workers-${process.getuid?.() ?? "user"}`);
 let inheritedWorkerBusy = false;
@@ -83,12 +84,16 @@ function processGroupRss(processGroupId, { includeDescendants = false } = {}) {
 }
 
 function processGroupAlive(processGroupId) {
+  // Windows has no process groups; the job tree is identified by its leader pid.
+  if (WINDOWS) return treeAlive(processGroupId);
   return processGroupRss(processGroupId).members > 0;
 }
 
 function ownProcessGroup(child) {
   const pgid = Number(child?.pid);
   if (!Number.isInteger(pgid) || pgid <= 0) throw new Error("owned process group requires a spawned child pid");
+  // Windows stops a job with taskkill /T from the leader pid, so there is no group to verify.
+  if (WINDOWS) return Object.freeze({ [OWNED_GROUP]: true, processGroupId: pgid, startTime: null });
   const identity = processIdentity(pgid);
   if (!identity || identity.processGroupId !== pgid) throw new Error("owned process group requires a detached group-leader child");
   return Object.freeze({ [OWNED_GROUP]: true, processGroupId: pgid, startTime: identity.startTime });
@@ -106,11 +111,21 @@ async function terminateOwnedProcessGroup(ownership, options = {}) {
   const signals = [];
   let termSent = false;
   let killSent = false;
-  try { process.kill(-pgid, "SIGTERM"); termSent = true; signals.push("SIGTERM"); } catch {}
+  if (WINDOWS) {
+    // taskkill has no graceful signal: the whole tree is force-terminated once.
+    const stopped = stopProcessTree(pgid, "SIGKILL");
+    if (stopped.sent) signals.push("SIGKILL");
+    return { processGroupId: pgid, termSent: false, killSent: stopped.sent, signals, exited: stopped.exited, graceMs };
+  }
+  const term = stopProcessTree(pgid, "SIGTERM");
+  termSent = term.sent;
+  if (termSent) signals.push("SIGTERM");
   const deadline = Date.now() + graceMs;
   while (processGroupAlive(pgid) && Date.now() < deadline) await waitDelay(Math.min(pollMs, Math.max(1, deadline - Date.now())));
   if (processGroupAlive(pgid)) {
-    try { process.kill(-pgid, "SIGKILL"); killSent = true; signals.push("SIGKILL"); } catch {}
+    const kill = stopProcessTree(pgid, "SIGKILL");
+    killSent = kill.sent;
+    if (killSent) signals.push("SIGKILL");
   }
   const killDeadline = Date.now() + Math.max(100, pollMs * 4);
   while (processGroupAlive(pgid) && Date.now() < killDeadline) await waitDelay(pollMs);

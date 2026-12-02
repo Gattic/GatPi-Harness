@@ -11,6 +11,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
+const { currentShell, stopProcessTree } = require("./shell-runtime.js");
 const { normalizeTestResult } = require("./test-result-normalizer.js");
 const {
   ownProcessGroup,
@@ -524,9 +525,7 @@ async function execute(command, args, cwd, timeoutMs, env = {}, options = {}) {
       try { child.stderr?.destroy(); } catch {}
     };
     const killTree = (killSignal) => {
-      if (child.pid && process.platform !== "win32") {
-        try { process.kill(-child.pid, killSignal); } catch {}
-      }
+      if (child.pid) stopProcessTree(child.pid, killSignal);
       try { child.kill(killSignal); } catch {}
     };
     const clearTimer = (timer) => { if (timer) clearTimeout(timer); };
@@ -695,7 +694,10 @@ async function executeBuildScript(script, args, cwd, timeoutMs, plan, options = 
       fs.writeFileSync(shim, `#!/bin/sh\nprintf '%s\\n' '${plan.jobs}'\n`, { mode: 0o755 });
       env.PATH = `${shimDir}${path.delimiter}${process.env.PATH || ""}`;
     }
-    return await execute("sh", [script, ...args], cwd, timeoutMs, env, options);
+    // Project build scripts are shell scripts, so the shell comes from Pi. The
+    // script path is passed as an argument, which does not require an exec bit.
+    const shell = options.shell || currentShell();
+    return await execute(shell.shell, [script, ...args], cwd, timeoutMs, env, options);
   } finally {
     if (shimDir) fs.rmSync(shimDir, { recursive: true, force: true });
   }
