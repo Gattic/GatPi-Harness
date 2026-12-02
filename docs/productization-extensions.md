@@ -69,6 +69,7 @@ Commands:
 /doctor-memory
 /doctor-context
 /doctor-extensions
+/doctor-windows
 /doctor-hot-path
 /doctor-export
 /doctor-cleanup-preview
@@ -80,7 +81,9 @@ Commands:
 /harness-metrics [--json]
 ```
 
-Model tool: `runtime_doctor` with operations `summary`, `latency`, `memory`, `context`, `extensions`, `hotPath`, `export`, `cleanupPreview`, `cleanupApply`, `cleanupPolicy`, `cleanupHistory`, `sessionHygiene`, `sessionPermissionsApply`, and `harnessMetrics`. Session archive moves remain manual-command/script only.
+`/doctor-windows` reports Git Bash (Pi's `bash` tool), PowerShell and its CurrentUser execution policy, long-path support, Developer Mode, Windows Terminal, and the WSL distributions that can host contained roles; elsewhere it says the checks do not apply. `formatDoctor` includes the same section, so `/doctor` states it on a Windows machine.
+
+Model tool: `runtime_doctor` with operations `summary`, `latency`, `memory`, `context`, `extensions`, `hotPath`, `export`, `cleanupPreview`, `cleanupApply`, `cleanupPolicy`, `cleanupHistory`, `sessionHygiene`, `sessionPermissionsApply`, `harnessMetrics`, and `windows`. Session archive moves remain manual-command/script only.
 
 `/harness-metrics` (backed by `src/harness-metrics.js`) aggregates the harness's own effectiveness signals from repo-local state: goal success rate from `.pi/goal-state/`, verification run/catch rate from `.pi/verification-center/`, semantic patch outcomes, recall/failure/slow-event activity from recent traces, and learning-loop outcome/pattern/decision accumulation. It is the measurement baseline for deciding which harness features earn further investment.
 
