@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { policyFromEnv, timeoutFor, identityFor, stateFile, readinessStatus, shouldAttempt, recordOutcome } = require("../src/hermes-readiness.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/hermes-readiness.test.js", "symlinks");
 
 const tmp = tmpFixture("pi-hermes-readiness-");
 const bin = path.join(tmp, "hermes");
@@ -35,8 +37,8 @@ const expired = readinessStatus(tmp, { ...options, now: Date.now() + 6000 });
 assert.equal(expired.authReady, false, "old doctor proof must not remain current");
 assert.equal(expired.curationReady, false);
 const file = stateFile(tmp); const text = fs.readFileSync(file, "utf8");
-assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-assert.equal(fs.statSync(path.dirname(file)).mode & 0o777, 0o700);
+assertPrivateMode(file, 0o600);
+assertPrivateMode(path.dirname(file), 0o700);
 assert.doesNotMatch(text, /private-provider-name|private-model-name|prompt text|query|response|\/tmp\//, "shared readiness state is category/hash only");
 const symlinkRepo = path.join(tmp, "symlink-repo"); const outside = path.join(tmp, "outside");
 fs.mkdirSync(path.join(symlinkRepo, ".pi"), { recursive: true }); fs.mkdirSync(outside); fs.symlinkSync(outside, path.join(symlinkRepo, ".pi", "hermes-advisory"), "dir");

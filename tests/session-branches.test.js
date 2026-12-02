@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -17,6 +18,7 @@ const {
   applySnapshotMaintenance,
 } = require("../src/session-branches");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/session-branches.test.js", "symlinks");
 
 (() => {
   const tmp = tmpFixture("pi-branches-");
@@ -31,9 +33,9 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
 
   const main = mgr.createBranch({ type: "verification", name: "main", metadata: { prompt: "PRIVATE_PROMPT", safeKind: "fixture" }, states: { memoryState: { facts: ["base"], transcript: [{ role: "user", content: "PRIVATE_TRANSCRIPT" }], token: "sk-1234567890abcdefghijklmnop" }, contextState: { tokens: 100 }, verifierState: { ok: true, successRate: 1 } } });
   const baseSnapshot = mgr.store.loadSnapshot(main.headSnapshotId);
-  assert.equal(fs.statSync(mgr.store.branchFile(main.id)).mode & 0o777, 0o600, "branch records are private");
-  assert.equal(fs.statSync(path.dirname(mgr.store.branchFile(main.id))).mode & 0o777, 0o700, "branch directories are private");
-  assert.equal(fs.statSync(path.join(mgr.store.snapshotDir(main.headSnapshotId), "snapshot.json")).mode & 0o777, 0o600, "snapshot records are private");
+  assertPrivateMode(mgr.store.branchFile(main.id), 0o600, "branch records are private");
+  assertPrivateMode(path.dirname(mgr.store.branchFile(main.id)), 0o700, "branch directories are private");
+  assertPrivateMode(path.join(mgr.store.snapshotDir(main.headSnapshotId), "snapshot.json"), 0o600, "snapshot records are private");
   assert.equal(baseSnapshot.memoryState.transcript, undefined, "transcript-shaped recovery state is removed");
   assert.doesNotMatch(JSON.stringify(baseSnapshot), /PRIVATE_TRANSCRIPT|sk-1234567890abcdefghijklmnop/, "recovery state redacts transcript and secret material");
   assert(Object.prototype.hasOwnProperty.call(baseSnapshot.filesystemState.files, "src/app.js"));
@@ -128,7 +130,7 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   const maintained = applySnapshotMaintenance(maintenance, { dryRun: false });
   assert.equal(maintained.applied, true);
   assert.equal(fs.existsSync(orphanFile), false);
-  assert.equal(fs.statSync(protectedFile).mode & 0o777, 0o600);
+  assertPrivateMode(protectedFile, 0o600);
   assert(!Object.keys(JSON.parse(fs.readFileSync(protectedFile, "utf8")).filesystemState.files).some((file) => file.startsWith(".pi/")));
 
   const cappedStore = new SnapshotStore(path.join(tmp, ".pi", "capped-branches"), { maxSnapshotBytes: 1024 });

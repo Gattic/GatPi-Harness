@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -162,12 +163,12 @@ function createHermesObsidianAdapter(options) {
 
   const sharedStateFile = path.join(tmp, ".pi", "hermes-advisory", "readiness.json");
   const sharedStateText = fs.readFileSync(sharedStateFile, "utf8");
-  assert.equal(fs.statSync(sharedStateFile).mode & 0o777, 0o600);
+  assertPrivateMode(sharedStateFile, 0o600);
   assert.doesNotMatch(sharedStateText, /SECRET_PROVIDER_TOKEN|Private source body|Reply with exactly|source\.md|fake-provider|fake-model|\/vault/);
   const stateFile = path.join(tmp, ".pi", "obsidian", "state.json");
   const stateText = fs.readFileSync(stateFile, "utf8");
-  assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.dirname(stateFile)).mode & 0o777, 0o700);
+  assertPrivateMode(stateFile, 0o600);
+  assertPrivateMode(path.dirname(stateFile), 0o700);
   assert.doesNotMatch(stateText, /SECRET_PROVIDER_TOKEN|Private source body|Reply with exactly|source\.md|\/vault/);
   const state = JSON.parse(stateText);
   assert.ok(state.events.every((event) => !Object.keys(event).some((key) => /prompt|query|output|response|credential|token|path|vault|source|topic/i.test(key))));

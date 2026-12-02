@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -48,7 +49,7 @@ assert.equal(output.ok, true);
 assert.equal(output.counts.high >= 2, true);
 assert.equal(output.permissionPostureCompliant, true);
 const baselineFile = path.join(cwd, ".pi", "privacy-guard", "privacy-baseline.json");
-assert.equal(fs.statSync(baselineFile).mode & 0o777, 0o600);
+assertPrivateMode(baselineFile, 0o600);
 const written = JSON.parse(fs.readFileSync(baselineFile, "utf8"));
 assert.equal(written.kind, "privacy-baseline");
 assert(written.recordFileHashes.length >= 1);

@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -328,8 +329,8 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   assert.match(skillCandidate.candidateId, /^hermes_skill_/);
   assert.equal(skillCandidate.status, "quarantined");
   assert.equal(fs.existsSync(path.join(skillCandidate.directory, "SKILL.md")), true);
-  assert.equal(fs.statSync(skillCandidate.directory).mode & 0o777, 0o700);
-  assert.equal(fs.statSync(path.join(skillCandidate.directory, "SKILL.md")).mode & 0o777, 0o600);
+  assertPrivateMode(skillCandidate.directory, 0o700);
+  assertPrivateMode(path.join(skillCandidate.directory, "SKILL.md"), 0o600);
   const promotionPreview = draftBoundary.skills.promoteAgentSkill(skillCandidate.candidateId, { apply: false });
   assert.equal(promotionPreview.applied, false);
   assert.throws(() => draftBoundary.skills.promoteAgentSkill(skillCandidate.candidateId, { apply: true, userApproved: false }), (error) => error.code === "HERMES_SKILL_PROMOTION_APPROVAL_REQUIRED");

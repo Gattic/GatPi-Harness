@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -20,6 +21,7 @@ const {
 const { createTestRunner } = require("../src/test-runner.js");
 const { projectPath: codeContextProjectPath } = require("../src/code-context-service.js");
 const { createDocsLookup } = require("../src/docs-lookup.js");
+if (!CAPABILITIES.symlinks) skipFile("tests/project-scope.test.js", "symlinks");
 
 const fixture = tmpFixture("pi-project-scope-");
 const primary = path.join(fixture, "ExampleGame");

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -198,12 +199,12 @@ assert.deepEqual(providerPaused.lifecycleEvents.at(-1), {
 
 const persisted = fs.readFileSync(store.file("stored"), "utf8");
 assert.doesNotMatch(persisted, new RegExp(secret));
-assert.equal(fs.statSync(store.file("stored")).mode & 0o777, 0o600);
+assertPrivateMode(store.file("stored"), 0o600);
 const telemetryText = fs.readFileSync(store.telemetryFile(), "utf8");
 assert.doesNotMatch(telemetryText, new RegExp(secret));
 assert.doesNotMatch(telemetryText, /Implement safely|tests passed/, "lifecycle telemetry must not persist prompts, summaries, or evidence text");
-assert.equal(fs.statSync(store.telemetryFile()).mode & 0o777, 0o600);
-assert.equal(fs.statSync(path.dirname(store.telemetryFile())).mode & 0o777, 0o700, "telemetry directory stays private on disk");
+assertPrivateMode(store.telemetryFile(), 0o600);
+assertPrivateMode(path.dirname(store.telemetryFile()), 0o700, "telemetry directory stays private on disk");
 const telemetryAllowed = new Set(["at", "kind", "operation", "outcome", "loopId", "reasonCode", "source", "status", "verdict", "completionMode", "eligible", "iteration"]);
 assert.ok(store.telemetry().every((event) => Object.keys(event).every((key) => telemetryAllowed.has(key))), "automation telemetry is metadata-only");
 

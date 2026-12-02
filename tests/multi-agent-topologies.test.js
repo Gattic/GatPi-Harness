@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 process.env.PI_ROLE_MUTATION = "isolated";
 
@@ -11,6 +12,7 @@ const { isTopologyImplementationCapable } = require("../src/role-topologies");
 const { applyRoadmapPlan, reconcileRoadmapPlan } = require("../src/roadmap-plan-application");
 const { createRoadmap, getActivePath, getProgress, loadRoadmap, saveRoadmap } = require("../.pi/extensions/roadmap/roadmap-state.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/multi-agent-topologies.test.js", "symlinks");
 
 function findRoadmapById(roadmap, roadmapId) {
   if (!roadmap) return null;
@@ -363,8 +365,8 @@ function findRoadmapById(roadmap, roadmapId) {
   const exportRoot = tmpFixture("pi-topology-export-");
   const exportFile = path.join(exportRoot, "run.json");
   boundary.topologies.exportRun({ runId: mem.runId, file: exportFile });
-  assert.equal(fs.statSync(exportRoot).mode & 0o777, 0o700, "topology export directories are private");
-  assert.equal(fs.statSync(exportFile).mode & 0o777, 0o600, "topology export files are private");
+  assertPrivateMode(exportRoot, 0o700, "topology export directories are private");
+  assertPrivateMode(exportFile, 0o600, "topology export files are private");
   if (process.platform !== "win32") {
     const outsideExport = path.join(exportRoot, "outside.txt");
     const linkedExport = path.join(exportRoot, "linked.json");
@@ -373,7 +375,7 @@ function findRoadmapById(roadmap, roadmapId) {
     fs.symlinkSync(outsideExport, linkedExport);
     assert.throws(() => boundary.topologies.exportRun({ runId: mem.runId, file: linkedExport }), /unsafe|symbolic/i, "topology exports refuse symlink destinations");
     assert.equal(fs.readFileSync(outsideExport, "utf8"), "unchanged");
-    assert.equal(fs.statSync(outsideExport).mode & 0o777, 0o644, "topology export refusal never chmods a symlink target");
+    assertPrivateMode(outsideExport, 0o644, "topology export refusal never chmods a symlink target");
   }
   assert.equal(boundary.topologies.pruneRuns({ topologyId: "memtop", keepRecent: 0 }).pruned, 2, "topology prune removes old run packets");
   assert(boundary.memory.retrieve("Topology fact").entries.length >= 1, "memory write includes persisted provenance");

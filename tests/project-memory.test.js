@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -9,6 +10,7 @@ const { ProjectMemoryAdapter } = require("../src/integration-boundary");
 const { resolveProjectMemoryRollout } = require("../src/project-memory-rollout");
 const { sha256, parseFrontmatter } = require("../src/project-memory-schema");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/project-memory.test.js", "symlinks");
 
 const tmp = tmpFixture("project-memory-");
 const cwd = path.join(tmp, "repo"); const vault = path.join(tmp, "vault");
@@ -21,8 +23,8 @@ const saved = store.upsert({ kind: "decision", title: "Canonical project memory"
 assert.equal(saved.outcome, "saved");
 assert.equal(fs.existsSync(staleLock), false, "orphaned process locks are recovered without weakening live-lock exclusion");
 assert.equal(saved.applied, true);
-assert.equal(fs.statSync(store.notePath("decision")).mode & 0o777, 0o600);
-assert.equal(fs.statSync(path.dirname(store.notePath("decision"))).mode & 0o777, 0o700);
+assertPrivateMode(store.notePath("decision"), 0o600);
+assertPrivateMode(path.dirname(store.notePath("decision")), 0o700);
 assert.equal(store.readKind("decision").entries.length, 1);
 assert.equal(store.readKind("current").entries.length, 1, "Current.md is a generated projection");
 
@@ -66,7 +68,7 @@ assert.equal(recalled.git.sourceKind, "current-git");
 const compiler = new ProjectMemoryRecall({ cwd, store, now: () => now });
 const cache = compiler.compile({ apply: true });
 assert.equal(cache.sourceKind, "compiled-cache");
-assert.equal(fs.statSync(path.join(cwd, ".pi", "project-memory", "compiled-cache.json")).mode & 0o777, 0o600);
+assertPrivateMode(path.join(cwd, ".pi", "project-memory", "compiled-cache.json"), 0o600);
 const cachedRecall = compiler.recall("canonical authoritative Obsidian", { limit: 3, cacheOnly: true });
 assert.equal(cachedRecall.sourceKind, "compiled-cache");
 assert.equal(cachedRecall.cacheSourceMatch, true);

@@ -1,10 +1,12 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { CompoundingEffectivenessAdapter, assertMetadataOnly } = require("../src/compounding-effectiveness");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/compounding-effectiveness.test.js", "symlinks");
 
 const cwd = tmpFixture("compounding-effectiveness-");
 const sourceHash = `sha256:${"a".repeat(64)}`;
@@ -75,7 +77,7 @@ assert.equal(written.evidenceClassCounts.synthetic, 1);
 assert.equal(written.metrics.skills.failureLearning.postMitigationSuccess.value, 1);
 assert.equal(adapter.generate({ write: false, gateEvidence: { C0: { ok: true, evidenceClass: "deterministic", evidenceIds: ["evidence-missing"] } } }).gates.C0.reasonCode, "evidence-not-found");
 assert.equal(written.storage.private, true);
-assert.equal(fs.statSync(path.join(cwd, written.storage.relativeLocation)).mode & 0o777, 0o600);
+assertPrivateMode(path.join(cwd, written.storage.relativeLocation), 0o600);
 assert.equal(adapter.status().latest.decision, "no-go-deferred");
 
 const cohortId = "exp-memory-learning-compounding-efficacy-field";

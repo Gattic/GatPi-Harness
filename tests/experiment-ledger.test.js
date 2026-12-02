@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -30,8 +31,8 @@ assert.equal(opened.schemaVersion, EXPERIMENT_SCHEMA_VERSION);
 assert.equal(opened.bars.length, 2);
 const ledgerDir = path.join(tmp, ".pi", "experiment-ledger");
 const ledgerFile = path.join(ledgerDir, `${opened.experimentId}.json`);
-assert.equal(fs.statSync(ledgerDir).mode & 0o777, 0o700);
-assert.equal(fs.statSync(ledgerFile).mode & 0o777, 0o600);
+assertPrivateMode(ledgerDir, 0o700);
+assertPrivateMode(ledgerFile, 0o600);
 assert.equal(opened.arms.length, 2);
 assert.equal(opened.status, "open");
 

@@ -1,4 +1,5 @@
 "use strict";
+const { assertNoGroupAccess } = require("./helpers/capabilities");
 
 // Pi's harness tools as an ACP model reaches them: an MCP server whose stdio
 // process only relays to a socket in Pi's process. The tests start the real
@@ -157,7 +158,7 @@ async function toolServerTests() {
   const socketPath = entry.args.at(-1);
   const socketDirectory = process.platform === "win32" ? null : path.dirname(socketPath);
   if (process.platform === "win32") assert.match(socketPath, /^\\\\\.\\pipe\\pi-acp-tools-/, "Windows serves a named pipe");
-  else assert.equal(fs.statSync(socketDirectory).mode & 0o077, 0, "the socket is reachable by this user only");
+  else assertNoGroupAccess(socketDirectory, "the socket is reachable by this user only");
 
   const client = connect(entry);
 

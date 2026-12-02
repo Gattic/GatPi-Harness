@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -43,8 +44,8 @@ try {
   assert.equal(state.diagnosticSeenFingerprints.length, 1);
   assert.match(state.diagnosticSeenFingerprints[0], /^sha256:[a-f0-9]{64}$/);
   assert.doesNotMatch(JSON.stringify(state), /PRIVATE_SENTINEL|Verify changes|canonical memory writes/);
-  assert.equal(fs.statSync(stateFile).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assertPrivateMode(stateFile, 0o600);
+  assertPrivateMode(file, 0o600);
   const { buildLoopOutcomePacket, sha256 } = require("../src/execution-outcome");
   const packet = buildLoopOutcomePacket({ runId: "loop_diagnostic", sourceSchemaVersion: 3, sourceRecord: { id: "loop_diagnostic", status: "completed" }, terminalState: "completed", taskHash: sha256("private task"), evidenceRefs: ["evidence_fixture"], producerVersion: "fixture", projectKeyHash: sha256("project"), settledAt: new Date().toISOString() });
   pipeline.captureExecutionReference(packet);
@@ -123,6 +124,6 @@ try {
   const manyKeys = resolveDiagnosticReview({ stateDir: reviewState, keys: Array.from({ length: 200 }, (_, n) => `history|bulk-${n}|sha256:${n}`) });
   assert.equal(manyKeys.outcome, "preview");
   assert.equal(manyKeys.unknownKeys.length, 50, "the key list is capped before it is compared");
-  assert.equal(fs.statSync(reviewFile).mode & 0o777, 0o600, "resolution rows keep the diagnostics file private");
+  assertPrivateMode(reviewFile, 0o600, "resolution rows keep the diagnostics file private");
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
 console.log("project memory diagnostic tests passed");

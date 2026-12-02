@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { securityCheckpointPlan, runSecurityCheckpoint, securityCheckpointSummary } = require("../src/security-checkpoint");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/security-checkpoint.test.js", "symlinks");
 
 const root = tmpFixture("pi-security-checkpoint-");
 const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), text); };

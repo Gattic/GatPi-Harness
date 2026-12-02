@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
@@ -7,6 +8,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { Worker } = require("node:worker_threads");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/lsp-fallback.test.js", "symlinks");
 
 function fixture(t) {
   const root = tmpFixture("pi-lsp-fallback-");

@@ -1,3 +1,5 @@
+import { CAPABILITIES, skipFile  } from "./helpers/capabilities.js";
+if (!CAPABILITIES.symlinks) skipFile("tests/pi-drift-check-script.test.js", "symlinks");
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";

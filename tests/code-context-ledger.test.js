@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertNoGroupAccess } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -25,7 +26,7 @@ const cache = new CodeContentCache(tmp, { maxExtractBytes: 512, maxObjectBytes: 
 const cached = cache.put({ projectId: "project", revision: "r1", configuration: "Debug", path: "src/a.js", range: { startLine: 1, endLine: 1 }, detail: "body", contentHash: dirty.contentHash, extract: "x".repeat(800), explicitBody: false });
 assert.equal(cached.truncated, true);
 assert.ok(cached.bytes <= 512);
-assert.equal(fs.statSync(cache.objectFile(cached.contentRef)).mode & 0o077, 0);
+assertNoGroupAccess(cache.objectFile(cached.contentRef));
 
 const ledger = new CodeContextLedger(tmp, { projectId: "project", sessionId: "session-1", stateRoot: cache.root });
 const scope = { revision: "r1", configuration: "Debug", path: "src/a.js", range: { startLine: 1, endLine: 1 }, symbolId: "a", detail: "body", contentHash: dirty.contentHash };

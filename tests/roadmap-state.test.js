@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -67,8 +68,8 @@ assert.ok(roadmap.items[3].notes.includes("linked manually"));
 const saved = saveRoadmap(tmp, roadmap);
 assert.equal(fs.existsSync(stateFile(tmp)), true, "state should be durable JSON");
 assert.equal(loadRoadmap(tmp).id, saved.id);
-assert.equal(fs.statSync(path.dirname(stateFile(tmp))).mode & 0o777, 0o700);
-assert.equal(fs.statSync(stateFile(tmp)).mode & 0o777, 0o600);
+assertPrivateMode(path.dirname(stateFile(tmp)), 0o700);
+assertPrivateMode(stateFile(tmp), 0o600);
 assert.match(formatRoadmapText(saved), /Hybrid roadmap/);
 assert.ok(formatWidgetLines(saved).some((line) => line.includes("Document commands")));
 

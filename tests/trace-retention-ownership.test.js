@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -6,6 +7,7 @@ const { FileTraceStorage } = require("../src/trace-observability");
 const { retainTraceFiles, traceProjectPrefix, headroomTarget } = require("../src/trace-retention");
 const { openThread, recordAttempt } = require("../src/debug-ledger");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/trace-retention-ownership.test.js", "symlinks");
 const root = tmpFixture("pi-trace-ownership-");
 const shared = path.join(root, "shared");
 const a = path.join(root, "project-a"), b = path.join(root, "project-b");

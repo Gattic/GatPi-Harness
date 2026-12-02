@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -9,6 +10,7 @@ const { getBuiltInRoleTopology, validateRoleAwareTopology } = require("../src/ro
 const { SubagentTopologyExecutor, validateSimpleSchema } = require("../src/multi-agent-topologies.js");
 const { validateRoleSubmission, createRoleResultEnvelope, SKILL_INTAKE_READ_OUTPUT_SCHEMA } = require("../src/role-result-schemas.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/skill-intake.test.js", "symlinks");
 
 function tempDir() { return tmpFixture("pi-skill-intake-"); }
 function writeJson(file, value) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`); }

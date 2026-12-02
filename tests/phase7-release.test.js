@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -77,7 +78,7 @@ assert.equal(snapshot.cwd, undefined);
 assert.ok(snapshot.roots.every((row) => !Object.hasOwn(row, "root")));
 assert.ok(snapshot.extensions.every((row) => !Object.hasOwn(row, "file") && !Object.hasOwn(row, "relativeFile") && !Object.hasOwn(row, "imports")));
 assert.ok(!fs.readFileSync(snapshotOutput, "utf8").includes(root), "registry snapshot must not persist repository paths");
-assert.equal(fs.statSync(snapshotOutput).mode & 0o777, 0o600);
+assertPrivateMode(snapshotOutput, 0o600);
 const sessions = path.join(tmp, "sessions");
 fs.mkdirSync(sessions);
 const at = "2026-07-26T01:00:00Z";
@@ -115,7 +116,7 @@ assert.equal(audit.cohort.sourceVersion, "source-v1");
 assert.equal(audit.cohort.configVersion, "config-v1");
 assert.equal(audit.cohort.observedInteractiveDays, 0);
 assert.equal(audit.cohort.eligibleForFourteenDayDecision, false, "elapsed wall-clock time without 14 observed interactive days is insufficient");
-assert.equal(fs.statSync(output).mode & 0o777, 0o600);
+assertPrivateMode(output, 0o600);
 const persisted = fs.readFileSync(output, "utf8");
 for (const forbidden of ["PRIVATE_CURRENT_PROMPT", "PRIVATE_ARGUMENT", "PRIVATE_OUTPUT", "/private/root", "/private/current", "ext/index.ts"]) assert.ok(!persisted.includes(forbidden), `audit must not persist ${forbidden}`);
 const unmatchedOutput = path.join(tmp, "audit", "unmatched.json");

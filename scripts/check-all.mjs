@@ -9,18 +9,28 @@ import { fail, repoRoot } from "./lib/harness.mjs";
 
 const TIMEOUT_MS = Number(process.env.PI_TEST_FILE_TIMEOUT ?? 600) * 1000;
 
+// A test that lacks a capability or dependency prints "skipped (…)". The count is
+// reported per environment so a platform cannot quietly lose coverage.
+const SKIP_PATTERN = /\bskipped \(/;
+
 /** One test file, bounded: a file that hangs fails the run instead of stopping it. */
 function runTest(file) {
-	const result = spawnSync(process.execPath, [file], { cwd: repoRoot, stdio: "inherit", timeout: TIMEOUT_MS, killSignal: "SIGTERM" });
+	const result = spawnSync(process.execPath, [file], { cwd: repoRoot, stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", timeout: TIMEOUT_MS, killSignal: "SIGTERM", maxBuffer: 64 * 1024 * 1024 });
+	if (result.stdout) process.stdout.write(result.stdout);
+	if (result.stderr) process.stderr.write(result.stderr);
 	if (result.error?.code === "ETIMEDOUT") {
 		console.error(`TIMEOUT ${file} after ${TIMEOUT_MS / 1000} s`);
 		return false;
+	}
+	for (const line of `${result.stdout || ""}${result.stderr || ""}`.split(/\r?\n/)) {
+		if (SKIP_PATTERN.test(line)) skips.push(`${file}: ${line.trim()}`);
 	}
 	return result.status === 0;
 }
 
 const tests = readdirSync(join(repoRoot, "tests")).filter((name) => name.endsWith(".test.js")).sort();
 let failures = 0;
+const skips = [];
 for (const name of tests) {
 	const file = join("tests", name);
 	console.log(`== ${file}`);
@@ -28,6 +38,11 @@ for (const name of tests) {
 		console.log(`FAIL ${file}`);
 		failures++;
 	}
+}
+
+if (skips.length) {
+	console.log(`== skipped: ${skips.length} (${process.platform})`);
+	for (const entry of skips) console.log(`  ${entry}`);
 }
 
 console.log("== scripts/check-hermes-static.mjs");

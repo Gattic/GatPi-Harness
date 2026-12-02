@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 // Antigravity ACP runtime, credential and provider tests. Every download,
 // process and network call is mocked; the real 1.5.2 archive is never fetched
@@ -375,7 +376,7 @@ async function main() {
       JSON.parse(fs.readFileSync(ensureSettingsPath, "utf8")).auth.type,
       "oauth-personal",
     );
-    assert.equal(fs.statSync(ensureSettingsPath).mode & 0o777, 0o600);
+    assertPrivateMode(ensureSettingsPath, 0o600);
     fs.writeFileSync(
       ensureSettingsPath,
       JSON.stringify({ auth: { type: "oauth-personal" }, keep: true }),

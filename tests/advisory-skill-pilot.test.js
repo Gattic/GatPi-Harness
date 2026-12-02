@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -101,7 +102,7 @@ try {
   assert.equal(fs.readFileSync(legacyFile, "utf8"), legacyBytes, "historical labels and bytes stay untouched");
   const serialized = fs.readFileSync(path.join(root, ".pi/advisory-skill-pilot/machine-pilot.json"), "utf8");
   for (const secret of [request.prompt, request.sessionId, root, "OLD_PRIVATE_PROMPT", "NEVER_PERSIST_REASONING"]) assert(!serialized.includes(secret));
-  assert.equal(fs.statSync(path.join(root, ".pi/advisory-skill-pilot/machine-pilot.json")).mode & 0o777, 0o600);
+  assertPrivateMode(path.join(root, ".pi/advisory-skill-pilot/machine-pilot.json"), 0o600);
 
   const start = Date.parse("2026-01-01T00:00:00Z");
   const cases = Array.from({ length: 120 }, (_, i) => ({ caseId: `synthetic-${i}`, sessionIdHash: hash(i), arm: i % 2 ? "candidate" : "control", startedAt: new Date(start + Math.floor(i / 4) * 86400000).toISOString(), status: "settled", delivered: Boolean(i % 2), assessment: { status: i % 2 ? "resolved" : "inconclusive" }, metrics: { latencyMs: 100, modelCalls: 1, toolCalls: 1, contextAdded: 100 } }));

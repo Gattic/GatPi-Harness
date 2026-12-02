@@ -1,8 +1,10 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/policy-directory-approvals.test.js", "symlinks");
 const fixture = tmpFixture("pi-directory-approvals-");
 const previousHome = process.env.HOME;
 try {

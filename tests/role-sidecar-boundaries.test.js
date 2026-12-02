@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -12,6 +13,7 @@ const { validateRpcCompletion } = require("../src/subagent-result-validator");
 const piRoot = fs.realpathSync(path.join(execFileSync("npm", ["root", "-g"], { encoding: "utf8" }).trim(), "@earendil-works/pi-coding-agent"));
 const jitiModule = require(require.resolve("jiti", { paths: [piRoot] }));
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/role-sidecar-boundaries.test.js", "symlinks");
 const extensionFile = path.resolve(__dirname, "../extensions/role-sidecar/index.ts");
 const jiti = (jitiModule.createJiti || jitiModule)(extensionFile, {
   interopDefault: true,

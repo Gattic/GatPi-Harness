@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 // The private-state rule: links and non-files are refused, modes are enforced
 // only where they exist, and durable Windows state must sit under the profile
@@ -11,6 +12,7 @@ const { DIRECTORY_MODE, FILE_MODE, applyPrivateMode, assertPrivateStateRoot, pri
 const { homeDir } = require("../src/platform-paths.js");
 const { FileIntegrationStorage } = require("../src/file-integration-storage.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/private-state.test.js", "symlinks");
 
 const WINDOWS = process.platform === "win32";
 const cwd = tmpFixture("pi-private-state-");

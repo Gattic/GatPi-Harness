@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -8,6 +9,7 @@ const { execFileSync, spawnSync } = require("node:child_process");
 const { mock } = require("node:test");
 const { freshness, recordSyncState, toolMutationSnapshot, createCodegraphAdapter, codegraphProjectSnapshot, codegraphAffectedTests } = require("../src/codegraph-adapter.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/codegraph-worktrees.test.js", "symlinks");
 
 const sandbox = tmpFixture("pi-codegraph-worktrees-");
 const repo = path.join(sandbox, "repo");

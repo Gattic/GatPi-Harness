@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -130,7 +131,7 @@ assert.equal(coldReload.configReadiness.cached, true, "negative config readiness
 assert.equal(fs.readFileSync(probeLog, "utf8").trim().split(/\n+/).length, 1);
 const readinessStateFile = path.join(tmp, ".pi", "semgrep", "config-readiness.json");
 const readinessStateText = fs.readFileSync(readinessStateFile, "utf8");
-assert.equal(fs.statSync(readinessStateFile).mode & 0o777, 0o600);
+assertPrivateMode(readinessStateFile, 0o600);
 assert.doesNotMatch(readinessStateText, /p\/cpp|registry config not found|--config|\/tmp\//, "persistent config readiness stores only hashed config identity and bounded categories");
 const degraded = semgrepCodegraphAdvisory(tmp, ["src/foo.js"], { bin: unavailableSemgrep, config: "p/cpp", codegraphBin: fakeCodegraph, timeoutMs: 1000, codegraphTimeoutMs: 1000 });
 assert.equal(degraded.semgrep.ok, false);
@@ -189,7 +190,7 @@ assert.equal(reliability.infrastructureErrorRate, 0);
 assert.equal(reliability.verdict, "pass");
 const reliabilityFile = path.join(tmp, ".pi", "semgrep", "reliability.json");
 const reliabilityText = fs.readFileSync(reliabilityFile, "utf8");
-assert.equal(fs.statSync(reliabilityFile).mode & 0o777, 0o600);
+assertPrivateMode(reliabilityFile, 0o600);
 assert.doesNotMatch(reliabilityText, /p\/default|src\/foo|js\.finding|engine crashed|\/tmp\//, "reliability state stores aggregate categories and hashes only");
 
 const missingLocal = semgrepConfigReadiness(tmp, { bin: unavailableSemgrep, config: "./missing-rules.yml", metrics: "off", forceConfigProbe: true });

@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -109,7 +110,7 @@ try {
   assert.equal(report.projects[0].totals.saved, 4);
   assert.equal(report.projects[0].totals.skipped, 1, "secret-bearing section is rejected");
   assert.equal(report.projects[0].totals.droppedTransient, 2);
-  assert.equal(fs.statSync(reportFile).mode & 0o777, 0o600);
+  assertPrivateMode(reportFile, 0o600);
 
   const beforeRerun = {
     constraints: revisionOf(constraintsFile),

@@ -1,5 +1,10 @@
 "use strict";
 const assert = require("node:assert/strict");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+
+// The fixtures are POSIX shell scripts executed through their shebang, which
+// Windows cannot run; hermes-client itself is exercised where they can.
+if (process.platform === "win32") skipFile("tests/hermes-client.test.js", "POSIX shell fixtures");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -102,8 +107,12 @@ assert.doesNotMatch(formatHermesCommand("hermes", ["--provider", "private-provid
       return require("node:child_process").execFileSync("pgrep", ["-fx", `sleep ${marker}`], { encoding: "utf8" }).trim();
     } catch { return ""; }
   };
-  const leftover = survivors(wedgeMarker);
-  assert.equal(leftover, "", `no orphaned grandchildren may survive the deadline, found pids: ${leftover}`);
+  if (CAPABILITIES.pgrep) {
+    const leftover = survivors(wedgeMarker);
+    assert.equal(leftover, "", `no orphaned grandchildren may survive the deadline, found pids: ${leftover}`);
+  } else {
+    console.log("hermes-client orphan check skipped (pgrep unavailable)");
+  }
 
   // Aborting an in-flight call (headless shutdown path) must also kill the
   // whole group, not just the direct child.

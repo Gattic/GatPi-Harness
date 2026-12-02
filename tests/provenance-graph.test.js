@@ -1,10 +1,12 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { ProvenanceGraphAdapter, assertMetadataOnly } = require("../src/provenance-graph");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/provenance-graph.test.js", "symlinks");
 
 const cwd = tmpFixture("provenance-graph-");
 const sourceHash = `sha256:${"a".repeat(64)}`;
@@ -73,7 +75,7 @@ assert.equal(bounded.coverage.nodeTruncated, true);
 assert.throws(() => adapter.export({}, { fileName: "graph.json" }), /explicit current-user request/);
 const exported = adapter.export({ seedIds: ["execout-one"], depth: 1 }, { explicit: true, fileName: "graph.json" });
 assert.equal(exported.private, true);
-assert.equal(fs.statSync(path.join(cwd, exported.relativePath)).mode & 0o777, 0o600);
+assertPrivateMode(path.join(cwd, exported.relativePath), 0o600);
 assert.equal(JSON.stringify(JSON.parse(fs.readFileSync(path.join(cwd, exported.relativePath), "utf8"))).includes(cwd), false);
 
 const degraded = new ProvenanceGraphAdapter({ cwd, evidence: { provenanceRecords: () => { throw Object.assign(new Error("offline"), { code: "EVIDENCE_OFFLINE" }); } } }).build({ maxNodes: 10, maxEdges: 10 });

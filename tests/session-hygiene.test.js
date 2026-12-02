@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -16,6 +17,7 @@ const {
 } = require("../src/session-hygiene");
 const { parseDuration, parseArgs, validateOptions } = require("../scripts/session-hygiene");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/session-hygiene.test.js", "symlinks");
 
 function writeSession(file, cwd, id, options = {}) {
   const dir = path.dirname(file);
@@ -76,7 +78,7 @@ function writeSession(file, cwd, id, options = {}) {
   const missingPreview = applySessionPermissions(safePlan, { dryRun: false, previewPath: path.join(tmp, "missing-preview.json") });
   assert.equal(missingPreview.changed.length, 0);
   assert.equal(missingPreview.errors[0].code, "preview-mismatch", "permission apply requires a matching prior preview");
-  assert.equal(fs.statSync(oneShotFile).mode & 0o777, 0o644);
+  assertPrivateMode(oneShotFile, 0o644);
   const preview = applySessionPermissions(safePlan, { dryRun: true });
   assert(preview.changedCount > 0);
   assert.deepEqual(preview.changed, [], "aggregate preview does not return per-session identifiers");
@@ -85,24 +87,24 @@ function writeSession(file, cwd, id, options = {}) {
   assert.equal(fs.existsSync(safePlan.migration.previewPath), false, "ordinary preview leaves runtime state byte-identical");
   const persistedPreview = applySessionPermissions(safePlan, { dryRun: true, writePreview: true });
   assert.equal(persistedPreview.preview.persisted, true);
-  assert.equal(fs.statSync(safePlan.migration.previewPath).mode & 0o777, 0o600, "explicit aggregate permission preview is private");
+  assertPrivateMode(safePlan.migration.previewPath, 0o600, "explicit aggregate permission preview is private");
   const previewText = fs.readFileSync(safePlan.migration.previewPath, "utf8");
   assert.doesNotMatch(previewText, new RegExp(tmp.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "preview persists no raw paths");
   assert.doesNotMatch(previewText, /active-session|one-shot-session|temp-session/, "preview persists no session IDs");
-  assert.equal(fs.statSync(oneShotFile).mode & 0o777, 0o644, "permission preview is non-mutating");
+  assertPrivateMode(oneShotFile, 0o644, "permission preview is non-mutating");
   const hardened = applySessionPermissions(safePlan, { dryRun: false });
   assert.equal(hardened.errors.length, 0);
-  assert.equal(fs.statSync(oneShotFile).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(path.dirname(oneShotFile)).mode & 0o777, 0o700);
+  assertPrivateMode(oneShotFile, 0o600);
+  assertPrivateMode(path.dirname(oneShotFile), 0o700);
   assert.equal(hardened.migrationCompleted, true);
-  assert.equal(fs.statSync(migrationMarker).mode & 0o777, 0o600, "the one-time migration marker is private");
+  assertPrivateMode(migrationMarker, 0o600, "the one-time migration marker is private");
   const repeated = planSessionHygiene({ root, archiveRoot, migrationMarker, activeSessionFile: activeFile, tempRoot: classifiedTempRoot });
   assert.equal(repeated.migration.alreadyApplied, true);
   assert.equal(repeated.permissionChanges.length, 0, "a completed migration plans nothing when every non-excluded entry is already private");
 
   fs.chmodSync(activeFile, 0o644);
   assert.equal(hardenActiveSessionFile(activeFile).changed, true);
-  assert.equal(fs.statSync(activeFile).mode & 0o777, 0o600, "active sessions are hardened immediately");
+  assertPrivateMode(activeFile, 0o600, "active sessions are hardened immediately");
   const afterPosture = sessionPermissionPosture({ root });
   assert.equal(afterPosture.nonPrivateFiles, 0);
   assert.equal(afterPosture.nonPrivateDirectories, 0);
@@ -116,10 +118,10 @@ function writeSession(file, cwd, id, options = {}) {
   assert.equal(archived.moved.length, 1);
   assert(!fs.existsSync(tempFile));
   assert(fs.existsSync(archived.manifestPath));
-  assert.equal(fs.statSync(archived.manifestPath).mode & 0o777, 0o600);
+  assertPrivateMode(archived.manifestPath, 0o600);
   const archivedFile = path.join(archiveRoot, archived.moved[0].destinationRelativePath);
   assert(fs.existsSync(archivedFile));
-  assert.equal(fs.statSync(archivedFile).mode & 0o777, 0o600);
+  assertPrivateMode(archivedFile, 0o600);
 
   assert.throws(() => planSessionHygiene({ root, archiveRoot, includeOneShot: true }), /explicit projectCwd/, "one-shot selection cannot be enabled globally");
   assert.throws(() => planSessionHygiene({ root, archiveRoot: path.join(root, "archive") }), /outside the active session root/, "archive output cannot be nested beneath live sessions");
@@ -178,7 +180,7 @@ function writeSession(file, cwd, id, options = {}) {
   fs.renameSync(replacement, file);
   const swapped = applySessionPermissions(plan, { dryRun: false });
   assert(swapped.errors.some((item) => item.code === "path-changed-since-preview"), "permission apply refuses same-type inode swaps");
-  assert.equal(fs.statSync(file).mode & 0o777, 0o644);
+  assertPrivateMode(file, 0o644);
   assert.equal(fs.existsSync(marker), false, "a failed migration does not write its completion marker");
 
   const bounded = planSessionHygiene({ root, archiveRoot, migrationMarker: marker, maxFiles: 1, maxEntries: 1 });
@@ -192,7 +194,7 @@ function writeSession(file, cwd, id, options = {}) {
   fs.symlinkSync(outside, activeLink);
   const activeResult = hardenActiveSessionFile(activeLink);
   assert.match(activeResult.error, /symbolic link|symlink/i);
-  assert.equal(fs.statSync(outside).mode & 0o777, 0o644, "active-session fallback never chmods a symlink target");
+  assertPrivateMode(outside, 0o644, "active-session fallback never chmods a symlink target");
 })();
 
 (() => {
@@ -211,7 +213,7 @@ function writeSession(file, cwd, id, options = {}) {
   const result = archiveSessionCandidates(plan, { dryRun: false, batchId: "symlink-swap" });
   assert.equal(result.moved.length, 0);
   assert.match(result.errors[0].error, /real file|symbolic|identity/i, "archive apply refuses symlink swaps");
-  assert.equal(fs.statSync(outside).mode & 0o777, 0o644, "archive refusal never chmods a symlink target");
+  assertPrivateMode(outside, 0o644, "archive refusal never chmods a symlink target");
   assert.equal(fs.lstatSync(candidate).isSymbolicLink(), true);
 })();
 
@@ -234,7 +236,7 @@ function writeSession(file, cwd, id, options = {}) {
   const initialApplied = applySessionPermissions(initial, { dryRun: false });
   assert.equal(initialApplied.errors.length, 0);
   assert.equal(initialApplied.migrationCompleted, true);
-  assert.equal(fs.statSync(first).mode & 0o777, 0o600);
+  assertPrivateMode(first, 0o600);
   assert.equal(fs.existsSync(marker), true, "the migration records completion");
 
   const late = path.join(root, "--project--", "late.jsonl");
@@ -252,7 +254,7 @@ function writeSession(file, cwd, id, options = {}) {
   const lateApplied = applySessionPermissions(latePlan, { dryRun: false });
   assert.equal(lateApplied.errors.length, 0);
   assert.equal(lateApplied.changedCount, latePlan.permissionChanges.length);
-  assert.equal(fs.statSync(late).mode & 0o777, 0o600, "the late session file is hardened");
+  assertPrivateMode(late, 0o600, "the late session file is hardened");
 
   const posture = sessionPermissionPosture({ root });
   assert.equal(posture.nonPrivateFiles, 0);

@@ -1,4 +1,5 @@
 "use strict";
+const { assertPrivateMode } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -59,8 +60,8 @@ const miss = recallFixes(cwd, "npm ERR peer dependency conflict react@19", { exp
 assert.equal(miss.matches.length, 0);
 assert.equal(fixRecallEffectiveness(cwd).knownMisses, 1, "known-thread misses and zero matches are measured");
 assert.match(formatRecall(miss), /no similar/i);
-assert.equal(fs.statSync(path.join(cwd, ".pi", "fix-recall")).mode & 0o777, 0o700);
-assert.equal(fs.statSync(path.join(cwd, ".pi", "fix-recall", "retrievals.jsonl")).mode & 0o777, 0o600);
+assertPrivateMode(path.join(cwd, ".pi", "fix-recall"), 0o700);
+assertPrivateMode(path.join(cwd, ".pi", "fix-recall", "retrievals.jsonl"), 0o600);
 
 const pureCwd = tmpFixture("pi-fix-recall-pure-");
 const pure = recallFixes(pureCwd, "unrecorded synthetic miss", { record: false });

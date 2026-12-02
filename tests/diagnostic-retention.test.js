@@ -1,4 +1,5 @@
 "use strict";
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -8,6 +9,7 @@ const { retainTraceFiles } = require("../src/trace-retention");
 const { FileTraceStorage, TraceRuntime } = require("../src/trace-observability");
 const { MetricsPersistence } = require("../src/entropy-monitor");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/diagnostic-retention.test.js", "symlinks");
 const root = tmpFixture("pi-diagnostic-retention-");
 const now = Date.now();
 const old = new Date(now - 30 * 86400000);
@@ -20,7 +22,7 @@ try {
   assert(rows.length <= policy.maxRecords);
   assert.equal(rows.at(-1).n, 199);
   assert.equal(rows.at(-1).text, "ü".repeat(90));
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assertPrivateMode(file, 0o600);
   assert.equal(pruneDiagnosticJsonl(file, policy, { now: now + 2 * 86400000 }).records, 0);
   assert.equal(fs.statSync(file).size, 0);
   // An oversized pre-upgrade stream is trimmed with bounded reads, not parsed whole.
@@ -55,7 +57,7 @@ try {
   const linked = path.join(root, "linked.jsonl"); fs.symlinkSync(outside, linked);
   assert.throws(() => appendBoundedJsonl(linked, { n: 1 }, policy, now), /real file/);
   assert.equal(fs.readFileSync(outside, "utf8"), "preserve");
-  assert.equal(fs.statSync(outside).mode & 0o777, 0o644);
+  assertPrivateMode(outside, 0o644);
 
   const storageRoot = path.join(root, "storage"); const storage = new FileIntegrationStorage(storageRoot);
   storage.appendJsonl("entropy/events", { at: old.getTime(), type: "old-event" });
@@ -92,9 +94,9 @@ try {
   assert.equal(cleaned.overBudget, false);
   assert(fs.existsSync(active.path()), "a live owner protects even an old active file");
   assert(fs.existsSync(pinned)); assert(fs.existsSync(path.join(traces, "unrelated.md")));
-  assert.equal(fs.statSync(active.path()).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(pinned).mode & 0o777, 0o600);
-  assert.equal(fs.statSync(outside).mode & 0o777, 0o644);
+  assertPrivateMode(active.path(), 0o600);
+  assertPrivateMode(pinned, 0o600);
+  assertPrivateMode(outside, 0o644);
   active.write({ name: "session_shutdown" }); active.close(); active.close();
   assert(!fs.readdirSync(traces).some((name) => name.startsWith(".active-")), "shutdown releases the lease");
   assert.throws(() => active.write({ name: "late" }), /closed/);

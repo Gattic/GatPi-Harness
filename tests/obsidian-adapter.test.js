@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 "use strict";
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -14,6 +15,7 @@ const {
 } = require("../src/obsidian-adapter.js");
 const { HermesAdvisoryAdapter } = require("../src/integration-boundary.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+if (!CAPABILITIES.symlinks) skipFile("tests/obsidian-adapter.test.js", "symlinks");
 
 const tmp = tmpFixture("pi-obsidian-test-");
 const cwd = path.join(tmp, "repo");
