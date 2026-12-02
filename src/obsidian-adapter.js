@@ -7,6 +7,7 @@ const path = require("node:path");
 const { homeDir, expandHome } = require("./platform-paths");
 const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
+const { processesByName } = require("./process-data.js");
 const hermesReadiness = require("./hermes-readiness.js");
 const { scanMemoryContent, assertMemoryContentSafe } = require("./memory-content-scanner.js");
 const { projectIdentity } = require("./project-identity.js");
@@ -404,9 +405,8 @@ function desktopOpenReadiness(binary, options = {}) {
   if (typeof options.desktopOpen === "boolean") return { status: options.desktopOpen ? "open" : "not-running", ready: options.desktopOpen, method: "override" };
   if (!binary?.found) return { status: "unavailable", ready: false, method: "binary-missing" };
   const processName = path.basename(binary.path || binary.bin || "obsidian").replace(/\.(?:appimage|exe)$/i, "");
-  const probe = spawnSync("pgrep", ["-x", processName], { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] });
-  if (probe.error?.code === "ENOENT") return { status: "unknown", ready: false, method: "pgrep-unavailable" };
-  return { status: probe.status === 0 ? "open" : "not-running", ready: probe.status === 0, method: "pgrep" };
+  const pids = processesByName(processName);
+  return { status: pids.length ? "open" : "not-running", ready: pids.length > 0, method: "process-name" };
 }
 function hermesLocalReadiness(config = configFromEnv(), options = {}) {
   const executable = executableInfo(config.hermesBin);

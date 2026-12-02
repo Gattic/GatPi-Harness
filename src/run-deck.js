@@ -13,7 +13,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
-const { execFileSync } = require("node:child_process");
+const { findProcesses } = require("./process-data.js");
 const { startJob, jobStatus } = require("./bg-jobs.js");
 const { treeAlive } = require("./shell-runtime.js");
 const { emptyUsage, writePrivateJson, recordManagedProcessEvent, managedEvidenceFreshness, treeFingerprintSummary } = require("./managed-process-metrics.js");
@@ -122,11 +122,7 @@ function pidAlive(pid) {
 }
 
 function pgrepAlive(pattern) {
-  try {
-    return execFileSync("pgrep", ["-f", pattern], { timeout: 3000, encoding: "utf8" }).trim().length > 0;
-  } catch {
-    return false;
-  }
+  return findProcesses(pattern).length > 0;
 }
 
 function readTail(file, maxBytes = DEFAULT_TAIL_BYTES) {
