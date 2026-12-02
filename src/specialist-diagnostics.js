@@ -49,7 +49,7 @@ function diagnosticCapabilities(execution = {}) {
   const { executable } = require("./specialist-primitives");
   return Object.fromEntries(Object.entries(DIAGNOSTIC_OPERATIONS).map(([operation, info]) => {
     const reasons = [];
-    if (!executable("bwrap")) reasons.push("bwrap-unavailable");
+    if (!executable("bwrap")) reasons.push(require("./specialist-primitives").containmentRefusal());
     for (const tool of new Set(["python3", ...info.tools])) {
       try { toolBinding(tool, execution); } catch (error) { reasons.push(error.message); }
     }

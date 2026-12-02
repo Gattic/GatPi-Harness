@@ -65,6 +65,12 @@ function confinedFile(cwd, relative) {
   if (!file.startsWith(`${root}${path.sep}`) || !fs.statSync(file).isFile()) throw new Error("SPECIALIST_PATH_DENIED");
   return file;
 }
+// Windows has no bubblewrap, and no Windows sandbox replaces it (D6). Say what
+// a user can do instead, so a refused contained role is actionable.
+const CONTAINMENT_WINDOWS_REASON = "bwrap-unavailable-on-windows: bubblewrap containment does not exist on Windows; run this role uncontained, or run Pi inside WSL";
+function containmentRefusal(platform = process.platform) {
+  return platform === "win32" ? CONTAINMENT_WINDOWS_REASON : "bwrap-unavailable";
+}
 let containmentMode = null;
 function sandboxCommand({ cwd, command, args = [], writable = false, runtimeRoot, addonRoot, readZones, writeZones = [], outputBytes, gpuDevices = [], hardwareMetadata = false, privateShm = false, netUnshare = containmentMode?.netUnshare ?? true, env = process.env }) {
   const bwrap = executable("bwrap", env), binary = executable(command, env);
@@ -234,8 +240,9 @@ function probeContainment(netUnshare) {
 }
 function containmentProbe() {
   if (containmentMode) return containmentMode;
+  if (process.platform === "win32") { containmentMode = { available: false, reason: CONTAINMENT_WINDOWS_REASON }; return containmentMode; }
   const binary = executable("bwrap");
-  if (!binary) { containmentMode = { available: false, reason: "bwrap-unavailable" }; return containmentMode; }
+  if (!binary) { containmentMode = { available: false, reason: containmentRefusal() }; return containmentMode; }
   const full = probeContainment(true);
   if (full.ok) { containmentMode = { available: true, reason: null, netUnshare: true }; return containmentMode; }
   const fallback = probeContainment(false);
@@ -245,4 +252,4 @@ function containmentProbe() {
   return containmentMode;
 }
 
-module.exports = { executable, executableFingerprint, inSystemRuntime, blenderRuntimeBinding, confinedFile, sandboxCommand, runContained, assertWriteAllocation, guardMutation, containmentProbe };
+module.exports = { CONTAINMENT_WINDOWS_REASON, containmentProbe, containmentRefusal, executable, executableFingerprint, inSystemRuntime, blenderRuntimeBinding, confinedFile, sandboxCommand, runContained, assertWriteAllocation, guardMutation };
