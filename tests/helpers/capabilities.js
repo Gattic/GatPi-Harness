@@ -8,6 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const assert = require("node:assert/strict");
 const { executable } = require("../../src/specialist-primitives.js");
+const { fakeExecutablesAvailable } = require("./fake-executable");
 
 function probeSymlinks() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-cap-symlink-"));
@@ -21,6 +22,16 @@ function probeSymlinks() {
   }
 }
 
+let pythonProbe;
+/** A python3 that runs. On Windows "python3" is often only the Microsoft Store shortcut, which exits non-zero. */
+function probePython() {
+  if (pythonProbe === undefined) {
+    const result = require("node:child_process").spawnSync("python3", ["-c", "pass"], { stdio: "ignore", timeout: 15000 });
+    pythonProbe = result.status === 0;
+  }
+  return pythonProbe;
+}
+
 const CAPABILITIES = Object.freeze({
   /** Symbolic links: Windows needs Developer Mode or an elevated process. */
   symlinks: probeSymlinks(),
@@ -32,6 +43,10 @@ const CAPABILITIES = Object.freeze({
   bwrap: Boolean(executable("bwrap")),
   /** pgrep, used by a few process-verification tests. */
   pgrep: Boolean(executable("pgrep")),
+  /** A working python3, for the few tests that run the bundled Python tools; probed on first use. */
+  get python() { return probePython(); },
+  /** Fake command-line tools (see fake-executable.js); probed on first use because Windows has to build a runner. */
+  get fakeExecutables() { return fakeExecutablesAvailable(); },
 });
 
 /** Skip the whole test file, naming the missing capability. */

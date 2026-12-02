@@ -3,6 +3,7 @@
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const { assertPrivateMode } = require("./helpers/capabilities");
 const path = require("node:path");
 const { jobStatus } = require("../src/bg-jobs.js");
 const { recordManagedProcessEvent, managedProcessMetrics } = require("../src/managed-process-metrics.js");
@@ -188,8 +189,7 @@ recordManagedProcessEvent(cwd, "bg_run", "job-long-owner", "monitor-attached", {
 // IDs and bounded literal patterns are validated before state is written.
 assert.throws(() => createMonitor(cwd, { kind: "bg_run", targetId: "../../etc/passwd", ownerSessionId }), /invalid bg_run target id/);
 assert.throws(() => createMonitor(cwd, { kind: "bg_run", targetId: "job-stop", ownerSessionId, pattern: "x".repeat(501) }), /pattern exceeds 500 characters/);
-const monitorMode = fs.statSync(path.join(cwd, ".pi", "run-monitor", `${stoppable.monitorId}.json`)).mode & 0o777;
-assert.equal(monitorMode, 0o600, "monitor state is private");
+assertPrivateMode(path.join(cwd, ".pi", "run-monitor", `${stoppable.monitorId}.json`), 0o600, "monitor state is private");
 const metrics = managedProcessMetrics(cwd);
 assert.equal(metrics.byKind.bg_run.monitorAttachments, 5);
 assert.equal(metrics.byKind.run_deck.monitorAttachments, 1);

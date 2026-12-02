@@ -221,7 +221,8 @@ function isNegatedWriteReference(text, verbIndex) {
 function findWriteLikeOutsideRepoPath(text, cwd) {
   if (!cwd) return undefined;
   const repo = path.resolve(cwd);
-  const writePathPattern = /\b(?:write|edit|modify|create|delete)\b(?!-)[^\n]*?(?<![\w.-])(\/[^\s'"`),.;]+)/gi;
+  // An absolute path is /x on POSIX and C:\x or C:/x (drive letter) on Windows.
+  const writePathPattern = /\b(?:write|edit|modify|create|delete)\b(?!-)[^\n]*?(?<![\w.-])(\/[^\s'"`),.;]+|[A-Za-z]:[\\/][^\s'"`),.;]+)/gi;
   let match;
   while ((match = writePathPattern.exec(text)) !== null) {
     if (isNegatedWriteReference(text, match.index)) continue;

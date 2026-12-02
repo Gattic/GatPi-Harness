@@ -41,7 +41,7 @@ fs.mkdirSync(path.join(cwd, ".pi", "project-memory"), { recursive: true });
 fs.writeFileSync(path.join(cwd, ".pi", "project-memory", "decisions.jsonl"), `${JSON.stringify({ note: "api_key: sk-abcdefghijklmnopqrstuvwx" })}\n`);
 const home = tmpFixture("privacy-baseline-home-");
 fs.mkdirSync(path.join(home, ".pi", "agent", "sessions"), { recursive: true, mode: 0o700 });
-const env = { ...process.env, HOME: home };
+const env = { ...process.env, HOME: home, USERPROFILE: home };
 const run = spawnSync(process.execPath, [script], { cwd, env, encoding: "utf8" });
 assert.equal(run.status, 0, run.stderr);
 const output = JSON.parse(run.stdout);

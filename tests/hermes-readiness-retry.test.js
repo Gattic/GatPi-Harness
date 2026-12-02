@@ -7,11 +7,14 @@ const fs = require("node:fs");
 const path = require("node:path");
 const readiness = require("../src/hermes-readiness.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
+
+// Readiness only identifies the binary by its bytes, but it has to resolve as a program: on Windows that means an .exe.
+if (!CAPABILITIES.fakeExecutables) skipFile("hermes readiness retry tests", "single-executable build");
 
 const tmp = tmpFixture("pi-hermes-readiness-retry-");
-const bin = path.join(tmp, "hermes");
-fs.writeFileSync(bin, "#!/usr/bin/env node\nprocess.exit(0);\n");
-fs.chmodSync(bin, 0o755);
+const bin = writeFakeExecutable(path.join(tmp, "hermes"), { posix: "#!/usr/bin/env node\nprocess.exit(0);\n", node: "process.exit(0);" });
 
 const options = {
   bin,

@@ -27,7 +27,10 @@ try {
       },
     },
   }), { mode: 0o600 });
-  const checked = spawnSync("tsc", ["--project", config, "--pretty", "false"], { cwd: root, encoding: "utf8", timeout: 60000 });
+  // Run the monorepo's own TypeScript through node: a bare "tsc" is tsc.cmd on Windows, which cannot be spawned without a shell.
+  const localTsc = path.join(monorepo, "node_modules", "typescript", "bin", "tsc");
+  const [tscCommand, tscArgs] = fs.existsSync(localTsc) ? [process.execPath, [localTsc]] : ["tsc", []];
+  const checked = spawnSync(tscCommand, [...tscArgs, "--project", config, "--pretty", "false"], { cwd: root, encoding: "utf8", timeout: 60000 });
   assert.equal(checked.status, 0, checked.stdout + checked.stderr);
   console.log("codemode affected extension typecheck passed against installed Pi declarations");
 } finally { fs.rmSync(directory, { recursive: true }); }

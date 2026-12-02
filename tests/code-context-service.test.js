@@ -8,6 +8,10 @@ const { createCodeContextService, normalizedGraphScore, localSourceDependencies,
 const { createCard, createRetrievalEnvelope } = require("../src/code-context-contracts.js");
 const { BuildGraph } = require("../src/build-graph.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
+
+if (!CAPABILITIES.fakeExecutables) skipFile("code-context service tests", "single-executable build");
 
 (async () => {
   const providerRows = [{ graphScore: 100 }, { graphScore: 80 }, { graphScore: 60 }];
@@ -60,8 +64,7 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   assert.equal(related.gatingSafe, false);
 
   const subproject = path.join(tmp, "src");
-  const graphBinary = path.join(tmp, "fixture-codegraph");
-  fs.writeFileSync(graphBinary, `#!/usr/bin/env node
+  const graphBinary = writeFakeExecutable(path.join(tmp, "fixture-codegraph"), `
 const args = process.argv.slice(2);
 const project = args[0] === 'status' ? args[1] : args[args.indexOf('-p') + 1];
 if (project !== ${JSON.stringify(subproject)}) {
@@ -72,7 +75,6 @@ if (args[0] === 'status') console.log('initialized');
 else if (args[0] === 'callers') console.log(JSON.stringify({ callers: [{ name: 'owner', filePath: 'owner.js', startLine: 1 }] }));
 else process.exit(1);
 `);
-  fs.chmodSync(graphBinary, 0o755);
   const subprojectService = createCodeContextService({ codegraphOptions: { bin: graphBinary, timeoutMs: 1000 }, lsp, mode: "advisory" });
   try {
     for (const projectPath of ["src", "./src", subproject]) {

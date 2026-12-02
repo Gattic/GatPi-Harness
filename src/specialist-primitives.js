@@ -13,9 +13,10 @@ const crypto = require("node:crypto");
 const { acquireManagedWorker, ownProcessGroup, terminateOwnedProcessGroup, watchOwnedProcessGroupRss, resourceGuardConfig } = require("./resource-guard");
 const { safeRelative, pathForbidden } = require("./subagent-workspaces");
 const { validateGpuDevices } = require("./specialist-gpu");
+const { pathValue, withProgramExtensions } = require("./executable-lookup");
 
 function executable(name, env = process.env) {
-  const candidates = path.isAbsolute(name) ? [name] : String(env.PATH || "").split(path.delimiter).map(dir => path.join(dir, name));
+  const candidates = withProgramExtensions(path.isAbsolute(name) ? [name] : pathValue(env).split(path.delimiter).map(dir => path.join(dir, name)));
   for (const file of candidates) {
     try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return fs.realpathSync(file); } catch {}
   }
@@ -194,7 +195,10 @@ function assertWriteAllocation(cwd, policy, writes) {
   let bytes = 0, count = 0;
   const seen = new Set(), missingDirectories = new Set();
   const statOrMissing = file => { try { return fs.lstatSync(file); } catch (error) { if (error.code === "ENOENT") return null; throw error; } };
-  const allocation = stat => Math.max(stat.size, Number(stat.blocks || 0) * 512, stat.isDirectory() ? blockBytes : 0) + 256;
+  // Windows reports no block count (stat.blocks is always 0), so an existing file would be charged only its length while a
+  // file about to be written is charged whole clusters. Round existing files up the same way, so the budget agrees.
+  const clusterBytes = stat => process.platform === "win32" && stat.isFile() ? Math.ceil(stat.size / blockBytes) * blockBytes : 0;
+  const allocation = stat => Math.max(stat.size, Number(stat.blocks || 0) * 512, stat.isDirectory() ? blockBytes : 0, clusterBytes(stat)) + 256;
   const check = () => { if (!Number.isSafeInteger(policy.storageBytes) || count > 1000 || bytes > policy.storageBytes) throw new Error("SPECIALIST_STORAGE_BUDGET_EXHAUSTED"); };
   const walk = file => {
     if (seen.has(file)) return;

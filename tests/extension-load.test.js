@@ -11,6 +11,7 @@ const { execSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
 const { buildRepoContext } = require("../src/repo-context.js");
 const { applyRoadmapPlan } = require("../src/roadmap-plan-application.js");
 const { EvidenceStore, createEvidencePacket } = require("../src/evidence-binder.js");
@@ -151,15 +152,13 @@ function stubPi(registered, events = { on: () => {}, off: () => {}, emit: () => 
           fs.writeFileSync(path.join(fixture, ".semgrep.yml"), "rules: []\n");
           fs.writeFileSync(path.join(fixture, "src/auth.js"), "module.exports = true;\n");
           fs.writeFileSync(path.join(fixture, "tests/check.test.js"), "require('node:assert/strict').equal(require('../src/auth'), true);\n");
-          const scanner = path.join(fixture, ".pi", "scanner");
-          fs.writeFileSync(scanner, `#!/usr/bin/env node
+          const scanner = writeFakeExecutable(path.join(fixture, ".pi", "scanner"), `
 const fs = require('node:fs');
 if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
   fs.appendFileSync('.pi/scans', 'scan\\n');
   console.log(JSON.stringify({ results: [{ check_id: 'fixture.security', path: 'src/auth.js', start: { line: 1, col: 1 }, extra: { severity: 'WARNING', message: 'Review fixture finding' } }], errors: [] }));
 }
 `);
-          fs.chmodSync(scanner, 0o755);
           for (const args of [["init", "-q"], ["config", "user.email", "fixture@example.invalid"], ["config", "user.name", "Fixture"], ["add", "."], ["commit", "-qm", "fixture"]]) assert.equal(spawnSync("git", args, { cwd: fixture }).status, 0);
           fs.appendFileSync(path.join(fixture, "src/auth.js"), "// changed\n");
           process.env.PI_SEMGREP_BIN = scanner; process.env.PI_SEMGREP_ADVISORY = "0";
@@ -659,9 +658,12 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         const unsafe = await privacyTool.execute("privacy", { operation: "scan", input: { roots: [stateRoot], rawSessionPermissions: true, sessionRoot } }, undefined, undefined, { cwd: project });
         assert.equal(unsafe.details.scope.rawSessionPermissions, true);
         assert.equal(unsafe.details.scope.contentReadFromRawSessions, false);
-        assert.equal(unsafe.details.permissionPosture.nonPrivateFiles, 1);
-        assert.equal(unsafe.details.permissionPosture.nonPrivateDirectories, 2);
-        assert(unsafe.details.findings.some((finding) => finding.pattern === "unsafe-session-permissions"));
+        if (process.platform !== "win32") {
+          // Windows has no permission bits to read back; the posture is reported compliant there.
+          assert.equal(unsafe.details.permissionPosture.nonPrivateFiles, 1);
+          assert.equal(unsafe.details.permissionPosture.nonPrivateDirectories, 2);
+          assert(unsafe.details.findings.some((finding) => finding.pattern === "unsafe-session-permissions"));
+        }
         assert.doesNotMatch(JSON.stringify(unsafe.details), new RegExp(fixture.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "privacy results persist no raw project/session paths");
         fs.chmodSync(sessionRoot, 0o700);
         fs.chmodSync(path.join(sessionRoot, "project"), 0o700);
@@ -1034,7 +1036,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.match(skillContext(telemetryRoot), /1 recent skill failure.*explicit-skill/, "explicitly invoked failures should remain available to guidance");
       }
     } catch (error) {
-      failures.push(`${name}: ${String(error?.message || error).split("\n")[0]}`);
+      failures.push(`${name}: ${String(error?.message || error).split("\n").slice(0, 8).join(" | ")}`);
     }
   }
   assert.deepEqual(failures, [], `extensions failed to load/register:\n${failures.join("\n")}`);

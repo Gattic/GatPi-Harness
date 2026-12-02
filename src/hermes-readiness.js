@@ -4,6 +4,7 @@ const { FILE_MODE, applyPrivateMode } = require("./private-state.js");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathValue, withProgramExtensions } = require("./executable-lookup.js");
 
 const HERMES_READINESS_SCHEMA_VERSION = 1;
 const HERMES_READINESS_POLICY_VERSION = "hermes-readiness-v4";
@@ -39,8 +40,8 @@ function timeoutFor(kind, requested, policy = policyFromEnv()) {
 }
 function executableInfo(bin = "hermes", env = process.env) {
   const hasSep = String(bin).includes("/") || String(bin).includes("\\") || path.isAbsolute(String(bin));
-  const candidates = hasSep ? [path.resolve(String(bin))] : String(env.PATH || "").split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, String(bin)));
-  for (const candidate of candidates) { try { fs.accessSync(candidate, fs.constants.X_OK); return { found: true, path: candidate }; } catch {} }
+  const candidates = withProgramExtensions(hasSep ? [path.resolve(String(bin))] : pathValue(env).split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, String(bin))));
+  for (const candidate of candidates) { try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return { found: true, path: candidate }; } catch {} }
   return { found: false, path: null };
 }
 function identityFor(options = {}) {

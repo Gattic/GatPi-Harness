@@ -185,7 +185,8 @@ export function piForkConfig(file = join(repoRoot, "config", "pi-fork.env")) {
 /** The harness repository root: the Git common directory when this is a worktree. */
 export function canonicalRepoRoot(root = repoRoot) {
 	const common = gitOutput(["rev-parse", "--path-format=absolute", "--git-common-dir"], root);
-	return common ? dirname(common) : root;
+	// Git prints forward slashes on Windows (C:/x/.git); resolve() gives the native form callers compare against.
+	return common ? resolve(dirname(common)) : root;
 }
 
 /** The `pi` bin entry a package declares. */

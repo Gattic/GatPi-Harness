@@ -10,6 +10,10 @@ const { SubagentService, SubagentRunner } = require("../src/subagents");
 const { createRoleResultEnvelope } = require("../src/role-result-schemas");
 const { MemoryJsonStorage, MemoryEvidenceStore, MultiAgentTopologyAdapter } = require("../src/integration-boundary");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+
+// Task checkers run inside bubblewrap, which only exists on Linux: preflight refuses every task without it.
+if (!CAPABILITIES.bwrap) skipFile("subagent task retention tests", "bwrap");
 
 const roles = DEFAULT_ROLE_CONTRACTS;
 const coder = roles.find(role => role.roleId === "coder");

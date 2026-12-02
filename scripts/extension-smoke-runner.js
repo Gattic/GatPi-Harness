@@ -43,7 +43,8 @@ function discoverExtensionEntries(cwd = process.cwd(), roots = [".pi/extensions"
       const absolute = path.resolve(file);
       if (seen.has(absolute)) continue;
       seen.add(absolute);
-      entries.push(path.relative(cwd, absolute));
+      // Forward slashes on every OS: the entries are logged and passed on as paths, and Windows accepts them.
+      entries.push(path.relative(cwd, absolute).split(path.sep).join("/"));
     }
   }
   return entries.sort();

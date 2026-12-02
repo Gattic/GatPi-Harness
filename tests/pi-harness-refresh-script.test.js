@@ -6,6 +6,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
+const { getPath, mergeEnv } = require("./helpers/env");
+
+if (!CAPABILITIES.fakeExecutables) skipFile("pi harness refresh script tests", "single-executable build");
 
 const root = path.resolve(__dirname, "..");
 const sourceScript = path.join(root, "scripts", "pi-harness-refresh.mjs");
@@ -110,7 +115,7 @@ if (name === "setup-pi-fork.mjs" && process.env.PI_REFRESH_TEST_ADVANCE_HARNESS 
     run(args = [], extraEnv = {}) {
       return spawnSync(process.execPath, [path.join(scriptsDir, "pi-harness-refresh.mjs"), ...args], {
         cwd: fixtureRoot,
-        env: { ...env, ...extraEnv },
+        env: mergeEnv(env, extraEnv),
         encoding: "utf8",
       });
     },
@@ -187,11 +192,9 @@ try {
 
   const incompatibleNode = makeFixture("incompatible-node");
   const incompatibleNodeBin = path.join(tmp, "incompatible-node", "bin");
-  const fakeNode = path.join(incompatibleNodeBin, "node");
   fs.mkdirSync(incompatibleNodeBin, { recursive: true });
-  fs.writeFileSync(
-    fakeNode,
-    `#!/usr/bin/env bash
+  writeFakeExecutable(path.join(incompatibleNodeBin, "node"), {
+    posix: `#!/usr/bin/env bash
 if [[ "\${1:-}" == "--version" ]]; then
   echo "v23.5.0"
   exit 0
@@ -199,9 +202,13 @@ fi
 echo "Unknown file extension .ts" >&2
 exit 1
 `,
-  );
-  fs.chmodSync(fakeNode, 0o755);
-  const incompatibleNodePath = `${incompatibleNodeBin}:${incompatibleNode.env.PATH}`;
+    node: `
+if (process.argv[2] === "--version") { console.log("v23.5.0"); process.exit(0); }
+console.error("Unknown file extension .ts");
+process.exit(1);
+`,
+  });
+  const incompatibleNodePath = `${incompatibleNodeBin}${path.delimiter}${getPath(incompatibleNode.env)}`;
   const incompatibleNodeResult = incompatibleNode.run(["--pi", "--no-check"], { PATH: incompatibleNodePath });
   assert.equal(incompatibleNodeResult.status, 1);
   assert.match(incompatibleNodeResult.stderr, /Node v23\.5\.0 cannot execute \.ts scripts directly/);
@@ -212,11 +219,9 @@ exit 1
 
   const zstdIncompatibleNode = makeFixture("zstd-incompatible-node");
   const zstdIncompatibleNodeBin = path.join(tmp, "zstd-incompatible-node", "bin");
-  const fakeNodeWithoutZstd = path.join(zstdIncompatibleNodeBin, "node");
   fs.mkdirSync(zstdIncompatibleNodeBin, { recursive: true });
-  fs.writeFileSync(
-    fakeNodeWithoutZstd,
-    `#!/usr/bin/env bash
+  writeFakeExecutable(path.join(zstdIncompatibleNodeBin, "node"), {
+    posix: `#!/usr/bin/env bash
 if [[ "\${1:-}" == "--version" ]]; then
   echo "v23.7.0"
   exit 0
@@ -226,9 +231,12 @@ if [[ "\${1:-}" == *.ts ]]; then
 fi
 exit 1
 `,
-  );
-  fs.chmodSync(fakeNodeWithoutZstd, 0o755);
-  const zstdIncompatibleNodePath = `${zstdIncompatibleNodeBin}:${zstdIncompatibleNode.env.PATH}`;
+    node: `
+if (process.argv[2] === "--version") { console.log("v23.7.0"); process.exit(0); }
+process.exit(String(process.argv[2]).endsWith(".ts") ? 0 : 1);
+`,
+  });
+  const zstdIncompatibleNodePath = `${zstdIncompatibleNodeBin}${path.delimiter}${getPath(zstdIncompatibleNode.env)}`;
   const zstdIncompatibleNodeResult = zstdIncompatibleNode.run(["--pi", "--no-check"], { PATH: zstdIncompatibleNodePath });
   assert.equal(zstdIncompatibleNodeResult.status, 1);
   assert.match(zstdIncompatibleNodeResult.stderr, /Node v23\.7\.0 lacks zlib\.createZstdDecompress required by Pi/);

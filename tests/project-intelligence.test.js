@@ -56,19 +56,21 @@ assert.equal(new Set(focusedVerifiers.filter((verifier) => verifier.files?.some(
 const cmake = tmpFixture("pi-project-intel-cmake-");
 fs.writeFileSync(path.join(cmake, "CMakeLists.txt"), "project(demo)\n");
 fs.mkdirSync(path.join(cmake, "build"));
-fs.writeFileSync(path.join(cmake, "build", "demo-unit-tests"), "#!/bin/sh\nexit 0\n");
-fs.chmodSync(path.join(cmake, "build", "demo-unit-tests"), 0o755);
+// A Windows build produces demo-unit-tests.exe; only its presence matters here, not what it runs.
+const nativeName = process.platform === "win32" ? "demo-unit-tests.exe" : "demo-unit-tests";
+fs.writeFileSync(path.join(cmake, "build", nativeName), "#!/bin/sh\nexit 0\n");
+fs.chmodSync(path.join(cmake, "build", nativeName), 0o755);
 const cmakeIndex = createProjectIndex(cmake, { codegraph: false, semgrep: false });
 assert.deepEqual(cmakeIndex.providerPolicy.requiredProviders, []);
 assert.ok(cmakeIndex.providerPolicy.states.every((state) => state.status === "not-applicable" && state.blocking === false));
-const nativeVerifier = cmakeIndex.verifierProfiles.find((v) => v.command === "build/demo-unit-tests");
+const nativeVerifier = cmakeIndex.verifierProfiles.find((v) => v.command === `build/${nativeName}`);
 assert.ok(nativeVerifier, "detected native test binaries become verification-center profiles");
 assert.equal(nativeVerifier.profile, "quick");
 assert.equal(nativeVerifier.automatic, true);
 fs.mkdirSync(path.join(cmake, ".pi"), { recursive: true });
-fs.writeFileSync(path.join(cmake, ".pi", "project.json"), JSON.stringify({ test: { binaries: ["build/demo-unit-tests", "build/missing-unit-tests"] } }));
+fs.writeFileSync(path.join(cmake, ".pi", "project.json"), JSON.stringify({ test: { binaries: [`build/${nativeName}`, "build/missing-unit-tests"] } }));
 const pinnedNativeVerifiers = recommendVerifiers(cmake, { ...cmakeIndex, changedFiles: [] });
-assert(pinnedNativeVerifiers.some((v) => v.command === "build/demo-unit-tests"), "existing pinned native binaries remain automatic verifiers");
+assert(pinnedNativeVerifiers.some((v) => v.command === `build/${nativeName}`), "existing pinned native binaries remain automatic verifiers");
 assert(!pinnedNativeVerifiers.some((v) => v.command === "build/missing-unit-tests"), "missing pinned binaries are omitted instead of producing deterministic ENOENT failures");
 
 const prof = profile(tmp);

@@ -34,9 +34,12 @@ const customDenied = enforceToolCall("bash", { command: "echo custom-deny-token"
 assert.equal(customDenied.allow, false, "serialized custom regex patterns retain their flags and source");
 
 const previousHome = process.env.HOME;
+const previousUserProfile = process.env.USERPROFILE;
 try {
   const fakeHome = tmpFixture("pi-policy-home-");
+  // The home directory is HOME on POSIX and USERPROFILE on Windows.
   process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
   const tildePath = "~/dev/mathproblem.md";
   const fullPath = path.join(fakeHome, "dev", "mathproblem.md");
   const tildeWrite = toolRequests("write", { path: tildePath }).find((request) => request.kind === "write");
@@ -55,7 +58,8 @@ try {
   const manualFullApproved = enforceToolCall("write", { path: fullPath }, { cwd: tmp, mode: "block", approvalStore: manualTildeStore });
   assert.equal(manualFullApproved.allow, true, "manual approvals normalize ~/path before computing approval keys");
 } finally {
-  process.env.HOME = previousHome;
+  if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome;
+  if (previousUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = previousUserProfile;
 }
 
 console.log("policy-enforcement tests passed");

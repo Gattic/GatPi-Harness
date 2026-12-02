@@ -44,6 +44,13 @@ assert.match(
   "config must target the Gattic/GatPi-Harness repository",
 );
 
+// Everything above is text checks. The preflight below runs the payload with a POSIX shell, POSIX paths and
+// a POSIX PATH: it is the script a Linux or macOS fleet host receives over ssh, and a Windows machine is not one.
+if (process.platform === "win32") {
+  console.log("fleet update script payload preflight skipped (the payload runs on POSIX fleet hosts)");
+  process.exit(0);
+}
+
 function git(args, cwd, extra = []) {
   const result = spawnSync("git", [...extra, ...args], { cwd, encoding: "utf8" });
   assert.equal(result.status, 0, `git ${args.join(" ")} failed:\n${result.stdout}\n${result.stderr}`);

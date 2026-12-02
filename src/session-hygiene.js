@@ -18,7 +18,10 @@ function defaultSessionRoot(agentDir = defaultAgentDir()) { return path.join(pat
 function defaultArchiveRoot(agentDir = defaultAgentDir()) { return path.join(path.resolve(agentDir), "session-archive"); }
 function defaultMigrationMarker(agentDir = defaultAgentDir()) { return path.join(path.resolve(agentDir), `session-permissions-v${SESSION_PERMISSION_MIGRATION_VERSION}.json`); }
 function defaultPermissionPreview(agentDir = defaultAgentDir()) { return path.join(path.resolve(agentDir), `session-permissions-v${SESSION_PERMISSION_MIGRATION_VERSION}-preview.json`); }
-function modeOf(target) { try { return fs.lstatSync(target).mode & 0o777; } catch { return null; } }
+// Windows has no POSIX permission bits (stat reports 0o666 and 0o777 whatever the ACL says), so no mode is
+// reported there: counting those as non-private would flag every session file. The profile ACL governs instead,
+// as private-state.js already assumes.
+function modeOf(target) { if (process.platform === "win32") return null; try { return fs.lstatSync(target).mode & 0o777; } catch { return null; } }
 function modeLabel(mode) { return `0${Number(mode || 0).toString(8).padStart(3, "0")}`; }
 function increment(target, key) { target[key] = (target[key] || 0) + 1; }
 function safeErrorCode(error) { const code = String(error?.code || "unknown"); return /^[A-Z0-9_]{1,40}$/.test(code) ? code : "unknown"; }

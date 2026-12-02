@@ -56,7 +56,9 @@ function readJson(file, fallback = null) {
 function isExecutable(file) {
   try {
     const stat = fs.statSync(file);
-    return stat.isFile() && (stat.mode & 0o111) !== 0;
+    if (!stat.isFile()) return false;
+    // Windows has no executable bit: a file runs when its extension says so.
+    return process.platform === "win32" ? /\.(?:exe|com)$/i.test(file) : (stat.mode & 0o111) !== 0;
   } catch {
     return false;
   }
@@ -134,7 +136,8 @@ function findTestBinaries(cwd, limit = 8) {
     }
     for (const name of names) {
       if (found.length >= limit) break;
-      if (/tests?$/.test(name) && isExecutable(path.join(root, name)))
+      // A Windows test binary is name-tests.exe.
+      if ((process.platform === "win32" ? /tests?\.(?:exe|com)$/i : /tests?$/).test(name) && isExecutable(path.join(root, name)))
         found.push(repositoryRelativePath(cwd, path.join(root, name)) || path.join(root, name));
     }
   }

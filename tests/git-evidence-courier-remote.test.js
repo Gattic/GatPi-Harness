@@ -15,7 +15,8 @@ const { before, test } = require("node:test");
 
 process.env.PI_EXTENSION_TELEMETRY = "0";
 // Never let a developer's git configuration (signing, hooks, default branch) shape the fixture.
-process.env.GIT_CONFIG_GLOBAL = os.devNull;
+// os.devNull is \\.\nul on Windows, a form git cannot open; git itself understands NUL.
+process.env.GIT_CONFIG_GLOBAL = process.platform === "win32" ? "NUL" : os.devNull;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" });
 

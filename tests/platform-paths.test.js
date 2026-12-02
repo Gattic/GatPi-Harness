@@ -46,7 +46,7 @@ test("isFilesystemRoot recognises the platform root", () => {
 test("default denied prefixes keep ~/.ssh and use Windows system directories on Windows", () => {
   const posix = deniedPathPrefixes({ platform: "linux", env: {}, home: "/home/owner" });
   assert.ok(posix.includes("/etc"));
-  assert.ok(posix.includes(path.join("/home/owner", ".ssh")));
+  assert.ok(posix.includes(path.posix.join("/home/owner", ".ssh")));
   assert.ok(!posix.some((prefix) => prefix.startsWith("C:")), "POSIX lists do not carry Windows directories");
 
   const windows = deniedPathPrefixes({ platform: "win32", env: { SystemRoot: "C:\\Windows", ProgramFiles: "C:\\Program Files" }, home: "C:\\Users\\owner" });

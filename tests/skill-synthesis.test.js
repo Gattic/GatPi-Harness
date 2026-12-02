@@ -1,5 +1,6 @@
 "use strict";
-const { assertPrivateMode } = require("./helpers/capabilities");
+const { CAPABILITIES, assertPrivateMode } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -313,8 +314,10 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   assert(storage.readJsonl("skills/captures").length >= 2, "captures are indexed for replay/listing");
   assert(sink.events.some((e) => e.type === "trace.event" && String(e.name).startsWith("skill.")), "skill events are traced");
 
+  // Hermes readiness needs a binary that resolves as a program: a shell script is not one on Windows.
+  if (CAPABILITIES.fakeExecutables) {
   const draftCwd = tmpFixture("pi-hermes-skill-");
-  const fakeHermes = path.join(draftCwd, "hermes"); fs.writeFileSync(fakeHermes, "#!/bin/sh\nexit 0\n"); fs.chmodSync(fakeHermes, 0o755);
+  const fakeHermes = writeFakeExecutable(path.join(draftCwd, "hermes"), { posix: "#!/bin/sh\nexit 0\n", node: "process.exit(0);" });
   const hermesRun = async (args) => {
     const prompt = String(args[1] || "");
     if (prompt.includes("HERMES_ADVISORY_AUTH_OK")) return "HERMES_ADVISORY_AUTH_OK";
@@ -340,6 +343,7 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
   const promotedProvenance = JSON.parse(fs.readFileSync(path.join(skillCandidate.directory, "provenance.json"), "utf8"));
   assert.equal(promotedProvenance.status, "promoted");
   assert.equal(promotedProvenance.promotion.authority, "explicit-current-user");
+  } else console.log("skill-synthesis hermes drafting skipped (single-executable build unavailable)");
 
   const disabled = createPiIntegrationBoundary({ enabled: false, storage: new MemoryJsonStorage() });
   assert.equal(disabled.skills.capture({ task: "x" }).enabled, false);

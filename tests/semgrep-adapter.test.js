@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 "use strict";
-const { assertPrivateMode } = require("./helpers/capabilities");
+const { CAPABILITIES, assertPrivateMode, skipFile } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
+
+if (!CAPABILITIES.fakeExecutables) skipFile("semgrep adapter tests", "single-executable build");
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -52,8 +55,7 @@ const missing = semgrepDoctor(tmp, { bin: path.join(tmp, "missing-semgrep"), tim
 assert.equal(missing.binary.found, false);
 assert.ok(missing.risks.some((r) => /not installed|not on PATH/.test(r)));
 
-const fakeSemgrep = path.join(tmp, "fake-semgrep.js");
-fs.writeFileSync(fakeSemgrep, `#!/usr/bin/env node
+const fakeSemgrep = writeFakeExecutable(path.join(tmp, "fake-semgrep.js"), `
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("fake-semgrep 1.0.0"); process.exit(0); }
 if (args[0] === "scan") {
@@ -64,7 +66,6 @@ if (args[0] === "scan") {
 console.error("unexpected semgrep args " + args.join(" "));
 process.exit(2);
 `);
-fs.chmodSync(fakeSemgrep, 0o755);
 
 const scan = semgrepScan(tmp, ["src/foo.js"], { bin: fakeSemgrep, timeoutMs: 1000, config: "p/default" });
 assert.equal(scan.ok, true);
@@ -88,14 +89,12 @@ assert.equal(autoBlocked.ready, false);
 assert.equal(autoBlocked.errorCode, "SEMGREP_AUTO_METRICS_CONFLICT");
 assert.match(autoBlocked.guidance[0], /Use p\/default/);
 
-const fakeCodegraph = path.join(tmp, "fake-codegraph.js");
-fs.writeFileSync(fakeCodegraph, `#!/usr/bin/env node
+const fakeCodegraph = writeFakeExecutable(path.join(tmp, "fake-codegraph.js"), `
 const args = process.argv.slice(2);
 if (args[0] === "affected") console.log(JSON.stringify({ tests: ["tests/foo.test.js"], other: ["src/foo.js"] }));
 else if (args[0] === "status") console.log("initialized");
 else console.log("ok");
 `);
-fs.chmodSync(fakeCodegraph, 0o755);
 
 const advisory = semgrepCodegraphAdvisory(tmp, ["src/foo.js"], { bin: fakeSemgrep, codegraphBin: fakeCodegraph, timeoutMs: 1000, codegraphTimeoutMs: 1000 });
 assert.equal(advisory.semgrep.ok, true);
@@ -105,8 +104,7 @@ assert.deepEqual(advisory.affectedTests, ["tests/foo.test.js"]);
 assert.ok(advisory.recommendations.some((r) => /Semgrep/.test(r)));
 
 const probeLog = path.join(tmp, "probe.log");
-const unavailableSemgrep = path.join(tmp, "unavailable-semgrep.js");
-fs.writeFileSync(unavailableSemgrep, `#!/usr/bin/env node
+const unavailableSemgrep = writeFakeExecutable(path.join(tmp, "unavailable-semgrep.js"), `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('fake-semgrep 2.0.0'); process.exit(0); }
@@ -117,7 +115,6 @@ if (args.includes('--validate')) {
 }
 console.log(JSON.stringify({ results: [], errors: [] }));
 `);
-fs.chmodSync(unavailableSemgrep, 0o755);
 const unavailableFirst = semgrepScan(tmp, ["src/foo.js"], { bin: unavailableSemgrep, config: "p/cpp", metrics: "off", timeoutMs: 1000 });
 const unavailableSecond = semgrepScan(tmp, ["src/foo.js"], { bin: unavailableSemgrep, config: "p/cpp", metrics: "off", timeoutMs: 1000 });
 assert.equal(unavailableFirst.reason, "config-not-ready");
@@ -140,42 +137,36 @@ assert.equal(degraded.semgrep.scanStatus, "not-run");
 assert.equal(degraded.semgrep.infrastructureFailure, false, "config readiness is separate from scan infrastructure failure");
 assert.ok(degraded.recommendations.some((row) => /Semgrep was not run/.test(row)));
 
-const findingExitSemgrep = path.join(tmp, "finding-exit-semgrep.js");
-fs.writeFileSync(findingExitSemgrep, `#!/usr/bin/env node
+const findingExitSemgrep = writeFakeExecutable(path.join(tmp, "finding-exit-semgrep.js"), `
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('fake-semgrep 4.0.0'); process.exit(0); }
 if (args.includes('--validate')) process.exit(0);
 console.log(JSON.stringify({ version: '4.0.0', results: [{ check_id: 'js.finding', path: 'src/foo.js', extra: { severity: 'ERROR', message: 'finding' } }], errors: [] }));
 process.exit(1);
-`);
-fs.chmodSync(findingExitSemgrep, 0o755);
-const findingExit = semgrepScan(tmp, ["src/foo.js"], { bin: findingExitSemgrep, config: "p/default", metrics: "off", errorOnFindings: true, timeoutMs: 1000, forceConfigProbe: true });
+`, { distinct: true });
+const findingExit =semgrepScan(tmp, ["src/foo.js"], { bin: findingExitSemgrep, config: "p/default", metrics: "off", errorOnFindings: true, timeoutMs: 1000, forceConfigProbe: true });
 assert.equal(findingExit.ok, true, "--error exit 1 with parsed findings is a completed scan, not infrastructure failure");
 assert.equal(findingExit.scanStatus, "findings");
 assert.equal(findingExit.scan.findingExit, true);
 assert.equal(findingExit.infrastructureFailure, false);
 
-const infrastructureSemgrep = path.join(tmp, "infrastructure-semgrep.js");
-fs.writeFileSync(infrastructureSemgrep, `#!/usr/bin/env node
+const infrastructureSemgrep = writeFakeExecutable(path.join(tmp, "infrastructure-semgrep.js"), `
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('fake-semgrep 5.0.0'); process.exit(0); }
 if (args.includes('--validate')) process.exit(0);
 console.error('engine crashed');
 process.exit(2);
-`);
-fs.chmodSync(infrastructureSemgrep, 0o755);
+`, { distinct: true });
 const infrastructure = semgrepScan(tmp, ["src/foo.js"], { bin: infrastructureSemgrep, config: "p/default", metrics: "off", timeoutMs: 1000, forceConfigProbe: true });
 assert.equal(infrastructure.ok, false);
 assert.equal(infrastructure.scanStatus, "infrastructure-failed");
 assert.equal(infrastructure.infrastructureFailure, true);
 assert.equal(infrastructure.summary.findings, 0);
 
-const failingCodegraph = path.join(tmp, "failing-codegraph.js");
-fs.writeFileSync(failingCodegraph, `#!/usr/bin/env node
+const failingCodegraph = writeFakeExecutable(path.join(tmp, "failing-codegraph.js"), `
 if (process.argv[2] === 'status') { console.log('initialized'); process.exit(0); }
 console.error('graph unavailable'); process.exit(2);
 `);
-fs.chmodSync(failingCodegraph, 0o755);
 const supplementFailure = semgrepCodegraphAdvisory(tmp, ["src/foo.js"], { bin: fakeSemgrep, codegraphBin: failingCodegraph, timeoutMs: 1000, codegraphTimeoutMs: 1000 });
 assert.equal(supplementFailure.semgrep.ok, true);
 assert.equal(supplementFailure.semgrep.scanStatus, "findings");
@@ -195,13 +186,11 @@ assert.doesNotMatch(reliabilityText, /p\/default|src\/foo|js\.finding|engine cra
 
 const missingLocal = semgrepConfigReadiness(tmp, { bin: unavailableSemgrep, config: "./missing-rules.yml", metrics: "off", forceConfigProbe: true });
 assert.equal(missingLocal.errorCode, "SEMGREP_LOCAL_CONFIG_MISSING");
-const timeoutSemgrep = path.join(tmp, "timeout-semgrep.js");
-fs.writeFileSync(timeoutSemgrep, `#!/usr/bin/env node
+const timeoutSemgrep = writeFakeExecutable(path.join(tmp, "timeout-semgrep.js"), `
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('fake-semgrep 3.0.0'); process.exit(0); }
 if (args.includes('--validate')) setInterval(() => {}, 1000);
 `);
-fs.chmodSync(timeoutSemgrep, 0o755);
 const timedOutConfig = semgrepConfigReadiness(tmp, { bin: timeoutSemgrep, config: "p/default", metrics: "off", configProbeTimeoutMs: 1000, forceConfigProbe: true });
 assert.equal(timedOutConfig.errorCode, "SEMGREP_CONFIG_PROBE_TIMEOUT");
 assert.equal(timedOutConfig.status, "timed-out");

@@ -48,13 +48,15 @@ async function checkStartup(mode) {
   // network access or readiness caches. Keep the integration boundary real.
   Module._load = function(request, ...args) {
     const exports = load.call(this, request, ...args);
-    if (request.endsWith("/src/project-intelligence.js")) {
+    // The extension builds these requests with path.join, so Windows requests carry backslashes.
+    const normalized = typeof request === "string" ? request.replaceAll("\\", "/") : "";
+    if (normalized.endsWith("/src/project-intelligence.js")) {
       return { ...exports, createProjectIndex: () => {
         discoveryCalls++;
         return { verifierProfiles: [{ id: "startup-fixture", automatic: true, kind: "unit", command: "node", args: ["-e", "process.exit(0)"] }] };
       }};
     }
-    if (request.endsWith("/src/integration-boundary.js")) {
+    if (normalized.endsWith("/src/integration-boundary.js")) {
       return { ...exports, createPiIntegrationBoundary: config => {
         boundary = exports.createPiIntegrationBoundary(config);
         return boundary;

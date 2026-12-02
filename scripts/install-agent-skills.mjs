@@ -14,7 +14,7 @@
 // are authoritative: such copies are moved into a timestamped backup instead of silently winning.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { canonical, copyTree, fail, home, isDirectory, isFile, removeTree, repoRoot } from "./lib/harness.mjs";
 
 const USAGE = `Usage: scripts/install-agent-skills.mjs [--dry-run] [--list] [--agents-only]
@@ -219,14 +219,16 @@ function reconcileShadowedManagedSkills() {
 	for (const dir of displaced) {
 		const rel = relative(piUserSkillsDir, dir);
 		const target = join(backupDir, rel);
+		// A skill's name is group/skill on every OS; only the paths are native.
+		const shown = rel.split(sep).join("/");
 		if (dryRun) {
-			console.log(`  would shadow: ${rel} -> ${target}`);
+			console.log(`  would shadow: ${shown} -> ${target}`);
 			continue;
 		}
 		if (existsSync(target)) fail(`Backup target already exists: ${target}`);
 		mkdirSync(dirname(target), { recursive: true });
 		renameSync(dir, target);
-		console.log(`  shadowed: ${rel} -> ${target}`);
+		console.log(`  shadowed: ${shown} -> ${target}`);
 	}
 }
 

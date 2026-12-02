@@ -183,7 +183,7 @@ test("a killed ownership lookup cannot claim that the container was already remo
 
 for (const failure of [{ code: 0, killed: true }, { code: null }]) {
   test(`interrupted schema discovery ${JSON.stringify(failure)} fails closed`, async t => {
-    const runner = setup(t, call => call.command === "test" && call.args[1].endsWith("prisma/schema.prisma") ? failure : undefined);
+    const runner = setup(t, call => call.command === "test" && call.args[1].replaceAll("\\", "/").endsWith("prisma/schema.prisma") ? failure : undefined);
     await assert.rejects(runner.verify(), /Could not check/);
     assert.deepEqual(shellCommands(runner.calls), [], "an unknown datasource must never run without isolation");
     assert.ok(!runner.calls.some(call => call.command === "docker"));

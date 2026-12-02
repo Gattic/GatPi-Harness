@@ -5,6 +5,10 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
+
+if (!CAPABILITIES.fakeExecutables) skipFile("codegraph adapter tests", "single-executable build");
 
 const {
   createCodegraphAdapter,
@@ -63,8 +67,7 @@ const missing = codegraphDoctor(tmp, { bin: path.join(tmp, "missing-codegraph"),
 assert.equal(missing.binary.found, false);
 assert.ok(missing.risks.some((r) => /not installed|not on PATH/.test(r)));
 
-const fake = path.join(tmp, "fake-codegraph.js");
-fs.writeFileSync(fake, `#!/usr/bin/env node
+const fake = writeFakeExecutable(path.join(tmp, "fake-codegraph.js"), `
 const args = process.argv.slice(2);
 if (args[0] === "affected") console.log(JSON.stringify({ tests: ["tests/foo.test.js"], other: ["src/foo.js"] }));
 else if (args[0] === "status") {
@@ -88,7 +91,6 @@ else if (args[0] === "files") console.log("src/foo.js");
 else if (args[0] === "--version" || args[0] === "version") console.log("fake-codegraph 1.0.0");
 else { console.error(\`unknown command '\${args[0] || ""}'\`); process.exitCode = 1; }
 `);
-fs.chmodSync(fake, 0o755);
 // The adapter must disable optional Git locks for the CLI whatever the inherited environment says.
 process.env.GIT_OPTIONAL_LOCKS = "1";
 recordSyncState(tmp, "sync", { command: "codegraph sync", stdout: "ok", stderr: "" });

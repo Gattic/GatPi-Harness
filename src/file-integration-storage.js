@@ -208,6 +208,8 @@ function diagnosticRows(text, fallbackAt) {
 }
 function maintainDiagnosticJsonl(file, policy, now, force = false) {
   const { fd, opened } = openValidated(file, "file");
+  let released = false;
+  const release = () => { if (!released) { released = true; fs.closeSync(fd); } };
   try {
     applyPrivateMode(fd, FILE_MODE);
     const cached = diagnosticState.get(file);
@@ -233,6 +235,9 @@ function maintainDiagnosticJsonl(file, policy, now, force = false) {
       retained = retained.slice(index);
       const temporary = `${file}.${process.pid}.${Date.now()}.retention-tmp`;
       const identity = writePrivateExclusive(temporary, retained.map((row) => `${row.line}\n`).join(""));
+      // Windows refuses to rename over a file that still has an open handle (EPERM). The identity checks
+      // below are path-based, so the handle is not needed past this point; POSIX keeps it until the end.
+      if (process.platform === "win32") release();
       try { assertPathIdentity(file, opened, "file"); fs.renameSync(temporary, file); assertPathIdentity(file, identity, "file"); }
       finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
     }
@@ -240,7 +245,7 @@ function maintainDiagnosticJsonl(file, policy, now, force = false) {
     const state = { dev: stat.dev, ino: stat.ino, bytes: stat.size, count: retained.length, oldestAt: retained.length ? Math.min(...retained.map((row) => row.at)) : now };
     diagnosticState.set(file, state);
     return { bytes: state.bytes, records: state.count, compacted: exceeded, dropped: corrupt };
-  } finally { fs.closeSync(fd); }
+  } finally { release(); }
 }
 function pruneDiagnosticJsonl(file, policy, { now = Date.now() } = {}) {
   if (!fs.existsSync(file)) return { bytes: 0, records: 0, compacted: false, dropped: 0 };

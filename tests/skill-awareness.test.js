@@ -118,7 +118,7 @@ async function runnerPrompt(record) {
   const contractPrompt = await runnerPrompt({ role: "verifier", roleContract: verifier, systemPrompt: verifier.systemPrompt });
   assert.equal(contractPrompt.split("Harness skill awareness:").length - 1, 0, "contract children receive awareness through the appended system prompt, not again inline");
   assert(!contractPrompt.includes(`System: ${verifier.systemPrompt}`), "the contract system prompt must not be duplicated into the runner prompt");
-  const rpcArgs = new SubagentRunner({ execute: async () => ({}) }).rpcArgs({ id: "sub_rpc", task: "Inspect.", workspacePolicy: "shared-readonly", role: "verifier", roleContract: verifier, systemPrompt: verifier.systemPrompt }, { rpc: { noSession: true } }).args;
+  const rpcArgs = new SubagentRunner({ execute: async () => ({}) }).rpcArgs({ id: "sub_rpc", task: "Inspect.", workspacePolicy: "shared-readonly", role: "verifier", roleContract: verifier, systemPrompt: verifier.systemPrompt }, { rpc: { noSession: true, thinkingLevel: "low" } }).args;
   assert.equal(rpcArgs.filter((arg) => arg === "--append-system-prompt").length, 1, "the contract is appended exactly once");
   assert.equal(rpcArgs[rpcArgs.indexOf("--append-system-prompt") + 1], verifier.systemPrompt, "the appended system prompt is the contract prompt");
 

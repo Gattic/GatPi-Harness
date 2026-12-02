@@ -148,7 +148,7 @@ function compressedRef(payload) {
   const preview = execFileSync(process.execPath, [script, `--file=${entropy}`], { cwd, encoding: "utf8" });
   assert.match(preview, /candidate files: 1/);
   assert(!preview.includes(assignmentValue));
-  const manifestId = preview.match(/manifest: .*\/(privacy-remediation-[a-z0-9-]+)\.json/i)?.[1];
+  const manifestId = preview.match(/manifest: .*[\\/](privacy-remediation-[a-z0-9-]+)\.json/i)?.[1];
   assert(manifestId, "CLI preview returns an opaque manifest id");
   const applied = execFileSync(process.execPath, [script, "--apply", "--yes", `--manifest=${manifestId}`], { cwd, encoding: "utf8" });
   assert.match(applied, /"sanitizedFiles": 1/);

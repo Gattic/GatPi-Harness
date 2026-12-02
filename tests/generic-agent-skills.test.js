@@ -6,6 +6,13 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
+const { CAPABILITIES } = require("./helpers/capabilities");
+
+// The bundle ships Python tools; a machine without a working python3 still checks everything else.
+function runPython(args, options) {
+  if (CAPABILITIES.python) return execFileSync("python3", args, options);
+  console.log(`generic agent skills python check skipped (python3 unavailable): ${args.join(" ")}`);
+}
 
 const root = path.resolve(__dirname, "..");
 const pack = path.join(root, "skills");
@@ -61,8 +68,8 @@ const fingerprints = () => generatedFiles.map((file) => [file, crypto.createHash
   .update(fs.readFileSync(path.join(pack, file))).digest("hex")]);
 const before = fingerprints();
 const options = { cwd: pack, env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" }, stdio: "inherit" };
-execFileSync("python3", ["tools/validate_skills.py"], options);
-execFileSync("python3", ["-m", "unittest", "discover", "-s", "tests", "-v"], options);
+runPython(["tools/validate_skills.py"], options);
+runPython(["-m", "unittest", "discover", "-s", "tests", "-v"], options);
 assert.deepEqual(fingerprints(), before, "regeneration must preserve every skill, eval and inventory byte");
 
 // The restored handoff must keep its durable whole-session continuation
@@ -167,7 +174,7 @@ const compatibility = fs.readFileSync(path.join(source, "procedural-3d-blender",
 for (const required of ["Measured 5.1.2", "NOT TESTED", "set_gn_input()", "omitted_options"]) {
   assert.ok(compatibility.includes(required), `version compatibility record must keep: ${required}`);
 }
-execFileSync("python3", ["tools/check_blender_bundle.py"], options);
+runPython(["tools/check_blender_bundle.py"], options);
 
 const migration = fs.readFileSync(path.join(root, "docs", "skill-bundle-migration.md"), "utf8");
 for (const required of ["legacy-skills.tar.gz", "manifest.json", "Coverage decisions", "NOT TESTED"]) {

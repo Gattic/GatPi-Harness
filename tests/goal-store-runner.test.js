@@ -7,6 +7,8 @@ const { GoalStore } = require("../.pi/extensions/goal/goal-store.js");
 const { GoalRunner, extractFirstJsonObject, validateDecision, isUnsafeNextPrompt, pendingPromptHasBranchOutput, createFixtureHermesAsk, commandOutput, publicGoalPacket } = require("../.pi/extensions/goal/goal-runner.js");
 const { HermesAdvisoryAdapter } = require("../src/integration-boundary.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { CAPABILITIES } = require("./helpers/capabilities");
+const { writeFakeExecutable } = require("./helpers/fake-executable");
 
 function runningPrompt(prompt, reasonCode = "continue") { return { schemaVersion: 3, status: "running", action: { kind: "inspect", targetKind: "status", targetRef: "goal-current", prompt }, reasonCode, requiresUserInput: false, completionEvidenceIds: [] }; }
 function terminal(status, reasonCode, completionEvidenceIds = []) { return { schemaVersion: 3, status, action: null, reasonCode, requiresUserInput: false, completionEvidenceIds }; }
@@ -200,10 +202,10 @@ async function testRunnerRepairsRedundantCurrentProjectQuestion() {
 }
 
 async function testRunnerRepairsMismatchedTopologyInputRef() {
+  // Hermes readiness needs a binary that resolves as a program: a shell script is not one on Windows.
+  if (!CAPABILITIES.fakeExecutables) { console.log("goal-store-runner topology input ref repair skipped (single-executable build unavailable)"); return; }
   const dir = await tempDir();
-  const binary = path.join(dir, "hermes");
-  await fs.writeFile(binary, "#!/bin/sh\nexit 0\n");
-  await fs.chmod(binary, 0o755);
+  const binary = writeFakeExecutable(path.join(dir, "hermes"), { posix: "#!/bin/sh\nexit 0\n", node: "process.exit(0);" });
   let controllerPrompt = "";
   let repairPrompt = "";
   const hermes = new HermesAdvisoryAdapter({
@@ -314,10 +316,9 @@ async function testRunnerBlocksAfterInitialTimeoutRetryExhaustion() {
 }
 
 async function testRunnerUsesControllerTimeoutForTwoConsecutiveTimeouts() {
+  if (!CAPABILITIES.fakeExecutables) { console.log("goal-store-runner controller timeout budget skipped (single-executable build unavailable)"); return; }
   const dir = await tempDir();
-  const binary = path.join(dir, "hermes");
-  await fs.writeFile(binary, "#!/bin/sh\nexit 0\n");
-  await fs.chmod(binary, 0o755);
+  const binary = writeFakeExecutable(path.join(dir, "hermes"), { posix: "#!/bin/sh\nexit 0\n", node: "process.exit(0);" });
   const controllerTimeouts = [];
   const hermes = new HermesAdvisoryAdapter({
     cwd: dir,

@@ -8,7 +8,7 @@ const { createCheckpoint, revertCheckpoint, listCheckpoints, formatCheckpoints, 
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const repo = tmpFixture("pi-safe-try-");
-execSync("git init -q && git config user.email t@t && git config user.name t", { cwd: repo });
+execSync("git init -q && git config user.email t@t && git config user.name t && git config core.autocrlf false", { cwd: repo });
 fs.writeFileSync(path.join(repo, "a.js"), "base\n");
 execSync("git add -A && git commit -qm init", { cwd: repo });
 
@@ -53,7 +53,7 @@ assert.throws(() => revertCheckpoint(repo, "nope"), /not found/i);
 
 // A large generated tree must not become an unbounded model-visible tool result.
 const largeRepo = tmpFixture("pi-safe-try-large-");
-execSync("git init -q && git config user.email t@t && git config user.name t", { cwd: largeRepo });
+execSync("git init -q && git config user.email t@t && git config user.name t && git config core.autocrlf false", { cwd: largeRepo });
 fs.writeFileSync(path.join(largeRepo, "tracked.txt"), "base\n");
 execSync("git add -A && git commit -qm init", { cwd: largeRepo });
 const largeUntrackedCount = 2_000;
