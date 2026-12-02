@@ -5,6 +5,7 @@
 const os = require("node:os");
 const path = require("node:path");
 
+const WINDOWS = process.platform === "win32";
 const POSIX_DENIED_PREFIXES = Object.freeze(["/etc", "/usr", "/bin", "/sbin", "/var"]);
 const WINDOWS_SYSTEM_DIRECTORIES = Object.freeze(["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"]);
 
@@ -49,4 +50,4 @@ function deniedPathPrefixes({ platform = process.platform, env = process.env, ho
   return prefixes;
 }
 
-module.exports = { POSIX_DENIED_PREFIXES, WINDOWS_SYSTEM_DIRECTORIES, homeDir, expandHome, isWithinPath, isFilesystemRoot, deniedPathPrefixes };
+module.exports = { WINDOWS, POSIX_DENIED_PREFIXES, WINDOWS_SYSTEM_DIRECTORIES, homeDir, expandHome, isWithinPath, isFilesystemRoot, deniedPathPrefixes };
