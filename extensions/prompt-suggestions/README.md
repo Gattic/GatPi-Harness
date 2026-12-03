@@ -81,7 +81,7 @@ Environment variables:
 - `PI_PROMPT_SUGGESTION_ACCEPT_KEY=ctrl+space` changes the accept key. Defaults to `tab`.
 - `PI_PROMPT_SUGGESTION_RETRY_KEY=ctrl+r` changes the retry/retrigger key. Defaults to `ctrl+r`.
 
-The prompt packet restores the original eight-message recent-context semantics as one scanner-redacted string, capped at 900 characters per public text message and 6,000 characters total by default, plus bounded public skill telemetry. It never contains raw session objects, unredacted tool output, private reasoning, secrets, command arguments, or absolute paths. Model input and output are scanned before use.
+The prompt packet restores the original eight-message recent-context semantics as one scanner-redacted string, plus bounded public skill telemetry. A message over its bound keeps its start and its end around a `[truncated]` marker: 2,400 characters for the latest assistant reply and 900 for each other message. Over the total budget (6,000 characters by default), whole older messages are dropped and a leading `[truncated] N earlier messages omitted` line says so; no message is cut mid-text to make room. It never contains raw session objects, unredacted tool output, private reasoning, secrets, command arguments, or absolute paths. Model input and output are scanned before use.
 
 ## Status and observability
 

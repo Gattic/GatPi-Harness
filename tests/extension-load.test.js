@@ -1013,6 +1013,24 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.match(excerpt, /\[assistant\] bounded context 1 \[REDACTED_COMMAND\]/, "recent context should redact command lines");
         assert.match(excerpt, /\[assistant\] Verified \[REDACTED_PATH\]/, "recent context should redact private paths");
         assert.match(excerpt, /\[toolResult\] focused verification passed$/, "recent context should retain the latest bounded public outcome");
+        assert.doesNotMatch(excerpt, /\[truncated\]/, "context that fits its bounds should carry no truncation marker");
+
+        const filler = (label, count) => Array.from({ length: count }, (_, index) => `${label}${index}`).join(" ");
+        const longExcerpt = publicExcerpt({ getBranch: () => [
+          userMessage,
+          ...Array.from({ length: 6 }, (_, index) => ({ message: { role: "toolResult", content: `Tool ${index} start. ${filler("tool", 400)} Tool ${index} end.` } })),
+          { message: { role: "assistant", content: [{ type: "text", text: `Reply start. ${filler("middle", 4000)} Next step: run the Android instrumentation tests.` }] } },
+        ] });
+        const longLines = longExcerpt.split("\n");
+        assert.ok(longExcerpt.length <= 6000, "recent context should stay within the default total budget");
+        assert.match(longLines[0], /^\[truncated\] [1-7] earlier messages? omitted$/, "messages dropped for the budget should be marked");
+        assert.ok(longLines.slice(1).every((line) => /^\[(?:user|assistant|toolResult)\] /.test(line)), "the budget should drop whole older messages instead of cutting one mid-text");
+        const latestReply = longLines.at(-1);
+        assert.match(latestReply, /^\[assistant\] Reply start\. middle0 .* middle\d+ \[truncated\] middle\d+ .* Next step: run the Android instrumentation tests\.$/, "the latest reply should keep its start and its end around a marked cut at word boundaries");
+        assert.ok(latestReply.length > 900 + "[assistant] ".length && latestReply.length <= 2400 + "[assistant] ".length, "the latest reply should keep more than an older message, within its own bound");
+        const lastTool = longLines.at(-2);
+        assert.match(lastTool, /^\[toolResult\] Tool 5 start\. tool0 .* tool\d+ \[truncated\] tool\d+ .* Tool 5 end\.$/, "older messages should keep their start and their end around a marked cut");
+        assert.ok(lastTool.length <= 900 + "[toolResult] ".length, "older messages should stay within the per-message bound");
 
         const truncationExcerpt = publicExcerpt({ getBranch: () => [
           userMessage,

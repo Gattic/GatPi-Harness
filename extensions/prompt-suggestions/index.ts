@@ -15,7 +15,7 @@ type SuggestionListener = (suggestion: string | null) => void;
 
 const require = createRequire(import.meta.url);
 const { refinementPolicy, DEFAULT_POLICY: REFINEMENT_POLICY_DEFAULTS } = require("../../src/prompt-suggestion-policy.js");
-const { DEFAULT_CONTEXT_CHARS, MAX_CONTEXT_CHARS, MAX_DIRECTION_CHARS, PUBLIC_MESSAGE_CHARS, configPath, formatModelRef, inspectModelConfig, parseModelRef, promptTextIsSafe, readModelConfig, redactPromptText, requestModelSuggestion, writeModelConfig } = require("../../src/prompt-suggestion-model.js");
+const { DEFAULT_CONTEXT_CHARS, LATEST_REPLY_CHARS, MAX_CONTEXT_CHARS, MAX_DIRECTION_CHARS, PUBLIC_MESSAGE_CHARS, configPath, formatModelRef, inspectModelConfig, parseModelRef, promptTextIsSafe, readModelConfig, redactPromptText, requestModelSuggestion, writeModelConfig } = require("../../src/prompt-suggestion-model.js");
 const { createExtensionTelemetry, instrumentExtensionCommands } = require("../../src/pi-extension-kit.js");
 const { readPromptSuggestionTelemetryEvents } = require("../../src/extension-telemetry.js");
 
@@ -40,6 +40,11 @@ const DISABLED = process.env.PI_PROMPT_SUGGESTIONS === "0" || process.env.PI_PRO
 const MAX_RENDERED_SUGGESTION_LINES = 6;
 const MAX_SUGGESTION_CHARS = 1200;
 const REFINE_MAX_CONTEXT_CHARS = Math.max(1000, Math.min(MAX_CONTEXT_CHARS, envInteger("PI_PROMPT_SUGGESTIONS_CONTEXT_CHARS", DEFAULT_CONTEXT_CHARS, 1000)));
+// Bounds redaction work on very large messages; the public bounds apply after redaction.
+const SOURCE_MESSAGE_CHARS = 32_000;
+// Room for a role label and the omitted-messages note, so the newest message always fits the context budget.
+const CONTEXT_LINE_RESERVE = 64;
+const TRUNCATED = "[truncated]";
 const EXTENSION_VERSION = "prompt-suggestions-2026-10-18.1";
 // Extension-bus event carrying the next-prompt suggestion (string) or null, for
 // status consumers such as the pi-dash session dashboard.
@@ -76,8 +81,8 @@ export function suggestionFailure(error: unknown): PromptSuggestionResult {
   return { ok: false, suggestion: null, outcome: advisoryFailureOutcome(reasonCode), reasonCode };
 }
 
-function textFromContent(content: unknown, maxChars = 4000): string {
-  const cap = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 4000;
+function textFromContent(content: unknown, maxChars: number): string {
+  const cap = Math.floor(maxChars);
   if (typeof content === "string") return content.slice(0, cap);
   if (content && typeof content === "object" && !Array.isArray(content)) {
     const block = content as { type?: unknown; text?: unknown; content?: unknown };
@@ -203,17 +208,50 @@ function sessionMessages(sessionManager: SessionManagerLike): Array<Record<strin
     .filter((message): message is Record<string, unknown> => !!message && typeof message === "object");
 }
 
-function scannerSafeContextMessage(message: Record<string, unknown>): string | null {
-  const role = ["user", "assistant", "toolResult", "bashExecution"].includes(String(message.role)) ? String(message.role) : "other";
-  const text = redactPromptText(textFromContent(message.content ?? (message as { output?: unknown }).output ?? "", PUBLIC_MESSAGE_CHARS), PUBLIC_MESSAGE_CHARS);
-  if (!text || !promptTextIsSafe(text, PUBLIC_MESSAGE_CHARS)) return null;
-  return `[${role}] ${text}`;
+/** Keeps the start and the end of text within maxChars, marking the removed middle with [truncated]. */
+function keepStartAndEnd(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const marker = ` ${TRUNCATED} `;
+  const room = Math.max(0, maxChars - marker.length);
+  let start = text.slice(0, Math.ceil(room / 2));
+  let end = text.slice(text.length - Math.floor(room / 2));
+  // Cutting at whitespace keeps words, paths and redaction placeholders whole.
+  const startCut = start.search(/\s\S*$/);
+  if (startCut > 0) start = start.slice(0, startCut);
+  const endCut = end.search(/\s/);
+  if (endCut >= 0) end = end.slice(endCut + 1);
+  return `${start.trimEnd()}${marker}${end.trimStart()}`;
+}
+
+/** The message's scanner-redacted public text; empty when it has none. */
+function redactedMessageText(message: Record<string, unknown>): string {
+  const raw = textFromContent(message.content ?? (message as { output?: unknown }).output ?? "", Number.POSITIVE_INFINITY);
+  // Redacting before the public cut keeps secrets, paths and code blocks whole in the redactor's view.
+  return redactPromptText(keepStartAndEnd(raw, SOURCE_MESSAGE_CHARS), Number.POSITIVE_INFINITY);
 }
 
 export function publicSessionExcerpt(sessionManager: SessionManagerLike): string | null {
-  const excerpt = sessionMessages(sessionManager).slice(-8).map(scannerSafeContextMessage).filter(Boolean).join("\n");
-  const bounded = excerpt.length > REFINE_MAX_CONTEXT_CHARS ? excerpt.slice(-REFINE_MAX_CONTEXT_CHARS) : excerpt;
-  return bounded && promptTextIsSafe(bounded, REFINE_MAX_CONTEXT_CHARS) ? bounded : null;
+  const recent = sessionMessages(sessionManager).slice(-8)
+    .map((message) => ({
+      role: ["user", "assistant", "toolResult", "bashExecution"].includes(String(message.role)) ? String(message.role) : "other",
+      text: redactedMessageText(message),
+    }))
+    .filter((entry) => entry.text);
+  const latestReply = recent.map((entry) => entry.role).lastIndexOf("assistant");
+  const lines = recent.flatMap((entry, index) => {
+    const cap = Math.min(index === latestReply ? LATEST_REPLY_CHARS : PUBLIC_MESSAGE_CHARS, REFINE_MAX_CONTEXT_CHARS - CONTEXT_LINE_RESERVE);
+    const text = keepStartAndEnd(entry.text, cap);
+    return promptTextIsSafe(text, cap) ? [`[${entry.role}] ${text}`] : [];
+  });
+  // Over budget, drop whole older messages rather than cutting any message mid-text.
+  let kept = lines;
+  let excerpt = kept.join("\n");
+  while (excerpt.length > REFINE_MAX_CONTEXT_CHARS && kept.length > 1) {
+    kept = kept.slice(1);
+    const omitted = lines.length - kept.length;
+    excerpt = `${TRUNCATED} ${omitted} earlier ${omitted === 1 ? "message" : "messages"} omitted\n${kept.join("\n")}`;
+  }
+  return excerpt && promptTextIsSafe(excerpt, REFINE_MAX_CONTEXT_CHARS) ? excerpt : null;
 }
 
 function recentSubagentToolResults(sessionManager: SessionManagerLike): boolean {
