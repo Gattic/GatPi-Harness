@@ -15,6 +15,8 @@ const MAX_OUTPUT_CHARS = 12000;
 const MAX_SKILL_CONTEXT_CHARS = 800;
 const MAX_DIRECTION_CHARS = 2000;
 const PUBLIC_MESSAGE_CHARS = 900;
+// The latest assistant reply usually ends with its outcome and next step, so it keeps more.
+const LATEST_REPLY_CHARS = 2400;
 
 const SYSTEM_PROMPT = `You are suggesting the user's next prompt in a command-line coding assistant. Return ONLY one concise, complete prompt for the best next step. It may be multiple lines when a structured prompt is genuinely more useful. Do not quote it. Aim for at most 240 characters, but always finish the prompt and never end it with an ellipsis. If there is no useful next step, return an empty string. When a direction for the next prompt is supplied, make the prompt follow it: it carries the user's intent, opinions, and constraints.`;
 
@@ -201,6 +203,7 @@ module.exports = {
   CONFIG_SCHEMA_VERSION,
   CONFIG_FILENAME,
   DEFAULT_CONTEXT_CHARS,
+  LATEST_REPLY_CHARS,
   MAX_CONTEXT_CHARS,
   MAX_DIRECTION_CHARS,
   MAX_OUTPUT_CHARS,

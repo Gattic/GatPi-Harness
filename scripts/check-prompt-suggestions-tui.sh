@@ -115,9 +115,9 @@ fi
 
 # Resume a deterministic completed turn. The empty editor should schedule
 # automatically and send the scanner-redacted eight-message context through the
-# configured model. The tool result is cut at `/home/` by the extension's
-# 900-character source bound, exercising the truncation/privacy regression before
-# an explicit Ctrl+R retry.
+# configured model. The tool result crosses the extension's 900-character
+# per-message bound at a `/home/` path, exercising the truncation/privacy
+# regression before an explicit Ctrl+R retry.
 session_file="$workdir/session.jsonl"
 node - "$session_file" "$workdir" <<'NODE'
 const fs = require("node:fs");

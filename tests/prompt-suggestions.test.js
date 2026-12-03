@@ -94,7 +94,7 @@ assert.match(source, /skillSuggestionContext/, "prompt suggestions should includ
 assert.match(source, /r\.evidence\?\.invoked === true/, "prompt suggestions should ignore failures from skills that were only retrieved as advisory context");
 assert.match(source, /const failed = evaluated\.filter/, "prompt suggestions should derive failures only from explicit skill evaluations");
 assert.match(source, /Local skill telemetry \(public, advisory\)/, "skill context should be public and advisory");
-assert.match(source, /maxChars = 4000/, "prompt suggestions should cap message text before regex/render work");
+assert.match(source, /redactPromptText\(keepStartAndEnd\(raw, SOURCE_MESSAGE_CHARS\)/, "prompt suggestions should cap message text before regex/render work");
 assert.match(source, /currentRefinementPolicy/, "automatic model refinement should be governed by measured evidence");
 assert.match(source, /automaticAttemptAllowed = policy\.automatic \|\| policy\.bootstrap/, "auto mode should permit only eligible refinement or a bounded evidence-bootstrap attempt");
 assert.match(source, /options\.force \? !policy\.manual : !automaticAttemptAllowed/, "manual retry and automatic refinement must respect distinct policy gates");
