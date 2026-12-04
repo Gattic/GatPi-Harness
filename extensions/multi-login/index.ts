@@ -136,7 +136,11 @@ export default function multiLogin(pi: ExtensionAPI) {
     askQuestion: async (question: any, signal?: AbortSignal) => {
       const ui = activeContext?.hasUI ? activeContext.ui : undefined;
       if (!ui?.select || question.options.length === 0) return undefined;
-      const labels: string[] = question.options.map((option: any) => option.name || option.id);
+      // The dialog returns the chosen label, and two options can share their
+      // text, so each label carries its position to stay unique.
+      const labels: string[] = question.options.map(
+        (option: any, index: number) => `${index + 1}. ${option.name || option.id}`,
+      );
       const choice = await ui.select(`${question.text}\n(Esc: answer in your next message instead)`, labels, { signal });
       const index = choice === undefined ? -1 : labels.indexOf(choice);
       return index < 0 ? undefined : question.options[index].id;

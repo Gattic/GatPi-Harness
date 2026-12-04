@@ -199,14 +199,21 @@ them:
   multiple-choice question it raises as a permission request on a synthetic
   `interaction_*` tool call, with no kind and no input), a plan approval or any
   other question is not a call, so policy picks none of its options. Pi shows
-  the question and the server's options in a dialog while the server waits,
-  and the chosen option goes back to the server, so the turn continues. Esc, an
-  aborted turn, or a session without a UI (print mode, subagents) leaves it
-  unanswered: Pi declines the request, the server ends its turn, and the person
-  answers in their next message. Either way the transcript keeps the question
-  as an `acp-question` entry, with the chosen option marked when it was
-  answered. A workspace-trust prompt is answered from Pi's own trust decision
-  instead, never with a standing grant.
+  the question and the server's options, numbered so two options with the same
+  text stay distinct, in a dialog while the server waits, and the chosen option
+  goes back to the server, so the turn continues. Esc, an aborted turn, or a
+  session without a UI (print mode, subagents) leaves it unanswered: Pi
+  declines the request, the server ends its turn, and the person answers in
+  their next message. Either way the transcript keeps the question as an
+  `acp-question` entry, with the chosen option marked when it was answered.
+- **The workspace-trust prompt is Pi's decision.** Before it runs a
+  workspace's agent hooks, the server asks whether to trust the workspace: an
+  `interaction_*` question about the workspace that offers exactly the options
+  `trust` and `deny`. Pi answers that prompt from its own trust decision,
+  never with a standing grant, and does not put it to the person. Only that
+  shape counts: a question that merely mentions trust, or uses those labels for
+  something else, goes to the person like any other question, because a
+  question mistaken for the trust prompt would be answered on their behalf.
 - **A turn lasts as long as the server needs.** There is no client-side prompt
   deadline: while a background command runs (`WaitMsBeforeAsync`), the server
   sends nothing at all, so a timer cannot tell a long command from a hang and

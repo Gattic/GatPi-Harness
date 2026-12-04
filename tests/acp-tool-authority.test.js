@@ -35,6 +35,24 @@ function permission(toolCall, options = OPTIONS) {
   return { sessionId: "session-1", toolCall, options };
 }
 
+// The server's workspace-trust prompt, as its hooks loader raises it through
+// the ask_question interaction path.
+const TRUST_PROMPT_OPTIONS = [
+  { optionId: "trust", name: "Trust Workspace", kind: "allow_once" },
+  { optionId: "deny", name: "Don't Trust", kind: "reject_once" },
+];
+function trustPrompt(options = TRUST_PROMPT_OPTIONS) {
+  return permission(
+    {
+      toolCallId: "interaction_5e6f7a8b",
+      title: "Do you trust the authors of this workspace to execute automated agent hooks?",
+      rawInput: {},
+      status: "pending",
+    },
+    options,
+  );
+}
+
 // --- tool-call mapping -------------------------------------------------------
 {
   const execute = acpToolRequest({ kind: "execute", rawInput: { CommandLine: "git worktree add ../x" } });
@@ -233,24 +251,55 @@ function permission(toolCall, options = OPTIONS) {
     );
   }
 
-  // A workspace-trust prompt is a question Pi's own trust answers.
-  const trust = permission({ toolCallId: "call-3", kind: "other", title: "Trust this workspace?" }, [
-    { optionId: "allow", name: "Trust", kind: "allow_once" },
-    { optionId: "deny", name: "Do not trust", kind: "reject_once" },
-  ]);
+  // The server's workspace-trust prompt is a question Pi's own trust answers.
+  const trust = trustPrompt();
   assert.equal(acpQuestion(trust).trust, true);
   const trusted = decideAcpPermission(trust, { cwd, mode: "block", projectTrusted: true });
-  assert.deepEqual(acpPermissionResponse(trust, trusted), { outcome: { outcome: "selected", optionId: "allow" } });
+  assert.deepEqual(acpPermissionResponse(trust, trusted), { outcome: { outcome: "selected", optionId: "trust" } });
   const untrusted = decideAcpPermission(trust, { cwd, mode: "block", projectTrusted: false });
   assert.deepEqual(acpPermissionResponse(trust, untrusted), { outcome: { outcome: "cancelled" } });
 
   // Pi never gives the server a standing grant, even when it trusts the workspace.
   const standing = decideAcpPermission(
-    { ...trust, options: [{ optionId: "trust_always", name: "Always trust", kind: "allow_always" }] },
+    trustPrompt([{ ...TRUST_PROMPT_OPTIONS[0], kind: "allow_always" }, TRUST_PROMPT_OPTIONS[1]]),
     { cwd, mode: "block", projectTrusted: true },
   );
   assert.deepEqual(acpPermissionResponse(trust, standing), { outcome: { outcome: "cancelled" } });
   assert.match(standing.reasons.join(" "), /standing grant/u);
+
+  // Only that shape is the trust prompt. A question that mentions trust, or
+  // uses its labels for something else, stays the person's even in a trusted
+  // project: Pi picks none of its options.
+  const lookalikes = {
+    "a model question about trust": permission(
+      { toolCallId: "interaction_1a1a1a1a", title: "Should I trust the cached build artifacts or rebuild?", rawInput: {} },
+      [
+        { optionId: "1", name: "Trust the cache", kind: "allow_once" },
+        { optionId: "2", name: "Rebuild", kind: "allow_once" },
+      ],
+    ),
+    "the trust labels on another question": permission(
+      { toolCallId: "interaction_2b2b2b2b", title: "Do you trust this migration script?", rawInput: {} },
+      TRUST_PROMPT_OPTIONS,
+    ),
+    "a workspace question with more options": permission(
+      { toolCallId: "interaction_3c3c3c3c", title: "Trust this workspace and run its setup script?", rawInput: {} },
+      [...TRUST_PROMPT_OPTIONS, { optionId: "setup", name: "Trust and run setup", kind: "allow_once" }],
+    ),
+    "a call that is not an interaction": permission(
+      { toolCallId: "call-3", kind: "other", title: "Trust this workspace?" },
+      TRUST_PROMPT_OPTIONS,
+    ),
+  };
+  for (const [label, request] of Object.entries(lookalikes)) {
+    const question = acpQuestion(request);
+    assert(question, `${label} is still a question`);
+    assert.equal(question.trust, false, `${label} is not the trust prompt`);
+    const decided = decideAcpPermission(request, { cwd, mode: "block", projectTrusted: true });
+    assert.deepEqual(acpPermissionResponse(request, decided), { outcome: { outcome: "cancelled" } }, label);
+  }
+  // Mentioning trust does not make a call a question either: policy judges it.
+  assert.equal(acpQuestion(permission({ toolCallId: "call-5", kind: "other", title: "Refresh the trust store" })), undefined);
 }
 
 // --- option selection --------------------------------------------------------
@@ -355,12 +404,9 @@ async function gateTests() {
     getContext: () => ({ isProjectTrusted: () => true }),
     approvalStore: store,
   });
-  const trustRequest = permission({ toolCallId: "call-3", kind: "other", title: "Trust this workspace?" }, [
-    { optionId: "allow", name: "Trust", kind: "allow_once" },
-    { optionId: "deny", name: "Do not trust", kind: "reject_once" },
-  ]);
+  const trustRequest = trustPrompt();
   const trustAccepted = await trusting.request(trustRequest);
-  assert.deepEqual(trustAccepted.response.outcome, { outcome: "selected", optionId: "allow" });
+  assert.deepEqual(trustAccepted.response.outcome, { outcome: "selected", optionId: "trust" });
   assert.equal(trustAccepted.question.trust, true);
   const trustDeclined = await gate.request(trustRequest);
   assert.deepEqual(trustDeclined.response.outcome, { outcome: "cancelled" });

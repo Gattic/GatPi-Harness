@@ -49,8 +49,16 @@ const ACTION_KINDS = new Set([
  * prefix, no kind and no input, so the title alone may not read as a question.
  */
 const INTERACTION_ID_PREFIX = "interaction_";
-/** A workspace-trust prompt: Pi's own trust decision answers it. */
-const TRUST_PATTERN = /\b(trust|trusted|workspace trust)\b/iu;
+/**
+ * The server's own workspace-trust prompt, raised before it runs a workspace's
+ * agent hooks, is an interaction about the workspace that offers exactly these
+ * options. Pi's trust decision answers it. A question the model asks is an
+ * interaction too, and its wording or option labels may mention trust, so the
+ * prompt is recognized by its whole shape: a question misread as the trust
+ * prompt would be answered on the person's behalf.
+ */
+const TRUST_OPTION_IDS = ["trust", "deny"];
+const WORKSPACE_PATTERN = /\bworkspace\b/iu;
 /** Titles that read as a question for the person rather than a call to judge. */
 const QUESTION_PATTERN = /\?\s*$|\b(plan|question|confirm|proceed|approve)\b/iu;
 
@@ -122,6 +130,12 @@ function questionText(toolCall = {}) {
   return [...new Set(parts)].join(" — ").slice(0, 4000);
 }
 
+function isTrustPrompt(interaction, text, options) {
+  if (!interaction || !WORKSPACE_PATTERN.test(text)) return false;
+  const ids = options.map((option) => String(option?.optionId ?? ""));
+  return ids.length === TRUST_OPTION_IDS.length && TRUST_OPTION_IDS.every((id) => ids.includes(id));
+}
+
 /**
  * Whether a request is a question for the person rather than permission for an
  * action. Pi can only judge calls: it has a command or a path, and its policy
@@ -142,11 +156,10 @@ function acpQuestion(request) {
   if (!text) return undefined;
   const kind = String(toolCall?.kind || "other").trim().toLowerCase();
   const options = optionList(request?.options);
-  const trust = TRUST_PATTERN.test(text);
   const interaction = String(toolCall?.toolCallId ?? "").startsWith(INTERACTION_ID_PREFIX);
-  const asks =
-    interaction || QUESTION_KINDS.has(kind) || trust || (!ACTION_KINDS.has(kind) && QUESTION_PATTERN.test(text));
+  const asks = interaction || QUESTION_KINDS.has(kind) || (!ACTION_KINDS.has(kind) && QUESTION_PATTERN.test(text));
   if (!asks) return undefined;
+  const trust = isTrustPrompt(interaction, text, options);
   return {
     text,
     kind,

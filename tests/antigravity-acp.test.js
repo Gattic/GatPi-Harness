@@ -2362,7 +2362,40 @@ const MOCK_QUESTION_SERVER = String.raw`
 const fs = require("node:fs");
 const readline = require("node:readline");
 const logPath = process.env.ACP_MOCK_LOG;
-const trustPrompt = process.env.ACP_MOCK_TRUST === "1";
+const questions = {
+  package: {
+    toolCall: { toolCallId: "call-9", kind: "ask_user", title: "Which package manager should I use?" },
+    options: [
+      { optionId: "npm", name: "npm" },
+      { optionId: "pnpm", name: "pnpm" },
+    ],
+  },
+  // The server's workspace-trust prompt, raised by its hooks loader through ask_question.
+  trust: {
+    toolCall: {
+      toolCallId: "interaction_9a9a9a9a",
+      title: "Do you trust the authors of this workspace to execute automated agent hooks?",
+      rawInput: {},
+    },
+    options: [
+      { optionId: "trust", name: "Trust Workspace", kind: "allow_once" },
+      { optionId: "deny", name: "Don't Trust", kind: "reject_once" },
+    ],
+  },
+  // A question the model asks that only mentions trust.
+  lookalike: {
+    toolCall: {
+      toolCallId: "interaction_8b8b8b8b",
+      title: "Should I trust the cached build artifacts or rebuild?",
+      rawInput: {},
+    },
+    options: [
+      { optionId: "1", name: "Trust the cache", kind: "allow_once" },
+      { optionId: "2", name: "Rebuild", kind: "allow_once" },
+    ],
+  },
+};
+const question = questions[process.env.ACP_MOCK_QUESTION || "package"];
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const log = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + "\n");
 const update = (payload) =>
@@ -2421,35 +2454,12 @@ rl.on("line", (line) => {
       break;
     case "session/prompt":
       promptId = message.id;
-      update({
-        sessionUpdate: "tool_call",
-        toolCallId: "call-9",
-        kind: trustPrompt ? "other" : "ask_user",
-        title: trustPrompt ? "Trust this workspace?" : "Which package manager should I use?",
-        status: "pending",
-        rawInput: { Question: trustPrompt ? "Trust this workspace?" : "Which package manager should I use?" },
-      });
+      update({ sessionUpdate: "tool_call", ...question.toolCall, status: "pending" });
       send({
         jsonrpc: "2.0",
         id: 9001,
         method: "session/request_permission",
-        params: {
-          sessionId: "session-1",
-          toolCall: {
-            toolCallId: "call-9",
-            kind: trustPrompt ? "other" : "ask_user",
-            title: trustPrompt ? "Trust this workspace?" : "Which package manager should I use?",
-          },
-          options: trustPrompt
-            ? [
-                { optionId: "allow", name: "Trust", kind: "allow_once" },
-                { optionId: "deny", name: "Do not trust", kind: "reject_once" },
-              ]
-            : [
-                { optionId: "npm", name: "npm" },
-                { optionId: "pnpm", name: "pnpm" },
-              ],
-        },
+        params: { sessionId: "session-1", toolCall: question.toolCall, options: question.options },
       });
       break;
     default:
@@ -2496,7 +2506,7 @@ async function questionAuthorityTests() {
             env: {
               ...process.env,
               ACP_MOCK_LOG: logPath,
-              ACP_MOCK_TRUST: options.trustPrompt ? "1" : "0",
+              ACP_MOCK_QUESTION: options.question ?? "package",
             },
             initializeTimeoutMs: 5_000,
             operationTimeoutMs: 5_000,
@@ -2574,7 +2584,7 @@ async function questionAuthorityTests() {
   assert.equal(aborted.asked[0].answer, undefined, "a withdrawn question has no answer");
 
   // A trust prompt is Pi's decision, never the person's.
-  const trustAsked = await ask({ trustPrompt: true, trusted: false, answer: async () => assert.fail("asked") });
+  const trustAsked = await ask({ question: "trust", trusted: false, answer: async () => assert.fail("asked") });
   assert.equal(trustAsked.prompted.length, 0, "a trust prompt is not put to the person");
   assert.equal(
     trustAsked.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.outcome,
@@ -2605,17 +2615,28 @@ async function questionAuthorityTests() {
   );
 
   // Pi trusts the workspace, so its own trust decision answers the prompt.
-  const trusted = await ask({ trustPrompt: true, trusted: true });
+  const trusted = await ask({ question: "trust", trusted: true });
   assert.equal(trusted.asked[0].trust, true, "a trust prompt is recognized as one");
   assert.equal(
     trusted.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.optionId,
-    "allow",
+    "trust",
     "a trusted workspace is accepted",
   );
   assert.equal(trusted.events.at(-1).message.stopReason, "stop");
 
-  // An untrusted workspace leaves the prompt to the person.
-  const untrusted = await ask({ trustPrompt: true, trusted: false });
+  // A question that only mentions trust is the person's, even in a trusted
+  // project: Pi's trust decision never answers it.
+  const lookalike = await ask({ question: "lookalike", trusted: true, answer: async () => "2" });
+  assert.equal(lookalike.prompted.length, 1, "a question about trust is put to the person");
+  assert.equal(lookalike.asked[0].trust, false);
+  assert.deepEqual(
+    lookalike.log.find((entry) => entry.permissionResponse).permissionResponse.outcome,
+    { outcome: "selected", optionId: "2" },
+    "the person's choice, not the first option, answers it",
+  );
+
+  // An untrusted workspace declines the prompt.
+  const untrusted = await ask({ question: "trust", trusted: false });
   assert.equal(
     untrusted.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.outcome,
     "cancelled",

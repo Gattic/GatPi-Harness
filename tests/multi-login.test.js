@@ -269,8 +269,9 @@ async function assertAnthropicHandshake(provider) {
   }
 }
 
-// An ACP server that asks the person which package manager to use, and
-// continues its turn with the answer or ends it when the question is declined.
+// An ACP server that asks the person a question with the options in
+// ACP_MOCK_OPTIONS, and continues its turn with the answer or ends it when the
+// question is declined.
 const MOCK_ACP_QUESTION_SERVER = String.raw`#!/usr/bin/env node
 const fs = require("node:fs");
 const readline = require("node:readline");
@@ -298,10 +299,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       params: {
         sessionId: "session-1",
         toolCall: { toolCallId: "interaction_0f1e2d3c", title: "Which package manager should I use?", rawInput: {} },
-        options: [
-          { optionId: "npm", name: "npm", kind: "allow_once" },
-          { optionId: "pnpm", name: "pnpm", kind: "allow_once" },
-        ],
+        options: JSON.parse(process.env.ACP_MOCK_OPTIONS),
       },
     });
   } else if (message.id !== undefined) {
@@ -320,10 +318,18 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
   fs.mkdirSync(path.join(root, "gemini", "antigravity-acp"), { recursive: true });
   fs.writeFileSync(path.join(root, "gemini", "antigravity-acp", "acp_token.json"), JSON.stringify({ refresh_token: "fixture" }));
   const log = path.join(root, "server.log");
-  const saved = { AGY_ACP_BIN: process.env.AGY_ACP_BIN, GEMINI_HOME: process.env.GEMINI_HOME, ACP_MOCK_LOG: process.env.ACP_MOCK_LOG };
+  const saved = Object.fromEntries(
+    ["AGY_ACP_BIN", "GEMINI_HOME", "ACP_MOCK_LOG", "ACP_MOCK_OPTIONS"].map((key) => [key, process.env[key]]),
+  );
   Object.assign(process.env, { AGY_ACP_BIN: server, GEMINI_HOME: path.join(root, "gemini"), ACP_MOCK_LOG: log });
   const neon = acpProvider.getModels().find((candidate) => candidate.id === "gemini-4-neon");
-  async function turn(ctx) {
+  const packageManagers = [
+    { optionId: "npm", name: "npm", kind: "allow_once" },
+    { optionId: "pnpm", name: "pnpm", kind: "allow_once" },
+  ];
+  async function turn(ctx, options = packageManagers) {
+    // Each turn opens a fresh workspace, so the server it starts reads these options.
+    process.env.ACP_MOCK_OPTIONS = JSON.stringify(options);
     const cwd = tmpFixture("multi-login-acp-cwd-");
     await extension.handlers.get("session_start")({ reason: "reload" }, { ...ctx, cwd, isProjectTrusted: () => false });
     const context = { systemPrompt: "Be helpful", messages: [{ role: "user", content: "Set up the repo" }] };
@@ -340,13 +346,13 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
         notify: () => assert.fail("a question is not a refusal"),
         select: async (title, labels, options) => {
           selects.push({ title, labels, options });
-          return "pnpm";
+          return "2. pnpm";
         },
       },
     });
     assert.equal(selects.length, 1, "the question is put to the person");
     assert.match(selects[0].title, /^Which package manager should I use\?/u);
-    assert.deepEqual(selects[0].labels, ["npm", "pnpm"], "the person sees the server's options");
+    assert.deepEqual(selects[0].labels, ["1. npm", "2. pnpm"], "the person sees the server's options");
     assert.deepEqual(answered.response.outcome, { outcome: "selected", optionId: "pnpm" }, "the chosen option is the answer");
     assert.equal(answered.events.at(-1).type, "done", "the turn continues to its end");
     assert.equal(answered.entry.type, "acp-question");
@@ -354,6 +360,32 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
     const drawn = questionRenderer({ data: answered.entry.data }, {}, { fg: (_color, text) => text }).render(120).join("\n");
     assert.match(drawn, /→ pnpm/u);
     assert.match(drawn, /Answered\./u);
+
+    // Two options can share their text; the one the person picked is the answer.
+    const duplicateLabels = [];
+    const duplicate = await turn(
+      {
+        hasUI: true,
+        ui: {
+          notify: () => assert.fail("a question is not a refusal"),
+          select: async (_title, labels) => {
+            duplicateLabels.push(labels);
+            return labels[1];
+          },
+        },
+      },
+      [
+        { optionId: "cached", name: "Use the build", kind: "allow_once" },
+        { optionId: "fresh", name: "Use the build", kind: "allow_once" },
+      ],
+    );
+    assert.deepEqual(duplicateLabels[0], ["1. Use the build", "2. Use the build"], "repeated text stays distinguishable");
+    assert.deepEqual(
+      duplicate.response.outcome,
+      { outcome: "selected", optionId: "fresh" },
+      "the option picked is answered, not the first with the same text",
+    );
+    assert.equal(duplicate.entry.data.answer, "fresh");
 
     const headless = await turn({ hasUI: false, ui: { select: () => assert.fail("no UI to ask in") } });
     assert.deepEqual(headless.response.outcome, { outcome: "cancelled" }, "without a UI the question is declined");
