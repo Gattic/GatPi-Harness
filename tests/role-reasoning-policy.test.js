@@ -21,15 +21,19 @@ const { SubagentTaskService } = require("../src/subagent-tasks");
 const root = path.resolve(__dirname, "..");
 const env = readHarnessEnvironment({ root }).values;
 const contracts = new Map(DEFAULT_ROLE_CONTRACTS.map((contract) => [contract.roleId, contract]));
+// Role efforts follow the operator's task classes: low for simple lookups and
+// transcribed command results, medium for ordinary coding, high for complex
+// refactoring/algorithms/design, xhigh for difficult research and verification.
 const expected = {
   planner: ["DeepSeek-V4.1-Flash-1017", "high"],
-  researcher: ["DeepSeek-V4.1-Flash-1017", "medium"],
-  reviewer: ["DeepSeek-V4.1-Flash-1017", "high"],
-  coder: ["DeepSeek-V4.1-Flash-1017", "high"],
+  researcher: ["DeepSeek-V4.1-Flash-1017", "xhigh"],
+  reviewer: ["DeepSeek-V4.1-Flash-1017", "xhigh"],
+  "patch-reviewer": ["DeepSeek-V4.1-Flash-1017", "xhigh"],
+  coder: ["DeepSeek-V4.1-Flash-1017", "medium"],
   verifier: ["DeepSeek-V4.1-Flash-1017", "low"],
   refactorer: ["DeepSeek-V4.1-Flash-1017", "high"],
   benchmark: ["DeepSeek-V4.1-Flash-1017", "medium"],
-  "evidence-auditor": ["DeepSeek-V4.1-Flash-1017", "high"],
+  "evidence-auditor": ["DeepSeek-V4.1-Flash-1017", "xhigh"],
   worker: ["DeepSeek-V4.1-Flash-1017", "low"],
 };
 
@@ -60,7 +64,7 @@ const specialistThinking = {
   "security-reviewer": "high",
 };
 const modelRoles = DEFAULT_ROLE_CONTRACTS.filter((contract) => contract.workspacePolicy !== "handler-only");
-assert.deepEqual(modelRoles.map((contract) => contract.roleId).sort(), [...Object.keys(expected), ...Object.keys(specialistThinking), "patch-reviewer"].sort(), "every built-in model role is covered");
+assert.deepEqual(modelRoles.map((contract) => contract.roleId).sort(), [...Object.keys(expected), ...Object.keys(specialistThinking)].sort(), "every built-in model role is covered");
 for (const contract of modelRoles) {
   const profile = selectRoleInferenceProfile(contract.modelPolicy, { roleId: contract.roleId, inheritedModel: "provider/parent", inheritedThinkingLevel: "high", env: {} });
   assert.equal(profile.selectedModel, contract.budget === null ? "provider/parent" : DEFAULT_DELEGATE_MODEL, `${contract.roleId} follows its inference policy`);

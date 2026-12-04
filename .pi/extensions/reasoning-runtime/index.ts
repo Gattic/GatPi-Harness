@@ -1,4 +1,5 @@
 import { getShellConfig, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { clampThinkingLevel, StringEnum } from "@earendil-works/pi-ai";
 import { Key, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { createHash, randomUUID } from "node:crypto";
@@ -54,9 +55,13 @@ const { resolveRoleRuntimeConfig } = require(join(LIB_ROOT, "src", "role-runtime
 const { ROLE_RUN_SCHEMA_VERSION, sanitizeRoleRunRecord, compactRoleToolOutcome, roleToolResultOverride } = require(join(LIB_ROOT, "src", "role-run-provenance.js"));
 const { classifyRoleTerminal, determineRoleRunEligibility } = require(join(LIB_ROOT, "src", "role-field-evidence.js"));
 const { runtimeSourceFingerprint } = require(join(LIB_ROOT, "src", "runtime-source-fingerprint.js"));
+const { SUBAGENT_EFFORT_LEVELS, THINKING_LEVELS } = require(join(LIB_ROOT, "src", "role-contracts.js"));
 const { diagnosticTextMetadata } = require(join(LIB_ROOT, "src", "managed-state-sanitizer.js"));
 const { recallTelemetryPayload } = require(join(LIB_ROOT, "src", "project-memory-recall.js"));
-const ROLE_RUNTIME_SOURCE_HASH = runtimeSourceFingerprint(process.cwd()).hash;
+// Role runs record the harness runtime that executed them, which is not the
+// session project: hashing process.cwd() gave every non-harness project the
+// empty-input hash. scripts/audit-role-runtime.js binds evidence to this root.
+const ROLE_RUNTIME_SOURCE_HASH = runtimeSourceFingerprint(LIB_ROOT).hash;
 const { createExtensionTelemetry, instrumentExtensionCommands, contextSessionKind, normalizeOperation } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
 const ROLE_RUNTIME_CONFIG = resolveRoleRuntimeConfig(process.env, { cwd: process.cwd() });
 const ROLE_RUNTIME_V2_AVAILABLE = ROLE_RUNTIME_CONFIG.selectedVersion === 2;
@@ -555,7 +560,7 @@ function resolveSubagentRoleArgs(args: any = {}) {
   const normalized = normalizeSubagentRoleId(requested);
   const roles = runtime.boundary.topologies.listRoles();
   const exactRole = roles.find((candidate: any) => candidate.roleId === requested);
-  const normalizedMatches = exactRole ? [] : roles.filter((candidate: any) => normalizeSubagentRoleId(candidate.roleId) === normalized || normalizeSubagentRoleId(candidate.displayName) === normalized);
+  const normalizedMatches = exactRole ? [] : roles.filter((candidate: any) => normalizeSubagentRoleId(candidate.roleId) === normalized || normalizeSubagentRoleId(candidate.displayName) === normalized || (candidate.settings?.aliases || []).some((alias: string) => normalizeSubagentRoleId(alias) === normalized));
   if (normalizedMatches.length > 1) throw new Error(`Ambiguous subagent role ${JSON.stringify(requested)} matches: ${normalizedMatches.map((candidate: any) => candidate.roleId).join(", ")}`);
   const role = exactRole || normalizedMatches[0];
   const customPrompt = String(args.systemPrompt || "").trim();
@@ -598,7 +603,9 @@ function resolveSubagentRoleArgs(args: any = {}) {
 function availableModelEntries(ctx: any) {
   try {
     const models = ctx?.modelRegistry?.getAvailable?.() || [];
-    return models.map((model: any) => ({ provider: model?.provider, id: model?.id })).filter((model: any) => model.provider && model.id);
+    // Pi's own clamp per level lets the launch expect the level the child will
+    // actually run (for example xhigh -> high on a model without xhigh).
+    return models.filter((model: any) => model?.provider && model?.id).map((model: any) => ({ provider: model.provider, id: model.id, clampedThinkingLevels: Object.fromEntries(THINKING_LEVELS.map((level: string) => [level, clampThinkingLevel(model, level)])) }));
   } catch { return []; }
 }
 function subagentInferenceContext(ctx: any) { const model = ctx?.model?.id ? (ctx.model.provider ? `${ctx.model.provider}/${ctx.model.id}` : String(ctx.model.id)) : null; return { inheritedModel: model, inheritedThinkingLevel: ctx?.thinkingLevel || null, availableModels: availableModelEntries(ctx) }; }
@@ -2229,6 +2236,8 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       timeoutMs: Type.Optional(Type.Number()),
       mergePolicy: Type.Optional(Type.String({ description: "How the parent receives the result: none, summary_only, full_result, or proposed_patch. manual is treated as none." })),
       systemPrompt: Type.Optional(Type.String()),
+      effort: Type.Optional(StringEnum(SUBAGENT_EFFORT_LEVELS, { description: "Reasoning effort for this child, overriding the role default: low for simple chat, formatting and file summaries; medium for ordinary coding and straightforward explanations; high for complex refactoring, algorithms and mathematical proofs; xhigh for difficult research and verification. A level the model does not support is clamped as Pi clamps it, and the wall-clock budget scales with the effective level." })),
+      worktree: Type.Optional(Type.String({ description: "Git worktree of this project, inside the project directory (for example .worktrees/<task>), that the child works against: isolated workspaces fork from it and proposed patches preview/apply against it. Defaults to the session checkout." })),
     }),
     async execute(_toolCallId: string, params: any, signal: any, onUpdate: any, ctx: any) {
       if (!runtime) throw new Error("Reasoning runtime is not initialized");
@@ -2236,12 +2245,18 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       const mergePolicy = params.mergePolicy ? normalizeOperation(params.mergePolicy, { toolName: "create_subagent mergePolicy", defaultOperation: "none", operations: SUBAGENT_MERGE_POLICIES, aliases: SUBAGENT_MERGE_POLICY_ALIASES }) : undefined;
       const parent = getParentSessionId(ctx);
       const reply = (details: any) => ({ content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details });
-      if (operation === "preflight") { if (!params.task) throw new Error("create_subagent preflight requires task"); return reply(preflightSubagentForContext(ctx, { role: params.role, task: params.task, systemPrompt: params.systemPrompt, mergePolicy: mergePolicy || "none" })); }
+      const launchArgs = { role: params.role, task: params.task, systemPrompt: params.systemPrompt, effort: params.effort, worktree: params.worktree, mergePolicy: mergePolicy || "none" };
+      if (operation === "preflight") {
+        const preflight = preflightSubagentForContext(ctx, launchArgs);
+        // A task-free preflight answers role/inference/budget questions; only the
+        // launch digest needs the task, so say so instead of failing.
+        return reply(params.task ? preflight : { ...preflight, guidance: "Preflighted the role without a task: effective model, effort, tools, budget and queue are shown, but the launch digest is not bound to a task. Pass task to preflight the exact launch; create, launch and run require task." });
+      }
       if (operation === "fanout") return reply(planFanoutForContext(runtime.cwd, params));
       if (operation === "list") return reply({ subagents: runtime.boundary.subagents.listSubagents({ parentSessionId: parent }) });
       if (operation === "status") return reply(runtime.boundary.subagents.status({ parentSessionId: parent }));
-      if (operation === "create") { if (!params.task) throw new Error("create_subagent requires task for operation=create"); return reply(createSubagentForContext(ctx, { role: params.role, task: params.task, systemPrompt: params.systemPrompt, mergePolicy: mergePolicy || "none" })); }
-      const created = ["launch", "run"].includes(operation) && !params.subagentId && params.task ? createSubagentForContext(ctx, { role: params.role, task: params.task, systemPrompt: params.systemPrompt, mergePolicy: mergePolicy || "none" }) : null;
+      if (operation === "create") { if (!params.task) throw new Error("create_subagent requires task for operation=create"); return reply(createSubagentForContext(ctx, launchArgs)); }
+      const created = ["launch", "run"].includes(operation) && !params.subagentId && params.task ? createSubagentForContext(ctx, launchArgs) : null;
       const id = created?.id || resolveSubagentId(params.subagentId || "latest", parent);
       if (!id) throw new Error(`${operation} requires subagentId or a new task`);
       if (operation === "get") return reply(runtime.boundary.subagents.getSubagent({ subagentId: id }));

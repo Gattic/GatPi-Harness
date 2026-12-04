@@ -2,6 +2,8 @@
 
 Status: implemented; production rollout remains contained at R0 with suggest-only routing and mutation off
 
+Superseded in part (2026-12-04): the role effort table, the "fail closed above the supported range" rule and the precedence chain now follow [Subagents](../../subagents.md#effort-wall-clock-and-queue-admission). Efforts map to task classes, a per-launch `effort` comes first in the precedence chain, unsupported levels are clamped as Pi clamps them and recorded as `requestedThinkingLevel`, and wall clocks scale with the effective level. The tables below record the original plan.
+
 ## Objective
 
 Make Pi harness subagent inference deterministic and task-appropriate by mapping each registered role to an explicit model and thinking level. Preserve GPT-5.6 Sol with strong reasoning for planning, implementation, review, refactoring, and evidence-audit work. Delegate clearly bounded, lower-reasoning work to GPT-5.6 Luna, the fastest and most economical available model, without weakening tool, workspace, result, privacy, or rollout controls.

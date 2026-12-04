@@ -163,7 +163,7 @@ Preview checks parent HEAD/status/source fingerprints, changed paths, patch hash
 
 Every executed topology node writes a compact schema-v4 `role-run` custom entry to the parent Pi session. It records runtime/contract/result/source versions and source hash, canonical terminal category, typed-result/accounting validity, mutation mode and eligibility reason, selected/effective/fallback model IDs, selected/effective thinking levels and policy sources, status/termination, budgets, exact counters/timing, child-session provenance, workspace/patch/path hashes, and task/result hashes. It contains no provider payload, private reasoning, transcript, or file bodies and does not enter model context.
 
-RPC fanout defaults to two concurrent sidecars. Increase `PI_SUBAGENT_RPC_CONCURRENCY` only when provider capacity is known. Queue wait has its own budget, does not consume child wall-clock time, and `totalDurationMs` is exactly queue plus execution. Tool calls are counted by call ID; results/failures/unmatched IDs are separate.
+RPC fanout defaults to two concurrent sidecars. Increase `PI_SUBAGENT_RPC_CONCURRENCY` only when provider capacity is known. Queue wait has its own budget, does not consume child wall-clock time, and `totalDurationMs` is exactly queue plus execution. Preflight and launch report a worst-case `queue` estimate and degrade with `queue-wait-may-exceed-budget` when children ahead could hold every slot past the queue budget; launch fewer children at once or wait for running ones before the wait times out. Tool calls are counted by call ID; results/failures/unmatched IDs are separate.
 
 ## Delegation, evidence, and rollback recipe
 

@@ -62,6 +62,23 @@ function git(root, args, { input, encoding = "utf8", env = {} } = {}) {
 function gitMaybe(root, args, options = {}) { try { return git(root, args, options); } catch { return null; } }
 function splitNul(value) { return Buffer.isBuffer(value) ? value.toString("utf8").split("\0").filter(Boolean) : String(value || "").split("\0").filter(Boolean); }
 function repositoryRoot(cwd) { const result = gitMaybe(cwd, ["rev-parse", "--show-toplevel"]); return result ? path.resolve(String(result).trim()) : null; }
+// A child may work against a project worktree instead of the session checkout:
+// the top level of a Git worktree of the session repository, inside the session
+// project directory. Returns null when the request names the session checkout.
+function resolveProjectWorktree(projectCwd, requested) {
+  const invalid = (message) => Object.assign(new Error(message), { code: "SUBAGENT_WORKTREE_INVALID" });
+  const projectRoot = repositoryRoot(projectCwd);
+  if (!projectRoot) throw invalid("a subagent worktree requires a Git session project");
+  let target;
+  try { target = fs.realpathSync(path.resolve(projectCwd, String(requested))); } catch { throw invalid(`subagent worktree does not exist: ${requested}`); }
+  const inside = path.relative(fs.realpathSync(projectCwd), target);
+  if (inside.startsWith("..") || path.isAbsolute(inside)) throw invalid("subagent worktree must be inside the session project directory");
+  const targetRoot = repositoryRoot(target);
+  if (!targetRoot || fs.realpathSync(targetRoot) !== target) throw invalid("subagent worktree must be the top level of a Git worktree");
+  const commonDir = (cwd) => fs.realpathSync(path.resolve(cwd, String(git(cwd, ["rev-parse", "--git-common-dir"])).trim()));
+  if (commonDir(target) !== commonDir(projectRoot)) throw invalid("subagent worktree must belong to the session repository");
+  return target === fs.realpathSync(projectRoot) ? null : target;
+}
 function safeRelative(relative) {
   const normalized = String(relative || "").replace(/\\/g, "/").replace(/^\.\//, "");
   if (!normalized || path.posix.isAbsolute(normalized) || normalized === ".." || normalized.startsWith("../") || normalized.includes("/../") || normalized.includes("\0")) return null;
@@ -376,6 +393,7 @@ module.exports = {
   assertSafeRelative,
   pathForbidden,
   repositoryRoot,
+  resolveProjectWorktree,
   repositoryFingerprint,
   repositoryStorageEstimate,
   sameFingerprint,

@@ -25,6 +25,33 @@ Before process creation, `SubagentService` resolves the role, model/thinking pro
 
 The sidecar starts `pi --mode rpc --no-extensions -e <role-sidecar> --no-skills --no-prompt-templates --model <provider/model> --thinking <level>`, monitors stream events against budgets, inspects authoritative state/messages, validates effective inference and the Role v2 envelope, then waits for exact process-group close before terminal receipt, capacity release, or cleanup. No subagent settlement starts background Hermes learning.
 
+### Budget and submission phase
+
+The child's appended system prompt states its exact budget: model calls, tool calls, and the model call after which inspection closes. The last two model calls are reserved for `submit_role_result` and one corrected submission. When inspection closes, every tool stays registered and active, but the sidecar blocks any call other than `submit_role_result` with "Role inspection budget is closed; submit_role_result now using the evidence already collected." It also appends a hidden `role-submission-phase` message telling the child to submit, and requests one more model call even after a text-only response. While calls remain and no submission has been accepted, each later turn gets a short reminder. Continuation never outlives the model-call budget and never follows an aborted or failed turn.
+
+Withdrawing the inspection tools instead would make Pi answer each blocked call with "Tool X not found" before the sidecar's gate runs. Field runs that hit that path used up their budgets without a single submission.
+
+### Effort, wall clock and queue admission
+
+`create_subagent` accepts `effort` per launch, overriding the role default:
+
+| Effort | Use for |
+|---|---|
+| `low` | simple chat, formatting, file summaries |
+| `medium` | ordinary coding, straightforward explanations |
+| `high` | complex refactoring, algorithms, mathematical proofs |
+| `xhigh` | difficult research and verification |
+
+Pi clamps a requested level to the levels the model supports. For example, a model without an `xhigh` `thinkingLevelMap` entry runs at `high`. The extension supplies Pi's clamp result for every available model, so the launch sends, and the sidecar expects, the level the child will actually run. Preflight and diagnostics report `requestedThinkingLevel` alongside the effective `thinkingLevel`, and `thinkingPolicySource=launch` marks a per-launch effort.
+
+The wall-clock budget follows the effective level. It is at least `maxModelCalls` × the per-call allowance: 30 s for `low` and below, 60 s for `medium`, 90 s for `high`, and 150 s for `xhigh`/`max`. A larger contract value acts as a floor for roles whose time goes mostly to running commands, such as the verifier. The medium and high allowances keep at least 1.4× headroom over the slowest delegate runs measured in the field (257 s for 6 medium calls, 469 s for 8 high calls). The `low` and `xhigh` allowances are unmeasured estimates. `run` still waits at most 9 minutes; for a longer budget, continue with `wait`.
+
+Preflight and launch return a `queue` estimate for children in this process: `concurrency`, `running`, `queued`, `worstCaseWaitMs` and `maxQueueWaitMs`. `worstCaseWaitMs` assumes every child ahead uses its full wall clock. When it exceeds the child's queue budget, the decision is `degraded` with `queue-wait-may-exceed-budget`. The launch is still allowed, so the caller can choose to launch fewer children at once or to wait for running ones before the queue times out.
+
+### Worktree placement
+
+`create_subagent` accepts `worktree`: the top-level directory of a Git worktree of the session repository, inside the project directory (for example `.worktrees/<task>`). The child works against that checkout. Isolated workspaces fork from its HEAD plus its uncommitted and allowed untracked changes, and patch preview/apply validate and apply the proposal against it, never against the session checkout. Leases stay under the session's owned workspace root. A path outside the project, a path that is not a worktree's top level, or a worktree of a different repository is rejected with `SUBAGENT_WORKTREE_INVALID`; preflight reports `worktree-invalid` instead. Continuations keep the worktree and effort of their prior attempt.
+
 ## Skill awareness
 
 Role children run with skill discovery disabled, so a delegated role can neither see Pi's skill roster nor load a skill body. Every role-v2 contract therefore carries a bounded skill-awareness block built by `src/skill-awareness.js` from the checked-in `skills/catalog.json`: the full catalog roster grouped by category, the skills whose declared discipline governs that role, and the rule that the child names any applicable skill in its findings and asks the parent for a body when the exact procedure matters. Explicit custom read-only roles and non-contract children receive the roster; role-specific guidance appears only when the role id matches a registered role.
@@ -79,7 +106,7 @@ Commands:
 - `/ask-fork [latest|ask_id]`: fork an ask sidecar Q/A into a new Pi session
 - `/ask-clear`: clear the ask sidecar widget for this session
 - `Ctrl+Shift+A`, `Alt+A`, or `F8`: focus the ask sidecar panel (`Alt+A`/`F8` are fallbacks for screen/tmux/terminal conflicts)
-- `/subagent-preflight [--role registered-id] [--merge policy] <task>`
+- `/subagent-preflight [--role registered-id] [--merge policy] <task>` (the `create_subagent` preflight also accepts no task and then returns role-level guidance)
 - `/subagent [--role registered-id] [--merge policy] [--no-run] <task>`: create and launch a subagent
 - `/subagent-create [--role registered-id] [--merge policy] <task>`
 - `/subagent-run <subagent-id|latest>`
@@ -106,6 +133,8 @@ A model-callable tool is also registered:
 - `create_subagent`
   - operations: `preflight`, `create`, `launch`, `run`, `list`, `status`, `get`, `wait`, `steer`, `interrupt`, `cancel`, `continue`, `resume`, and `merge`;
   - `launch` returns a stable ID immediately; `run` uses launch plus a bounded wait;
+  - `effort` (`low|medium|high|xhigh`) and `worktree` apply to `preflight`, `create`, `launch` and `run`; `preflight` without `task` returns the role's effective model, effort, tools, budget and queue estimate with a `guidance` note instead of failing;
+  - `role` resolves registered ids, display names and aliases; `code` and `implementer` resolve to `coder`;
   - continuation/resume creates a new linked attempt and never reopens a settled record;
   - public DTOs and events omit task text, prompts, transcripts, private reasoning, commands/tool payloads, workspace/session paths, and raw child output.
 
@@ -188,30 +217,35 @@ Role rollout/rollback controls are evaluated before typed role creation or topol
 - `PI_ROLE_MODEL_<ROLE_ID>` overrides the role model with a model id or `provider/model` value.
 - `PI_ROLE_THINKING_<ROLE_ID>` overrides the role thinking level (`off|minimal|low|medium|high|xhigh|max`).
 
-All model-backed delegates default to `DeepSeek-V4.1-Flash-1017`, including custom roles and patch-reviewer. The value is provider-neutral: the launch path resolves it against the providers the session actually configured. Model and effort resolve separately; the canonical `config/harness-defaults.env` pins the role effort levels in the table below. Pinned effort must stay within the delegate model's supported levels: models that do not declare `xhigh` or `max` fail closed at launch when a role pins them. Handler-only roles launch no model. Model values with embedded thinking suffixes are rejected. Start a new Pi process to load changed `config/harness-defaults.env` values; `/reload` retains existing environment values.
+All model-backed delegates default to `DeepSeek-V4.1-Flash-1017`, including custom roles and patch-reviewer. The value is provider-neutral: the launch path resolves it against the providers the session actually configured. Model and effort resolve separately; the canonical `config/harness-defaults.env` pins the role effort levels in the table below. A pinned or per-launch effort that the resolved model does not support is clamped as Pi clamps it (see [Effort, wall clock and queue admission](#effort-wall-clock-and-queue-admission)). Handler-only roles launch no model. Model values with embedded thinking suffixes are rejected. Start a new Pi process to load changed `config/harness-defaults.env` values; `/reload` retains existing environment values.
 
 ### Inference precedence
 
 Model and thinking resolve independently, in this order:
 
+0. Thinking only: the per-launch `effort`, which states this task's class and is more specific than any role default.
 1. `PI_ROLE_MODEL_<ROLE_ID>` / `PI_ROLE_THINKING_<ROLE_ID>` environment override. An invalid thinking value is rejected rather than ignored.
 2. The role contract's `modelPolicy`: `fixed` requires a preference, `preferred` uses its preference when declared and otherwise the parent model, and `inherit` uses the parent model. A contract `thinkingLevel` other than `inherit` pins that effort.
 3. The parent session profile, used only where the resolved policy is `inherit`. It is read before spawn, so every child receives both `--model` and `--thinking`.
 4. Provider resolution. A provider-qualified value keeps its provider only when that provider is configured and offers the model. Otherwise the same model id is taken from a configured provider, preferring the parent's provider, and an unavailable id falls back to the parent's resolved model.
+5. Thinking clamp to the resolved model's supported levels, using Pi's clamp.
 
 A configured model override switches the effective mode to `preferred` and wins over the contract preference. The recorded `fallbackModel` is provenance: once provider resolution finishes, each role child launches with exactly one fixed model and does not fail over during the run. The role sidecar verifies the effective profile before provider use, and the parent records selected/effective categorical provenance, including `derived` when the provider was resolved from the configured set and `inherit` when the parent model was used.
 
 ### Canonical role profiles
 
-| Roles | Model | Effort |
-|---|---|---|
-| planner, reviewer, coder, refactorer, evidence-auditor | `DeepSeek-V4.1-Flash-1017` | `high` |
-| researcher, benchmark | `DeepSeek-V4.1-Flash-1017` | `medium` |
-| worker, verifier | `DeepSeek-V4.1-Flash-1017` | `low` |
-| patch-reviewer, custom roles | `DeepSeek-V4.1-Flash-1017` | inherited |
-| integrator, mathematical-researcher, reverse-engineer, 3d-critic, reliability-investigator, code-profiler, security-reviewer | inherited | inherited |
-| 3d-modeler | inherited | `medium` (canonical pin) |
-| coordinator, memory-curator, skill-intake-handler, tool-specialist | none (handler-only) | none |
+| Roles | Model | Effort | Task class |
+|---|---|---|---|
+| researcher, reviewer, patch-reviewer, evidence-auditor | `DeepSeek-V4.1-Flash-1017` | `xhigh` | difficult research and judgment-heavy verification |
+| planner, refactorer | `DeepSeek-V4.1-Flash-1017` | `high` | design, complex refactoring, algorithms |
+| coder, benchmark | `DeepSeek-V4.1-Flash-1017` | `medium` | ordinary coding and measurement |
+| worker, verifier | `DeepSeek-V4.1-Flash-1017` | `low` | bounded lookups and summaries; the verifier only runs approved commands and transcribes their outcomes |
+| custom roles | `DeepSeek-V4.1-Flash-1017` | inherited | caller-defined |
+| integrator, mathematical-researcher, reverse-engineer, 3d-critic, reliability-investigator, code-profiler, security-reviewer | inherited | inherited | specialist tasks |
+| 3d-modeler | inherited | `medium` (canonical pin) | specialist tasks |
+| coordinator, memory-curator, skill-intake-handler, tool-specialist | none (handler-only) | none | none |
+
+The `sparky0` `DeepSeek-V4.1-Flash-1017` entry in this host's `~/.pi/agent/models.json` declares no `thinkingLevelMap`, so `xhigh` roles run at `high` on it until the entry maps `xhigh`; they get the full `xhigh` level when provider resolution falls back to a parent model that supports it.
 
 Specialist contracts set `budget: null` and inherit the parent profile unless a role override is configured; 3d-modeler is the only specialist with a canonical effort pin.
 
@@ -245,7 +279,7 @@ Environment variables:
 - The trace extension exposes `/trace-subagents` for focused inspection.
 - Diagnostics schema v2 uses `modelCalls`, `toolCalls`, `toolResults`, `toolFailures`, unmatched call/result ID arrays, `queueWaitMs`, `executionDurationMs`, and `totalDurationMs`; snake-case aliases remain readable during migration. `toolCalls` counts unique assistant `toolCall` IDs exactly once—tool results are correlated separately. `queueWaitMs` measures local RPC-concurrency delay; `executionDurationMs` measures the whole child interval, including startup, and `totalDurationMs` is exactly queue plus that child interval. New RPC records also split the child interval into `startupDurationMs` (through prompt acceptance) and `promptDurationMs` (acceptance through completion/failure). The execution deadline applies to the latter, so the whole child interval can exceed one phase's budget without timing out. Historical diagnostics are not rewritten. Child session provenance remains available even on timeout.
 - Role-v2 RPC results succeed only through a valid terminating `submit_role_result`; injected deterministic runners may use untyped records only in tests.
-- Every completed direct or topology-backed role appends a compact non-context schema-v4 `role-run` entry to the parent Pi session. `src/role-run-provenance.js` allowlists canonical terminal category, typed-result/accounting validity, runtime/contract/result/source versions and source hash, mutation mode, fixed eligibility reason, selected/effective/fallback model IDs, selected/effective thinking levels and their policy sources, timing, child-session provenance, workspace/patch hashes, changed-path hashes, and task/result hashes—never prompts, transcript/messages, diagnostics bodies, termination messages, provider payloads, or file bodies. Aggregate field reports require >=30 exact-cohort live read-only runs; fixtures and operator cancellations are counted exclusions while genuine failures/timeouts stay in the denominator.
+- Every completed direct or topology-backed role appends a compact non-context schema-v4 `role-run` entry to the parent Pi session. `src/role-run-provenance.js` allowlists canonical terminal category, typed-result/accounting validity, runtime/contract/result/source versions and source hash, mutation mode, fixed eligibility reason, selected/effective/fallback model IDs, selected/effective thinking levels and their policy sources, the harness runtime source hash (computed over the harness checkout rather than the session project, so it is meaningful in every project), timing, child-session provenance, workspace/patch hashes, changed-path hashes, and task/result hashes—never prompts, transcript/messages, diagnostics bodies, termination messages, provider payloads, or file bodies. Aggregate field reports require >=30 exact-cohort live read-only runs; fixtures and operator cancellations are counted exclusions while genuine failures/timeouts stay in the denominator.
 - Subagent branch snapshots are metadata-only by default. This preserves durable branch provenance/results while avoiding multi-second synchronous repository reads/writes on every create/start/finish checkpoint; use the full-snapshot opt-in only when rollback/merge workflows need file payloads.
 - Subagent settlement never invokes Hermes or writes project memory automatically. Explicit reviewed memory workflows remain separate.
 
@@ -259,4 +293,4 @@ Runtime Doctor inventories role records/results, RPC child sessions, retained wo
 
 ## Known limitations
 
-The service records branch-backed trajectories and dispatches only through the tool-side RPC subprocess. RPC start concurrency uses a process-local FIFO queue and persists `queued` while waiting. Parent budget enforcement can detect a parallel tool batch only after starts already emitted by Pi, so diagnostics report bounded overshoot; the child sidecar independently blocks later calls. Token accounting depends on provider/session usage metadata, with estimated fallback usage for injected runners. Mutating roles are Git-only: non-Git mutation is refused until a separately tested copy sandbox exists. Detached worktrees write ordinary Git worktree/object metadata, but parent HEAD, index/status fingerprint, and source bytes remain unchanged until explicit patch application.
+The service records branch-backed trajectories and dispatches only through the tool-side RPC subprocess. RPC start concurrency uses a process-local FIFO queue and persists `queued` while waiting. Parent budget enforcement can detect a parallel tool batch only after starts already emitted by Pi, so diagnostics report bounded overshoot; the child sidecar independently blocks later calls. Token accounting depends on provider/session usage metadata, with estimated fallback usage for injected runners. Failed, timed-out and cancelled RPC children report token usage, the answering model and the thinking level Pi recorded on each response, accumulated from completed assistant messages in the stream. Mutating roles are Git-only: non-Git mutation is refused until a separately tested copy sandbox exists. Detached worktrees write ordinary Git worktree/object metadata, but parent HEAD, index/status fingerprint, and source bytes remain unchanged until explicit patch application.

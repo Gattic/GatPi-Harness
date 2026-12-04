@@ -2,7 +2,7 @@
 
 const crypto = require("node:crypto");
 const { normalizeBudget } = require("./subagent-result-validator");
-const { ACTUAL_CHILD_TOOLS, resolveRequiredTools, selectRoleInferenceProfile, validateRoleContract, roleRevisionHash } = require("./role-contracts");
+const { ACTUAL_CHILD_TOOLS, SUBAGENT_EFFORT_LEVELS, resolveRequiredTools, scaleBudgetForThinking, selectRoleInferenceProfile, validateRoleContract, roleRevisionHash } = require("./role-contracts");
 const { redactMemoryText } = require("./memory-content-scanner");
 
 const SUBAGENT_PUBLIC_API_VERSION = 1;
@@ -214,7 +214,8 @@ function resolveSubagentPreflight(args = {}, options = {}) {
   const activeCount = finite(options.activeCount);
   const maxConcurrent = finite(options.maxConcurrentPerParent, 8);
   if (activeCount >= maxConcurrent) reasons.push("parent-concurrency-saturated");
-  const budget = contract?.budget === null ? null : normalizeBudget(args.budget || contract?.budget || {}, options.defaultBudget || {});
+  const effort = args.effort ?? null;
+  if (effort !== null && !SUBAGENT_EFFORT_LEVELS.includes(effort)) reasons.push("effort-invalid");
   let tools = [];
   let missingTools = [];
   if (contract) {
@@ -226,9 +227,12 @@ function resolveSubagentPreflight(args = {}, options = {}) {
   let profile = { selectedModel: null, fallbackModel: null, selectedThinkingLevel: null, modelPolicySource: null, thinkingPolicySource: null };
   if (contract || args.modelPolicy) {
     try {
-      profile = selectRoleInferenceProfile(args.modelPolicy || contract?.modelPolicy, { inheritedModel: options.inheritedModel || null, inheritedThinkingLevel: options.inheritedThinkingLevel || null, env: options.env || process.env, roleId });
+      profile = selectRoleInferenceProfile(args.modelPolicy || contract?.modelPolicy, { inheritedModel: options.inheritedModel || null, inheritedThinkingLevel: options.inheritedThinkingLevel || null, launchEffort: SUBAGENT_EFFORT_LEVELS.includes(effort) ? effort : null, env: options.env || process.env, roleId });
     } catch (error) { (options.allowUnresolvedInference ? degraded : reasons).push(safeCode(error?.code || "inference-profile-unresolved")); }
   }
+  const requestedThinkingLevel = profile.selectedThinkingLevel || null;
+  const thinkingLevel = requestedThinkingLevel && profile.selectedModel && options.clampThinkingLevel ? options.clampThinkingLevel(profile.selectedModel, requestedThinkingLevel) : requestedThinkingLevel;
+  const budget = contract?.budget === null ? null : scaleBudgetForThinking(normalizeBudget(args.budget || contract?.budget || {}, options.defaultBudget || {}), thinkingLevel);
   const effective = {
     roleId,
     roleRevision: roleRevision(contract),
@@ -238,7 +242,10 @@ function resolveSubagentPreflight(args = {}, options = {}) {
     missingTools: [...new Set(missingTools)].sort(),
     model: profile.selectedModel || null,
     fallbackModel: profile.fallbackModel || null,
-    thinkingLevel: profile.selectedThinkingLevel || null,
+    thinkingLevel,
+    requestedThinkingLevel,
+    effort,
+    worktree: options.worktreeRoot || null,
     modelPolicySource: profile.modelPolicySource || null,
     thinkingPolicySource: profile.thinkingPolicySource || null,
     contextProjection: canonical(args.contextProjection || contract?.maxContextPolicy || { kind: "summarized", maxTokens: 8000 }),

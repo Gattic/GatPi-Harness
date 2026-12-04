@@ -20,6 +20,16 @@ const MODEL_POLICY_MODES = Object.freeze(["inherit", "preferred", "fixed"]);
 const THINKING_LEVELS = Object.freeze(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 const THINKING_POLICY_LEVELS = Object.freeze(["inherit", ...THINKING_LEVELS]);
 const THINKING_SUFFIX = new RegExp(`:(${THINKING_LEVELS.join("|")})$`, "i");
+// Per-launch subagent effort. low: simple chat, formatting, file summaries;
+// medium: ordinary coding, straightforward explanations; high: complex
+// refactoring, algorithms, mathematical proofs; xhigh: difficult research and
+// verification. Role defaults live in config/harness-defaults.env.
+const SUBAGENT_EFFORT_LEVELS = Object.freeze(["low", "medium", "high", "xhigh"]);
+// Wall-clock allowance per model call at each thinking level. The slowest
+// DeepSeek-V4.1-Flash delegate runs observed in the field took 257 s for 6
+// medium calls and 469 s for 8 high calls, so medium and high keep at least
+// 1.4x headroom; the other levels are unmeasured estimates.
+const THINKING_CALL_WALL_CLOCK_MS = Object.freeze({ off: 30000, minimal: 30000, low: 30000, medium: 60000, high: 90000, xhigh: 150000, max: 150000 });
 const AUTO_ROUTE_POLICIES = Object.freeze(["never", "suggest", "shadow", "delegate"]);
 const BUILTIN_CHILD_TOOLS = Object.freeze(["read", "grep", "find", "ls", "edit", "write", "bash"]);
 const SIDECAR_TOOLS = Object.freeze(["role_diff", "role_verify", "role_domain", "submit_role_result"]);
@@ -182,7 +192,7 @@ const DEFAULT_ROLE_CONTRACTS = Object.freeze([
   defineRole({ roleId: "researcher", intent: "research", workspacePolicy: "shared-readonly", mutationPolicy: "forbidden", allowedTools: ["read", "grep", "find", "ls", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 6, maxToolCalls: 48, wallClockMs: 300000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "shadow", objective: "Gather and synthesize nontrivial bounded repository evidence relevant to the delegated question; use worker for simple lookups.", evidenceRules: "Provide paths, observations, and uncertainty; never copy full files or transcripts.", completion: "Findings distinguish fact, inference, and missing evidence." }),
   defineRole({ roleId: "reviewer", intent: "review", workspacePolicy: "shared-readonly", mutationPolicy: "forbidden", allowedTools: ["read", "grep", "find", "ls", "role_diff", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 8, maxToolCalls: 48, wallClockMs: 180000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "shadow", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true, requireVerificationVerdict: true }, objective: "Review the requested change for correctness, security, policy, and regression risk.", evidenceRules: "Rank findings by severity and cite exact paths; do not invent defects. Start with one broad role_diff and use path-scoped follow-ups instead of repeating the same broad diff.", completion: "Reserve the final model call for submit_role_result; return a meaningful summary, supporting evidence, severity-ranked findings, and verification.status=passed or failed as the explicit verdict." }),
   defineRole({ roleId: "patch-reviewer", displayName: "Patch Reviewer", intent: "review", workspacePolicy: "isolated-worktree", mutationPolicy: "isolated-only", allowedTools: ["read", "grep", "find", "ls", "role_diff", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 8, maxToolCalls: 48, wallClockMs: 180000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "never", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true, requireVerificationVerdict: true }, objective: "Review an upstream isolated proposed patch without applying it to the parent tree.", evidenceRules: "Inspect the isolated patch, rank findings by severity, cite relative paths, and do not mutate files.", completion: "Reserve the final model call for submit_role_result; return a meaningful summary, supporting evidence, severity-ranked findings, and verification.status=passed or failed as the explicit verdict.", outputSchema: ROLE_OUTPUT_SCHEMAS.reviewer }),
-  defineRole({ roleId: "coder", intent: "implement", workspacePolicy: "isolated-worktree", mutationPolicy: "proposed-patch", allowedTools: ["read", "grep", "find", "ls", "edit", "write", "bash", "submit_role_result"], budget: { maxModelCalls: 8, maxToolCalls: 64, wallClockMs: 480000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "delegate", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true, requireVerificationVerdict: true }, objective: "Implement the delegated change only inside the leased isolated Git workspace.", evidenceRules: "Report changed paths, checks actually run, and residual risks; never claim parent application.", completion: "Reserve the final model call for one corrected typed submission. Return either a meaningful evidence-backed proposed patch or an authoritatively matched baseline-satisfied disposition, plus a passed/failed verification report; accidental or unchecked no-op submissions are invalid." }),
+  defineRole({ roleId: "coder", intent: "implement", workspacePolicy: "isolated-worktree", mutationPolicy: "proposed-patch", allowedTools: ["read", "grep", "find", "ls", "edit", "write", "bash", "submit_role_result"], budget: { maxModelCalls: 8, maxToolCalls: 64, wallClockMs: 480000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "delegate", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true, requireVerificationVerdict: true }, settings: { aliases: ["code", "implementer"] }, objective: "Implement the delegated change only inside the leased isolated Git workspace.", evidenceRules: "Report changed paths, checks actually run, and residual risks; never claim parent application.", completion: "Reserve the final model call for one corrected typed submission. Return either a meaningful evidence-backed proposed patch or an authoritatively matched baseline-satisfied disposition, plus a passed/failed verification report; accidental or unchecked no-op submissions are invalid." }),
   defineRole({ roleId: "verifier", intent: "verify", workspacePolicy: "isolated-worktree", mutationPolicy: "isolated-only", allowedTools: ["read", "grep", "find", "ls", "role_diff", "role_verify", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 8, maxToolCalls: 64, wallClockMs: 540000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "delegate", completionPolicy: { requireEvidence: true, requireVerificationVerdict: true }, objective: "Run only approved verification commands against the isolated proposal or an explicitly authorized inherited baseline and report exact outcomes.", evidenceRules: "Record command IDs, exit outcomes, and bounded evidence without repairing failures. When upstream workspaceDisposition is baseline-satisfied, verify the listed inherited paths and requested checks even when role_diff has no child-local patch.", completion: "Every claimed check has evidence and verification.status is passed or failed; unchecked verification is never a passing gate." }),
   defineRole({ roleId: "refactorer", intent: "refactor", workspacePolicy: "isolated-worktree", mutationPolicy: "proposed-patch", allowedTools: ["read", "grep", "find", "ls", "edit", "write", "bash", "submit_role_result"], budget: { maxModelCalls: 8, maxToolCalls: 64, wallClockMs: 300000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "delegate", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true, requireVerificationVerdict: true }, objective: "Produce an invariant-preserving refactor in the isolated workspace.", evidenceRules: "State preserved invariants, changed paths, and checks actually run.", completion: "The evidence-backed proposed patch or authoritatively matched baseline-satisfied disposition preserves declared behavior and verification.status is passed or failed; accidental or unchecked no-op submissions are invalid." }),
   defineRole({ roleId: "benchmark", intent: "benchmark", workspacePolicy: "isolated-worktree", mutationPolicy: "isolated-only", allowedTools: ["read", "find", "ls", "role_diff", "role_verify", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 8, maxToolCalls: 64, wallClockMs: 300000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "never", objective: "Run approved benchmark arms and compare preregistered metrics in isolation.", evidenceRules: "Report units, repetitions, environment, before/after values, and validity limitations.", completion: "Metrics are comparable and the validity verdict is explicit." }),
@@ -352,9 +362,18 @@ function resolveRequiredTools(contractInput, actualTools = ACTUAL_CHILD_TOOLS, {
   return { requested, available: unique(available), missing };
 }
 
+// A budget's wall clock must cover its model calls at the effective thinking
+// level; a contract value only raises that floor (verifier and benchmark runs
+// are dominated by command time rather than model turns).
+function scaleBudgetForThinking(budget, thinkingLevel) {
+  const perCallMs = THINKING_CALL_WALL_CLOCK_MS[thinkingLevel];
+  if (!budget || !perCallMs || !Number.isFinite(Number(budget.maxModelCalls))) return budget;
+  return { ...budget, wallClockMs: Math.max(Number(budget.wallClockMs) || 0, Number(budget.maxModelCalls) * perCallMs) };
+}
 function roleModelEnvName(roleId) { return `PI_ROLE_MODEL_${normalizeRoleId(roleId).replace(/-/g, "_").toUpperCase()}`; }
 function roleThinkingEnvName(roleId) { return `PI_ROLE_THINKING_${normalizeRoleId(roleId).replace(/-/g, "_").toUpperCase()}`; }
-function selectRoleInferenceProfile(policy = {}, { inheritedModel = null, inheritedThinkingLevel = null, env = process.env, roleId } = {}) {
+function selectRoleInferenceProfile(policy = {}, { inheritedModel = null, inheritedThinkingLevel = null, launchEffort = null, env = process.env, roleId } = {}) {
+  if (launchEffort != null && !SUBAGENT_EFFORT_LEVELS.includes(launchEffort)) throw new Error(`invalid subagent effort: ${launchEffort}; use ${SUBAGENT_EFFORT_LEVELS.join(", ")}`);
   const modelEnvName = roleId ? roleModelEnvName(roleId) : null;
   const thinkingEnvName = roleId ? roleThinkingEnvName(roleId) : null;
   const hasConfiguredModel = !!modelEnvName && ownEnvironmentValue(env, modelEnvName);
@@ -385,8 +404,10 @@ function selectRoleInferenceProfile(policy = {}, { inheritedModel = null, inheri
 
   const policyThinking = policy.thinkingLevel || "inherit";
   if (!THINKING_POLICY_LEVELS.includes(policyThinking)) throw new Error(`invalid role thinking policy: ${policyThinking}`);
-  const selectedThinkingLevel = hasConfiguredThinking ? configuredThinking : policyThinking === "inherit" ? inheritedThinkingLevel : policyThinking;
-  const thinkingPolicySource = hasConfiguredThinking ? "environment" : policyThinking === "inherit" ? "inherit" : "contract";
+  // A per-launch effort is the caller's statement about this task, so it is
+  // more specific than the role default from the environment or contract.
+  const selectedThinkingLevel = launchEffort || (hasConfiguredThinking ? configuredThinking : policyThinking === "inherit" ? inheritedThinkingLevel : policyThinking);
+  const thinkingPolicySource = launchEffort ? "launch" : hasConfiguredThinking ? "environment" : policyThinking === "inherit" ? "inherit" : "contract";
   if (!THINKING_LEVELS.includes(selectedThinkingLevel)) throw new Error("role inference policy requires a resolved thinking level");
 
   return {
@@ -417,6 +438,9 @@ module.exports = {
   MODEL_POLICY_MODES,
   THINKING_LEVELS,
   THINKING_POLICY_LEVELS,
+  SUBAGENT_EFFORT_LEVELS,
+  THINKING_CALL_WALL_CLOCK_MS,
+  scaleBudgetForThinking,
   AUTO_ROUTE_POLICIES,
   BUILTIN_CHILD_TOOLS,
   SIDECAR_TOOLS,
