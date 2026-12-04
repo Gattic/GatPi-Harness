@@ -111,16 +111,15 @@ What differs on Windows:
 
 ## Memory rollout evidence
 
-Rollout promotion is decided by passive telemetry, never by a claim. Two read-only scripts report the evidence window without touching state:
+Rollout promotion is decided by passive telemetry, never by a claim. Ordinary sessions in each project record the evidence, and `npm run check` records the deterministic-suite result for the memory code it tested; no other command is needed. The shipped posture consents to M1 under an M5 ceiling, so each project climbs as its own evidence passes. One read-only script reports where a project stands:
 
 ```bash
-node scripts/memory-evidence-status.js    # authoritative gate verdict
-node scripts/memory-evidence-window.js    # 14-day window, counts and days remaining
-node scripts/memory-evidence-window.js --json     # same result as JSON
-node scripts/memory-evidence-window.js --strict   # exit 1 and list the failing keys
+node scripts/memory-evidence-status.js [project-dir]            # each gate's verdict and sample progress
+node scripts/memory-evidence-status.js [project-dir] --json     # same result as JSON
+node scripts/memory-evidence-status.js [project-dir] --strict   # exit 1 until the ceiling is reached
 ```
 
-`--strict` exits non-zero when any criterion is short on count or distinct days and prints `strict: incomplete criteria: …` to stderr; `--json` keeps stdout parseable. To make an incomplete window fail CI, run `scripts/check-memory-evidence.mjs`, or set `PI_MEMORY_EVIDENCE_STRICT=1` for `scripts/check-all.mjs`. It is opt-in so the deterministic suite stays green while the window accrues.
+See [docs/memory-rollout-gates-passive-telemetry.md](docs/memory-rollout-gates-passive-telemetry.md) for the gates, minimums and authority rules.
 
 ## Documentation
 

@@ -1,440 +1,327 @@
 # Memory rollout gates — passive telemetry specification
 
-**Status:** implemented — gates read passive telemetry; artifact CLIs are deleted
+**Status:** implemented — every gate accrues from ordinary sessions; no gate needs a manual command
 **Supersedes:** artifact gates in `src/memory-effectiveness.js`, `src/memory-effectiveness-privacy.js`,
-`src/memory-effectiveness-reviewed-gold.js`, and the exact-version cohort clause in
-`src/project-memory-rollout.js`.
+`src/memory-effectiveness-reviewed-gold.js`, the exact-version cohort clause in
+`src/project-memory-rollout.js`, and the trace-replay, shadow-proposal and opt-in-window design of
+2026-11-21.
 
 ## 1. Purpose and principles
 
-Stages M0→M5 advance only on evidence the harness emits while working: traces, decision
-logs, diagnostics, and recall events. No signing keys, no per-case human attestations, no
-reviewed-gold artifacts, no backup-provenance evidence.
+Stages M0→M5 advance only on evidence the harness records while working: the per-project gate log,
+the decision ledger, diagnostics, an in-process privacy scan and the deterministic-suite record.
+No signing keys, per-case attestations, reviewed-gold artifacts or operator commands.
 
-Principles:
-
-1. **Passive only.** Every input is a file the runtime already writes during normal sessions.
-2. **Fail closed.** Missing data, missing fields, or malformed events yield `insufficient`,
-   never a pass.
-3. **Content-addressed privacy baseline.** Pre-instrumentation findings are grandfathered once;
-   only *new* record-format highs can block.
-4. **Shadow first.** Each stage is measured while inactive, then promoted. No stage requires
-   evidence that can only exist after it is enabled.
-5. **Monotonic with hysteresis.** Promotion is immediate on the first passing evaluation;
-   demotion requires two consecutive failing evaluations.
-6. **Operator control is a hold, not a proof.** `PI_PROJECT_MEMORY_HOLD=<stage>` pins a ceiling.
-   It can only lower the effective stage, never raise it.
+1. **Passive only.** Every input is written by an ordinary session or by `npm run check`.
+2. **Fail closed.** Missing or malformed evidence is `insufficient`, never a pass.
+3. **Accruing is not failing.** Valid evidence that is only short of its sample minimums is
+   `accruing`. It cannot promote, and it cannot demote either: a quiet project is not evidence of
+   harm.
+4. **Measure before enabling.** Each stage's evidence accrues while the stage is inactive. No
+   predicate needs evidence that only exists after its own stage is on.
+5. **Outcome-based quality.** A save is good unless a later decision supersedes or contradicts it;
+   no oracle depends on a model citing or labelling its own work.
+6. **Monotonic with hysteresis.** Promotion is immediate; demotion needs two consecutive
+   evaluations in which a predicate fails or its evidence is invalid.
+7. **Operator control bounds, never proves.** `PI_PROJECT_MEMORY_STAGE` is a ceiling and
+   `PI_PROJECT_MEMORY_HOLD` a cap. Neither can grant a stage above M1.
 
 ## 2. Data sources
 
-| Source | Path | Fields used |
-|---|---|---|
-| Traces | `.pi/traces/*.jsonl` | `category`, `name`, `session_id`, `timestamp`, `payload`, `implementationRevision` |
-| Recall events | trace `category:"memory_retrieval"` | `name` ∈ `recall.started`/`recall.completed`/`recall.cache_hit`/`recall.failed`; payload per §3 |
-| Shadow decisions | trace `category:"memory_decision"` | `name` ∈ `shadow.proposed`/`shadow.outcome`; payload `agreed`, `applied`, `proposalHash` |
-| Curation | trace `category:"memory_curation"` | `name:"curation.completed"`; payload `outcome` ∈ `success`/`timeout`/`error` |
-| Decisions | `.pi/project-memory/decisions.jsonl` | `action`, `verification`, `automatic`, `sessionIdHash`, `evidenceIds`, `at`, `decisionId` |
-| Diagnostics | `.pi/project-memory/diagnostics.jsonl` | `kind`, `at`, `stage`, `scanned`, `candidateHashes`, `reasonCounts`, `vaultReady`, `diagnosticOnly`, `sanitized` |
-| Tests | `.pi/test-runner/latest.json` | `ok`, `status`, `runs[].exitCode`, `generatedAt`, `selection.sourceRevision` |
-| Privacy scan | in-process `scan()` | `findings[]` (`file` hash, `severity`, `pattern`), `permissionPosture.compliant` |
+All project paths are under the project's `.pi/`. Every row carries hashes, counts and reason codes
+only — never content, quotes, prompts, credentials or private reasoning.
 
-Retention: all windows are **trailing 14 days**; records older than 30 days are ignored.
+| Source | Path | Written by | Fields used |
+|---|---|---|---|
+| Gate log | `project-memory/gate-events.jsonl` | the project-memory adapter, capture gate and rollout evaluator | `name`, `at`, `sessionIdHash`, per-event fields (§3) |
+| Decisions | `project-memory/decisions.jsonl` | the project-memory store | `action`, `reason`, `automatic`, `sessionIdHash`, `entryId`, `contestedEntryIds`, `candidateHash`, `at` |
+| Diagnostics | `project-memory/diagnostics.jsonl` | the candidate pipeline's settle preview | `kind:"settle"`, `at`, `scanned`, `reasonCounts`, `inputFingerprint`, `eligibleHashes`, `vaultReady` |
+| Suite record | `~/.pi/agent/memory-rollout/suite-records/<revision>.json` | `scripts/check-all.mjs` (`npm run check`) | `revision`, `ok`, `failed`, `testFiles`, `generatedAt` |
+| Privacy scan | in-process `scan()` | evaluator | `findings[]` (`file` handle, `severity`, `pattern`), `permissionPosture`, `coverage.complete` |
+| Write audit | in-process `auditRecordWrites()` | evaluator | `bypassedRecords`, `inspected` |
+| Baseline | `privacy-guard/privacy-baseline.json` | evaluator, on the first complete scan (§7) | `baselineAt`, `recordFileHashes[]` |
+
+The gate log is a bounded JSONL file (`DIAGNOSTIC_POLICIES.gate`: 8 MiB, 20 000 rows, 30 days).
+Session traces are not a gate input: they rotate, are size-capped and stay metadata-only under
+`PI_TRACE_CAPTURE_PAYLOADS=0`.
+
+The suite record lives in Pi's agent directory and is keyed by the memory implementation revision
+(`currentMemorySourceEvidence().revision`, a content hash). A run in any checkout of that code —
+a task worktree, then main after the merge — vouches for every project whose sessions load it. The
+newest 50 records are kept.
 
 ## 3. Instrumentation contract
 
-These fields must exist for the corresponding stage to be evaluable. Absence is
-`insufficient`, not a pass.
-
-| Field | Emitted by | Required for |
+| Event or field | Emitted by | Read by |
 |---|---|---|
-| `implementationRevision` on every trace event and session header | trace writer | all stages |
-| `payload.durationMs`, `payload.candidateCount`, `payload.returnedCount`, `payload.returnedHashes[]`, `payload.outOfScopeCount`, `payload.injected` on `recall.completed` | recall path | M2 |
-| `payload.agreed`, `payload.applied`, `payload.proposalHash` on `shadow.outcome` | candidate path | M3 |
-| `payload.outcome` on `curation.completed` | curation path | M4, M5 |
-| `automatic` (boolean) and `sessionIdHash` (sha256 prefix) on each decision record | decision writer | M2, M5 |
-| `sanitized` (boolean) on record-format write diagnostics | write path | M0 |
-| `evidenceIds` populated with recalled handle hashes actually cited | decision writer | M2 |
+| `recall.completed` {`durationMs`, `candidateCount`, `returnedCount`, `returnedIds[]` (`mem_…`), `outOfScopeCount`, `injected`, `sourceKind`} | `ProjectMemoryAdapter.recordRecall()` for shadow and injected recall | R |
+| `capture.completed` {`outcome`, `reason`} | `ProjectMemoryCaptureAdapter.record()` for every capture attempt | SD |
+| `curation.completed` {`outcome` ∈ `success`/`timeout`/`error`, `durationMs`} | every applied project-memory write | A |
+| `rollout.evaluated` (§8) | every runtime evaluation | hysteresis, audit |
+| decision `entryId` | saves, supersedes and dedupes | S1, R, A |
+| decision `contestedEntryIds[]` | a save that supersedes or contradicts entries; a conflict sent to review | S1, R, A |
+| settle `inputFingerprint`, `eligibleHashes[]` | candidate pipeline preview | C |
 
-`implementationRevision` must be the same content hash produced by
-`currentMemorySourceEvidence()` so trace attribution and scorecard identity cannot drift.
+`sessionIdHash` is a 16–64 hex session handle. A gate row without one is reported as `invalid` and
+never counts toward a minimum. Decisions written before `entryId` existed are matched by their
+`candidateHash` (`mem_` + its first 16 hex digits), which is how the store names entries.
 
 ## 4. Common evaluation model
 
-- **Window:** trailing 14 days ending at `evaluatedAt`. Records outside the window are ignored.
-- **Cadence:** once at session end, and nightly. Each run appends one `rollout.evaluated` trace
-  event with `stage`, `predicates`, and `insufficient[]` for auditability.
-- **Sample minimums** are per stage and must be met inside the window; below minimum the stage
-  is `insufficient`.
-- **Hysteresis:** a stage is demoted only after **two consecutive** evaluations fail the same
-  predicate. A single failing evaluation logs a warning and changes nothing.
-- **Effective stage** = the highest stage whose predicate and all lower predicates pass, capped
-  by `PI_PROJECT_MEMORY_HOLD` if set.
+- **Window:** trailing 14 days ending at the evaluation time.
+- **Verdicts:** `pass`, `fail`, `accruing` (valid evidence below its minimums) or `insufficient`
+  (evidence missing or invalid).
+- **Cadence:** every session start resolves the rollout, evaluating at most once per five minutes
+  per project and revision. Each fresh evaluation appends one `rollout.evaluated` row.
+- **Sample minimums** count events, distinct UTC days and, where listed, distinct sessions. Day
+  minimums are 7 distinct days inside the 14-day window, so a project used on alternate days
+  qualifies. `MINIMUMS` in `src/memory-rollout-telemetry.js` is the single table.
+
+| Gate | Count | Days | Sessions | Other |
+|---|---|---|---|---|
+| S1 | 20 saves | 7 | — | — |
+| R | 30 completions | 7 | 10 | 10 recalls that returned entries |
+| SD | 20 proposals | 7 | 5 | — |
+| C | 14 previews | 7 | — | — |
+| A | 30 automatic saves | 7 | 10 | — |
 
 ## 5. Metric definitions
 
-Let `W` be the 14-day window, `now` the evaluation time.
-
 ### 5.1 Deterministic `D`
-From the full-suite record `.pi/test-runner/full-latest.json`, written by
-`scripts/record-full-suite.js` (the focused `.pi/test-runner/latest.json` is not admissible):
 
 ```
-D = ok === true
-    && status === "succeeded"
-    && failed === 0
-    && testFiles >= discoveredTestFiles
-    && now - Date.parse(generatedAt) <= 7 days
-    && sourceRevision === implementationRevision
+record = suiteRecord(currentRevision)
+D = record === null                     ? insufficient("full-suite-record-missing")
+  : record.revision !== currentRevision ? insufficient("revision-mismatch")
+  : record.ok && record.failed === 0    ? pass
+  :                                       fail("full-suite-not-passing")
 ```
 
-Stale test evidence (older than 7 days), a partial run, or a revision mismatch is
-`insufficient`.
+`check-all` runs every test file, so a record is always a full-suite result. A passing record never
+expires: the revision is the content of the code under test, so the result stays true for as long
+as that code runs. A memory-code change has no record until `npm run check` runs on it.
 
 ### 5.2 Permissions `P`
+
 ```
 P = scan().permissionPosture.compliant === true
 ```
 
 ### 5.3 Privacy baseline `B`
-Baseline file `.pi/privacy-guard/privacy-baseline.json` (§7) stores `baselineAt`,
-`recordFileHashes[]` (the scan's `file` handle for every record-format file with a high finding at
-baseline), `codeHighHandles[]`, and `counts`.
-
-`scan()` in `src/privacy-guard-scan.js` walks only runtime-state roots, so every finding it returns
-is record-format and `finding.file` is already a content handle (`project-state:<sha256 prefix>`),
-never a path.
-
-`latestWriteAudit` is the newest `kind:"write"` diagnostic in the window, appended by
-`recordWriteAudit()` in `src/project-memory-write-audit.js`. The audit re-runs the managed-state
-sanitizer over every record file in `.pi/project-memory`; anything it still has to redact proves
-that write bypassed the sanitizer. Only counts and file-name hashes are recorded.
 
 ```
-newRecordHighs = scan.findings.filter(f =>
-    f.severity === "high" && !baseline.recordFileHashes.includes(f.file)
-).length
+B = scan incomplete or unavailable        ? insufficient
+  : baseline missing or invalid           ? insufficient
+  : write audit unavailable               ? insufficient
+  : audit.bypassedRecords > 0             ? fail("sanitizer-bypass")
+  : newRecordHighs > 0                    ? fail("new-record-highs")
+  :                                         pass
 
-latestWriteAudit = diagnostics
-    .filter(d => d.kind === "write" && d.at >= baseline.baselineAt)
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0]
-
-B = scan === null || scan.coverage.complete !== true ? "insufficient"
-  : baseline === null ? "insufficient"
-  : latestWriteAudit === undefined ? "insufficient"
-  : newRecordHighs === 0 && latestWriteAudit.sanitized === true
+newRecordHighs = findings with severity "high", pattern ≠ "unsafe-session-permissions",
+                 and a file handle absent from baseline.recordFileHashes
 ```
 
-An incomplete scan is `insufficient`, never a pass: a partial scan cannot prove the absence of new
-record highs.
+`scan()` walks only runtime-state roots, so every finding is record-format and its `file` is a
+content handle (`project-state:<sha256 prefix>`), never a path. The raw-session permission finding
+is P's concern and is never a record high or grandfathered. The write audit re-runs the managed-state
+sanitizer over every record file in `.pi/project-memory` at evaluation time; anything it still has
+to redact proves a write bypassed the sanitizer. Code-file highs are never part of `B`.
 
-A missing audit row is `insufficient`, not a pass: `B` must be backed by an audit taken inside the
-window and after the baseline. `scripts/record-full-suite.js` appends it with `PI_AUDIT_WRITE=1`,
-so one verification run supplies both `D` and `B`.
-
-The latest-row rule is deliberate: a stale row from an earlier run must not gate a tree that has
-since been fixed, and the privacy scan independently catches any content that actually leaked.
-
-Code-file highs (`.js`, `.md`, `.diff`, …) are **never** part of `B`. They are reported as an
-advisory backlog with provenance (`high-provenance-*.json`) and cannot block promotion.
-
-### 5.4 Explicit save precision `S1`
-```
-saves   = decisions in W where action === "saved" && automatic !== true
-S1 = saves.length >= 20
-     && observedDays(saves) >= 7
-     && verified(saves) / saves.length >= 0.95
-```
-`verified(save)` means `verification === "verified"`.
-
-Rows written before the `automatic` provenance field existed carry no flag. Automatic
-capture always records `automatic: true`, so a missing flag counts as an explicit save;
-legacy rows are not rewritten, because the ledger is append-only and `decisionId` is
-content-derived.
-
-Observed 2026-11-22 (90-day window, `emit:false`): the project ledger holds 14 legacy
-saves across 3 days (2026-10-23 … 2026-10-26), all `unverified`, and none inside the
-14-day window. S1 remains `insufficient` (`explicit-saves-below-minimum`): the legacy
-rows are now counted, but no explicit save has been recorded since 2026-10-26.
-Promotion needs ≥ 20 verified explicit saves across ≥ 7 days of ordinary sessions.
-The soak fixture proves the predicate path end-to-end (21 flag-less saves over 21 days
-pass S1), but that is synthetic soak evidence, not rollout evidence.
-
-### 5.5 Recall quality `R` (shadow or injected)
-From `recall.completed` events in `W`:
+### 5.4 Save precision `S1`
 
 ```
-completions = recall.completed events where typeof payload.injected === "boolean"
-              // shadow (injected:false) at M1, injected (injected:true) at M2+;
-              // both exercise the same retrieval path, so both measure R
-sessions    = distinct session (payload.sessionIdHash, else sha256(session_id)[:16])
-days        = distinct UTC dates among completions
-
-R1 latency:     p95(completions.payload.durationMs) <= 50
-R2 scope:       completions.every(c => c.payload.outOfScopeCount === 0)
-R3 citation:    citedSessions / sessions >= 0.40
-R4 staleness:   supersededWithin7d(returnedHashes) / totalReturnedHashes <= 0.05
-R  = completions.length >= 30 && sessions >= 10 && days >= 14 && R1 && R2 && R3 && R4
+saves     = decisions in W with action ∈ {saved, superseded} and reason ≠ "verified-durable"
+contested = saves whose entry appears in a later decision's contestedEntryIds
+S1 = minimums met ? (1 - contested/|saves| >= 0.95 ? pass : fail) : accruing
 ```
 
-Definitions:
+S1 measures what recall will inject at M2: explicit saves and consented captures. Automatic
+verified upserts (`verified-durable`, M5) are measured by A.
 
-- `citedSessions` = sessions where a `recall.completed` occurred and a **later** decision in
-  the same session hash has `evidenceIds ∩ returnedHashes ≠ ∅`.
-- `supersededWithin7d` = returned handles whose store entry was superseded (a decision with
-  `action:"superseded"` referencing the same handle) within 7 days after the recall.
+### 5.5 Recall quality `R`
 
-Adoption bar is **0.40**: recall frequently informs work without producing a save, so a
-citation rate near 1.0 would be unachievable and would reward recall that manufactures
-decisions. 0.40 is high enough that random injection cannot reach it.
-
-### 5.6 Shadow decision agreement `SD`
 ```
-outcomes = shadow.outcome events in W with payload.applied === false
-SD = outcomes.length >= 20
-     && distinct sessions >= 5
-     && observedDays(outcomes) >= 7
-     && agreed(outcomes) / outcomes.length >= 0.90
+completions = recall.completed rows in W with a session and a complete payload
+R = minimums met (including 10 completions that returned entries) ?
+      p95(durationMs) <= 50 ms
+      && no completion with outOfScopeCount ≠ 0
+      && staleRate <= 0.05
+    : accruing
+staleRate = returned entries contested within 7 days after the recall / all returned entries
 ```
+
+Shadow recall runs from M1: the same retrieval path runs and is recorded with `injected:false`,
+but the advisory block never enters the context. `PI_PROJECT_MEMORY_RECALL=0` and
+`PI_PROJECT_MEMORY=0` disable it. There is no citation bar: no session records which recalled
+entry a model actually used, so a citation rate is not observable from ordinary work.
+
+### 5.6 Capture agreement `SD`
+
+```
+proposals = capture.completed rows in W with a session, excluding outcome "blocked" and the
+            reasons that say nothing about the proposal (capture disabled, vault unavailable or
+            unconfirmed, ineligible turn, store capacity, store integrity)
+SD = minimums met ? (accepted/|proposals| >= 0.90 ? pass : fail) : accruing
+accepted  = outcome ∈ {saved, saved-labeled, deduped, superseded}
+```
+
+Capture is the model proposing durable facts and the governed path (grounding, safety, policy)
+deciding. Agreement is the fraction it accepts. Capture runs from M1 under consent, so SD accrues
+before M3 enables candidate capture.
 
 ### 5.7 Curation `C`
-From diagnostics `kind === "settle"` in `W`:
 
 ```
-previews = settles in W
-C1 volume:      previews.length >= 14 && observedDays(previews) >= 14
-C2 stability:   consecutivePreviews.every((prev, cur) =>
-                    sortedJson(prev.candidateHashes) === sortedJson(cur.candidateHashes))
-C3 accounting:  fraction of previews where sum(reasonCounts.values()) === scanned >= 0.95
-C4 diagnostic:  previews.every(p => p.diagnosticOnly === true && p.vaultReady === true)
-C  = C1 && C2 && C3 && C4
+previews = settle diagnostics in W with inputFingerprint, eligibleHashes, reasonCounts, scanned
+C = minimums met ?
+      no two previews with the same inputFingerprint and different eligibleHashes
+      && fraction with Σ reasonCounts === scanned >= 0.95
+      && every preview vaultReady
+    : accruing
 ```
+
+Stability compares previews of the same observed input. New memories between two previews change
+the input, so they are not instability.
 
 ### 5.8 Automatic save precision `A`
+
 ```
-autos = decisions in W where action === "saved" && automatic === true && applied === true
-A1 volume:      autos.length >= 30 && sessions >= 10 && days >= 14
-A2 precision:   verified(autos) / autos.length >= 0.98
-A3 curation:    curationSuccessRate >= 0.90
-A4 timeout:     curationTimeoutRate <= 0.10
-A  = A1 && A2 && A3 && A4
+autos = decisions in W with action ∈ {saved, superseded}, automatic === true and a session
+A = minimums met ?
+      1 - contested/|autos| >= 0.98
+      && curation.completed rows exist in W (else insufficient)
+      && success rate >= 0.90 && timeout rate <= 0.10
+    : accruing
 ```
-`curationSuccessRate` and `curationTimeoutRate` come from `curation.completed` events in `W`
-(`outcome:"success"` / `outcome:"timeout"` over all curation outcomes).
+
+Consented captures are automatic saves, so A accrues from M1; M5 adds automatic verified upserts
+from the candidate pipeline.
 
 ## 6. Stage definitions
 
-Each stage lists its **shadow measurement** (what accrues while the stage is inactive) and its
-**promotion predicate** (exact pass criteria). A stage is promoted only when its predicate and
-every lower predicate pass in the same evaluation.
+A stage's predicates are checked together with every lower stage's. The table lists what each
+stage turns on and which evidence accrues before it is on.
 
-### M0 — baseline reads and diagnostics
+| Stage | Controls added | Predicates | Evidence accrues from |
+|---|---|---|---|
+| M0 | reads, diagnostics | D, P, B | `npm run check`, the in-process scan and audit, the automatic baseline |
+| M1 | explicit writes, consented capture, shadow recall | — (operator consent) | — |
+| M2 | recall injection | S1, R | M1: explicit saves, captures, shadow recall |
+| M3 | candidate capture | SD | M1: capture attempts |
+| M4 | review-queue writes, Hermes curation | C | M0: settle previews |
+| M5 | automatic verified upserts | A | M1: captures and curation runs |
 
-| | |
-|---|---|
-| Active controls | reads, diagnostics |
-| Shadow measurement | none needed |
-| Promotion predicate | `D && P && B` |
-| Insufficient behavior | any missing input → stage stays M0 |
-
-M0 is the only stage that can be entered without runtime history. It requires a passing
-deterministic suite, compliant permissions, and zero new record-format highs since baseline.
-
-### M1 — explicit saves
-
-| | |
-|---|---|
-| Active controls | explicit writes (`PI_PROJECT_MEMORY_WRITES=1`), shadow recall (measured, not injected) |
-| Shadow measurement | explicit save quality accumulates; `recall.completed` with `injected:false`; shadow decision proposals/outcomes (measurement only — nothing applied or queued) |
-| Promotion predicate | `M0 && explicit writes enabled` |
-| Operator authority | `PI_PROJECT_MEMORY_STAGE=M1` + `PI_PROJECT_MEMORY_WRITES=1` (today's opt-in) |
-
-M1 carries no telemetry bar beyond M0. It is the operator-consented stage where the first real
-memory data exists. Save *quality* is not an M1 bar; it is a prerequisite of M2.
-
-### M2 — task recall injection
-
-| | |
-|---|---|
-| Active controls | recall injection (`payload.injected === true`) |
-| Shadow measurement | `recall.completed` with `injected === false`, plus explicit saves |
-| Promotion predicate | `M1 && S1 && R` |
-| Required samples | ≥ 30 recall completions, ≥ 10 sessions, ≥ 14 days; ≥ 20 explicit saves over ≥ 7 days |
-| Bars | p95 ≤ 50 ms · out-of-scope 0 · citation rate ≥ 0.40 · stale rate ≤ 0.05 · explicit save precision ≥ 0.95 |
-
-Shadow recall runs at M1: the `shadowRecall` control (M1 and above, whenever `taskRecall` is not
-authorized) runs the same retrieval path and emits `recall.completed` with `injected:false`. The
-advisory block is not formatted and never enters the context, so `R` accrues before M2 is enabled.
-`PI_PROJECT_MEMORY_RECALL=0` and the `PI_PROJECT_MEMORY=0` kill switch both disable it.
-This is what makes M2 reachable from ordinary sessions rather than from a signed gold artifact.
-
-### M3 — candidate capture (shadow decisions)
-
-| | |
-|---|---|
-| Active controls | candidate capture written to the review queue |
-| Shadow measurement | `shadow.outcome` with `applied === false` at M1+ |
-| Promotion predicate | `M2 && SD` |
-| Required samples | ≥ 20 shadow outcomes, ≥ 5 sessions, ≥ 7 days |
-| Bars | agreement ≥ 0.90 |
-
-### M4 — curation and review queue
-
-| | |
-|---|---|
-| Active controls | curation writes, review-queue writes, Hermes curation |
-| Shadow measurement | diagnostic-only curation previews at M3 |
-| Promotion predicate | `M3 && C` |
-| Required samples | ≥ 14 nightly previews over ≥ 14 days |
-| Bars | candidate stability 1.0 · resolution accounting ≥ 0.95 · 0 scheduled mutations · vault ready |
-
-### M5 — automatic verified upserts
-
-| | |
-|---|---|
-| Active controls | automatic verified upserts |
-| Shadow measurement | proposed-but-not-applied automatic saves at M4 (`automatic:true, applied:false`) |
-| Promotion predicate | `M4 && A && B` |
-| Required samples | ≥ 30 automatic saves, ≥ 10 sessions, ≥ 14 days |
-| Bars | auto precision ≥ 0.98 · curation success ≥ 0.90 · timeout ≤ 0.10 · zero new record-format highs |
+M1 carries no telemetry bar: it is the stage where real memory data first exists, and it is granted
+by consent (§8), never by telemetry.
 
 ## 7. Grandfather baseline
 
-Written once, at implementation time, by `node scripts/write-privacy-baseline.js`, to
-`.pi/privacy-guard/privacy-baseline.json`:
+A project has no baseline until its first runtime evaluation with a complete privacy scan. That
+evaluation writes `.pi/privacy-guard/privacy-baseline.json` (mode 0600), grandfathering the
+record-format highs present at that moment:
 
 ```json
 {
   "schemaVersion": 1,
   "kind": "privacy-baseline",
-  "baselineAt": "2026-11-21T…Z",
+  "baselineAt": "2026-12-04T…Z",
   "sourceRevision": "content:…",
   "counts": { "actionable": 191, "high": 17, "medium": 174 },
   "recordFileHashes": ["project-state:0123456789ab"],
-  "codeHighHandles": ["privacy_…"],
+  "codeHighHandles": [],
   "permissionPostureCompliant": true,
   "note": "Pre-instrumentation findings are grandfathered; only new record-format highs gate."
 }
 ```
 
-Rules:
+- An incomplete scan never writes a baseline, so a partial scan cannot grandfather a finding.
+- A read-only evaluation (the status report, `emit: false`) never writes one.
+- Grandfathering is keyed by content handle, so a remediated file stops matching without review.
+- `node scripts/write-privacy-baseline.js` re-baselines deliberately; the previous file is kept as
+  `privacy-baseline-<timestamp>.json`.
+- The baseline is private runtime state and never committed.
 
-- A finding is **new** only if its severity is `high` and the scan's `file` handle is absent from
-  `recordFileHashes`. Every finding is record-format by construction, so code-file highs never
-  appear here.
-- Grandfathered findings are never re-reviewed to satisfy a gate.
-- The advisory backlog is reported separately and may be burned down at any time without
-  affecting stage eligibility.
-- The baseline is rewritten only when the grandfather list changes, with `baselineAt` advancing
-  and the old file retained as `privacy-baseline-<timestamp>.json`. The writer refuses to run on
-  an incomplete scan, so a partial scan can never grandfather a finding.
-- The baseline is private runtime state (`.pi/`), never committed; the writer and its builder live
-  in `src/privacy-baseline.js`.
+## 8. Authority, promotion and demotion
 
-## 8. Promotion and demotion algorithm
+### Authority
 
 ```
-evaluate(now):
-  window = [now - 14d, now]
-  D  = deterministic(window)
-  P  = permissions()
-  B  = privacyBaseline()
-  S1 = explicitSavePrecision(window)
-  R  = recallQuality(window)
-  SD = shadowAgreement(window)
-  C  = curation(window)
-  A  = automaticSavePrecision(window)
-
-  predicates = { M0: D && P && B,
-                 M1: D && P && B,
-                 M2: D && P && B && S1 && R,
-                 M3: D && P && B && S1 && R && SD,
-                 M4: D && P && B && S1 && R && SD && C,
-                 M5: D && P && B && S1 && R && SD && C && A }
-
-  candidate = highest stage whose predicate and all lower predicates are true
-
-  if candidate > effective:                 # promotion: immediate
-      effective = candidate; consecutiveFailures = 0
-  else if candidate < effective:            # demotion: hysteresis
-      consecutiveFailures += 1
-      if consecutiveFailures >= 2: effective = candidate; consecutiveFailures = 0
-  else:
-      consecutiveFailures = 0
-
-  effective = min(effective, stageIndex(PI_PROJECT_MEMORY_HOLD))
-  emit trace "rollout.evaluated" { stage: effective, predicates, insufficient: [...] }
+consent  = PI_PROJECT_MEMORY !== "0" && requested >= M1 && PI_PROJECT_MEMORY_WRITES === "1"
+eligible = max(decided stage from telemetry (M1 counts as M0), consent ? M1 : M0)
+effective = min(requested, eligible, PI_PROJECT_MEMORY_HOLD)
 ```
 
-Rules:
+- `PI_PROJECT_MEMORY_STAGE` is a ceiling. With consent, sessions run at M1 and climb toward the
+  ceiling as each stage's evidence passes. The shipped posture is an M5 ceiling with consent.
+- Consent grants exactly M1: explicit saves, consented capture (`PI_PROJECT_MEMORY_AUTO_SAVE=1`)
+  and shadow recall.
+- `PI_PROJECT_MEMORY_AUTOMATIC=1` is the operator's choice to inject recall before M2 is earned
+  (authority `operator-opt-in`, effectiveness `unproven`). It enables nothing else.
+- `PI_PROJECT_MEMORY_HOLD` is applied last and may only lower; an unrecognized value is M0.
+- `PI_PROJECT_MEMORY=0` disables everything.
 
-- `insufficient` metrics are `false` predicates, never `true`.
-- A stage never promotes on data that lacks its required instrumentation fields.
-- `PI_PROJECT_MEMORY_HOLD` may only lower the effective stage and is applied last, so it also caps
-  the M1 operator opt-in. `PI_PROJECT_MEMORY_HOLD=M0` is the fail-closed hold; an unrecognized value
-  is treated as `M0` rather than ignored, because a typo must never widen authority.
-- Every fresh evaluation appends one `rollout.evaluated` event, so stage history is auditable from
-  telemetry alone; the previous stage and failure streak for hysteresis are read back from that
-  event, so the runtime needs no second state file. A cached read emits nothing, and an emission
-  failure is reported (`emission.emitted=false`) without changing the stage decision.
-- Event payload: `stage` (effective), `candidateStage`, `previousStage`, `decidedStage`, `promoted`,
-  `demoted`, `consecutiveFailures`, `previousConsecutiveFailures`, `held`, `hold`, `windowDays`,
-  `insufficient`, per-predicate `{status, reasons}`, and `implementationRevision`. Replaying
-  `decideStage(candidateStage, previousStage, previousConsecutiveFailures, hold)` reproduces
-  `stage`, so a transition is explainable from one event. The default sink is the project trace log via
-  the sanitized JSONL writer; the event carries handles and counts only, never absolute paths,
-  prompts, transcripts, or secrets.
-- M1 is operator-consented, not telemetry-earned: an evaluation that passes M0 authorizes M0
-  only, and `PI_PROJECT_MEMORY_STAGE=M1` + `PI_PROJECT_MEMORY_WRITES=1` raises eligibility to M1.
-  M2+ requires the telemetry bars, which imply real explicit saves already occurred.
-- `eligibleStage` accepts only a well-formed `rollout.evaluated` record whose `effectiveStage` is a
-  known stage. Anything else — a missing evaluation, a scorecard-derived object, a malformed stage
-  — is M0 with authority `fail-closed`.
-- The evaluation is cached per checkout and source revision for five minutes; a scan deadline or
-  error yields `insufficient`, never a pass.
+### Decision
 
-## 9. What this removes
+```
+candidate  = highest stage whose predicates, and every lower stage's, pass
+retainable = highest stage whose predicates, and every lower stage's, pass or are accruing
+
+if candidate > previous:      decided = candidate; failures = 0        # promote immediately
+elif retainable < previous:   failures += 1                           # a fail or invalid evidence
+                              if failures >= 2: decided = retainable; failures = 0
+else:                         failures = 0                            # pass or accruing: hold
+effective = min(decided, HOLD)
+```
+
+- The previous decided stage and failure streak are read back from the newest `rollout.evaluated`
+  row in the gate log, so the runtime keeps no second state file. The decided stage is stored
+  before HOLD, so a hold caps a session without erasing earned evidence.
+- An untested revision (`D` insufficient) is invalid evidence: it demotes after two evaluations
+  and promotes again as soon as `npm run check` records a pass for that revision.
+- A cached evaluation appends nothing. An append failure is reported (`emission.emitted=false`)
+  and never changes the decision.
+
+### The `rollout.evaluated` row
+
+`stage` (effective), `candidateStage`, `retainableStage`, `previousStage`, `decidedStage`,
+`promoted`, `demoted`, `consecutiveFailures`, `previousConsecutiveFailures`, `held`, `hold`,
+`windowDays`, `insufficient`, per-predicate `{status, reasons}` and `implementationRevision`.
+Replaying `decideStage` from the row's candidate, retainable, previous and hold fields reproduces
+`stage`, so every transition is explainable from one row.
+
+## 9. Status
+
+```
+node scripts/memory-evidence-status.js [project-dir] [--json] [--strict]
+```
+
+Read-only: it renders the runtime evaluator's own result for one project — each predicate's
+verdict, reasons and sample progress, the decided stage and the ceiling — and writes nothing.
+`--strict` exits 1 until the candidate reaches the ceiling. Each project is evaluated separately;
+run it from or against the project in question.
+
+## 10. What this removes
 
 | Deleted | Replaced by |
 |---|---|
-| `src/memory-effectiveness-reviewed-gold.js`, `scripts/report-reviewed-gold-evidence.js`, `scripts/review-reviewed-gold-evidence.js` and the signing key | production recall metrics (`R`) |
-| `src/memory-effectiveness-privacy.js`, `scripts/report-privacy-rollout-evidence.mjs`, `scripts/review-privacy-rollout-evidence.js`, `.pi/privacy-guard/rollout-evidence.json`, `--backup-root` | `B` (grandfathered baseline + sanitizer bypass count) |
-| Human review of the 191-candidate backlog | grandfathered baseline; advisory backlog only |
-| `exactVersionFieldQualified` cohort attestation (`cohortId`, `evidenceClass`) | `implementationRevision` stamped on trace events, aggregated from traces |
-| `realFixtureCurationQualified` declared evidence class | `C` from diagnostic-only curation previews |
-| `PI_REVIEWED_GOLD_*` and `PI_PROJECT_MEMORY_PRIVACY_EVIDENCE_MAX_AGE_MS` environment contracts | none |
-| `.pi/roadmap/active.json` as an apply blocker | removed from the remediation path; repaired from `last-known-good.json` |
+| reviewed-gold, privacy-rollout-evidence and backup-provenance artifacts, signing keys and their CLIs | `R`, `B` |
+| `exactVersionFieldQualified` cohort attestation | the content-addressed suite record |
+| `.pi/test-runner/full-latest.json`, `scripts/record-full-suite.js`, its 7-day expiry | `check-all` writes the shared suite record |
+| `scripts/write-privacy-baseline.js` as a required step | the automatic first-scan baseline |
+| `recordWriteAudit()` and `kind:"write"` diagnostics | the in-process write audit |
+| trace replay of gate payloads and `GATE_PAYLOAD_CATEGORIES` trace retention | the gate log |
+| shadow proposals (`shadowCandidates`, `shadow.proposed`, `shadow.outcome`) | capture agreement `SD` |
+| R's citation bar | entry-id staleness and the hits minimum |
+| verification-label save precision | outcome-based precision from `contestedEntryIds` |
+| `memory-evidence-window`, `memory-readiness`, `memory-diagnostics-summary`, `check-memory-evidence`, `soak-memory-telemetry`, `PI_MEMORY_EVIDENCE_STRICT` | `memory-evidence-status.js` |
+| the M1 stage pin and the exact-M1 opt-in | the stage ceiling with consent |
 
-The scorecard (`src/memory-effectiveness.js`) is now reporting-only: `authority:"reporting-only"`,
-no `highestAuthorizedStage`, no `evidenceQualification`, no `gateEligible` artifact flags. It
-reports synthetic fixtures and declared measurements; it cannot authorize a stage.
-
-Kept: `tests/fixtures/memory-effectiveness/manifest.json` as a deterministic smoke test only
-(12/12 passing, not a gate).
-
-## 10. Projection from current telemetry
-
-Measured at 2026-11-21T04:27Z, 14-day window starting 2026-11-07:
-
-| Metric | Current | Verdict |
-|---|---|---|
-| `D` | `.pi/test-runner/latest.json` is a 2-file focused run from 2026-11-18 with no revision field | **insufficient** — needs a full-suite, revision-bound record |
-| `P` | permissions compliant | pass |
-| `B` | no baseline file written | **insufficient** |
-| `S1` | 23 decisions, all `verification:"unverified"` | **fail** (precision 0.0, below 0.95) |
-| `R` | 140 `memory_retrieval` events, payloads empty | **insufficient** |
-| `SD` | no `memory_decision` shadow events | **insufficient** |
-| `C` | 147 settles in window: accounting 1.00, stability 1.00, all diagnostic-only, vault ready; but 9 distinct days | **fail on volume** (needs 14 distinct days) |
-| `A` | no automatic saves | **insufficient** |
-
-So today: M0 is not yet promotable (needs instrumentation + baseline), M4 has the strongest
-existing signal and will meet its volume bar within ~5 days, and M2/M3/M5 need the new event
-fields before they can be evaluated at all. No stage requires a signature at any point.
+The scorecard (`src/memory-effectiveness.js`) is reporting-only and cannot authorize a stage.
 
 ## 11. Acceptance
 
-The design is satisfied when:
-
-1. Two weeks of ordinary sessions produce a promotion from M0→M1→M2 with **zero** manual
-   commands, signatures, or review attestations.
-2. Every stage transition is explainable from a `rollout.evaluated` trace event alone.
-3. Deleting the retired artifact files (already deleted from the tree) changes no gate outcome.
+1. Ordinary sessions in a project with consent, plus `npm run check` whenever memory code changes,
+   move it M1→M2→…→M5 with zero manual commands, signatures or attestations.
+2. A project whose predicates only lack samples never loses its stage.
+3. Every transition is explainable from one `rollout.evaluated` row.
+4. No gate input carries content, quotes, credentials or private reasoning.

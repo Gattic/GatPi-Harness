@@ -69,22 +69,22 @@ Useful commands:
 /obsidian-project-memory-compile [--apply]
 ```
 
-Saves return `saved`, `saved-labeled`, `deduped`, `review-queued`, or `rejected`. The existing evidence-gated candidate/shadow pipeline remains separate from operator-authorized conversation capture.
+Saves return `saved`, `saved-labeled`, `deduped`, `review-queued`, or `rejected`. The evidence-gated candidate pipeline remains separate from operator-authorized conversation capture.
 
-### Operator-authorized automatic memory is the harness default
+### Consented capture is the harness default
 
-`config/harness-defaults.env` supplies:
+`config/memory-posture.json` (which outranks inherited exports) and `config/harness-defaults.env` supply:
 
 ```text
-PI_PROJECT_MEMORY_STAGE=M1
-PI_PROJECT_MEMORY_WRITES=1
-PI_PROJECT_MEMORY_AUTOMATIC=1
-PI_PROJECT_MEMORY_AUTO_SAVE=1
+PI_PROJECT_MEMORY_STAGE=M5        # ceiling, not a grant
+PI_PROJECT_MEMORY_WRITES=1        # consent: grants M1
+PI_PROJECT_MEMORY_AUTOMATIC=0     # no recall injection before M2 is earned
+PI_PROJECT_MEMORY_AUTO_SAVE=1     # consented capture
 ```
 
 Start a new Pi process to pick up changed defaults; `/reload` does not replace already-populated environment values. Explicit launch overrides still win. Check `/harness-defaults-status` and `/obsidian-project-memory-status`; inherited `M0` or `AUTO_SAVE=0` overrides prevent capture.
 
-Status reports `stageAuthority: operator-opt-in`, `fieldEffectiveness: unproven`, and the unchanged `evidenceEligibleStage`. This is operator permission, **not evidence-qualified promotion**. M2–M5, verified automatic upserts, Hermes curation, retention and standing-instruction promotion retain their independent gates.
+Status reports `stageAuthority: explicit-m1-opt-in` until a project's own telemetry earns more, then `passive-telemetry`. Consent grants M1 only: explicit saves, capture and shadow recall. Recall injection, candidate capture, Hermes curation and verified automatic upserts each wait for their stage's evidence. `PI_PROJECT_MEMORY_AUTOMATIC=1` would inject recall at M1 (`operator-opt-in`, `fieldEffectiveness: unproven`) and enables nothing else.
 
 The parent model selectively proposes short durable decisions, constraints/preferences, procedures and lasting risks via `memory_curator operation=capture`. Each proposal must quote current-turn user text or already-emitted public assistant text. Private reasoning, tool output, raw transcripts, secrets, personal/sensitive details, speculation, temporary progress and routine test successes are excluded. The shared scanner rejects blocking and review findings. Selection and summarization remain model judgments; source binding is not proof of semantic entailment or truth.
 
@@ -96,10 +96,10 @@ Every capture attempt, including a rejection before any save, appends one bounde
 
 Rollback controls (saved notes are preserved):
 
-- `PI_PROJECT_MEMORY_AUTO_SAVE=0`: stop captures, retain automatic recall.
-- `PI_PROJECT_MEMORY_AUTOMATIC=0`: return to manual M1 save/recall; status reports `explicit-m1-opt-in` when no qualifying scorecard exists.
-- `PI_PROJECT_MEMORY_RECALL=0`: stop task-conditioned injection.
-- `PI_PROJECT_MEMORY_STAGE=M0` or `PI_PROJECT_MEMORY_WRITES=0`: disable operator automatic mode and writes; explicit reads remain available.
+- `PI_PROJECT_MEMORY_AUTO_SAVE=0`: stop captures (and M5 automatic upserts).
+- `PI_PROJECT_MEMORY_RECALL=0`: stop task-conditioned and shadow recall.
+- `PI_PROJECT_MEMORY_HOLD=<stage>`: cap the stage without discarding earned evidence.
+- `PI_PROJECT_MEMORY_STAGE=M0` or `PI_PROJECT_MEMORY_WRITES=0`: withdraw consent; writes and capture stop, explicit reads remain available.
 - `PI_PROJECT_MEMORY=0`: disable project-memory reads and writes.
 
 Enabling these defaults creates no field cohort, reviewed-gold record, or curation evidence class.
@@ -151,29 +151,26 @@ The command displays the local file/line and pattern but never the matched value
 ### M0 rollout privacy gate
 
 The privacy gate reads the scan directly. Pre-instrumentation findings are grandfathered once,
-by content handle, in a private baseline:
+by content handle, in a private baseline. A project's first runtime evaluation with a complete
+scan writes it automatically to `.pi/privacy-guard/privacy-baseline.json` with `0600`
+permissions, recording counts and content handles only, never paths or matched values. Only a
+*new* record-format high finding blocks; grandfathered findings and code-file highs are an
+advisory backlog that never gates a stage.
+
+To re-baseline deliberately (for example after remediating the backlog):
 
 ```bash
 node scripts/write-privacy-baseline.js
 ```
 
-The writer scans the default runtime-state roots, refuses to run on an incomplete scan, and
-writes `.pi/privacy-guard/privacy-baseline.json` with `0600` permissions. It retains the previous
-baseline as `privacy-baseline-<timestamp>.json` and records counts and content handles only,
-never paths or matched values. Only a *new* record-format high finding blocks; grandfathered
-findings and code-file highs are an advisory backlog that never gates a stage.
+The writer refuses to run on an incomplete scan and retains the previous baseline as
+`privacy-baseline-<timestamp>.json`.
 
-`B` also requires a sanitizer-bypass audit taken after the baseline. One verification run
-supplies both `D` and `B`:
-
-```bash
-PI_AUDIT_WRITE=1 node scripts/record-full-suite.js
-```
-
-The audit re-runs the managed-state sanitizer over every record file and appends a
-`kind:"write"` diagnostic with counts and file-name hashes. A missing audit row, an incomplete
-scan, or a missing baseline is `insufficient`, never a pass. The retired
-`report-privacy-rollout-evidence.mjs`, `review-privacy-rollout-evidence.js`, `--backup-root`, and
+`B` also re-runs the managed-state sanitizer over every record file at evaluation time; anything
+it still has to redact proves a write bypassed the sanitizer. An incomplete scan or a missing
+baseline is `insufficient`, never a pass. `D` reads the suite record `npm run check` writes for
+the memory implementation revision under test. The retired `report-privacy-rollout-evidence.mjs`,
+`review-privacy-rollout-evidence.js`, `record-full-suite.js`, `--backup-root`, and
 `.pi/privacy-guard/rollout-evidence.json` artifact are gone.
 
 ## Retention and permissions
@@ -227,23 +224,24 @@ The stable `selectionId`, `projectKey`, and `pathHash` appear in status, doctor,
 - `projectMemoryReads` combines vault readiness with rollout read authority;
 - `projectMemoryExplicitWrites` combines vault readiness with explicit-write authority;
 - `hermesCuration` requires separate current provider proof and rollout authority;
-- `automaticBehaviorAuthorized` reports operator-authorized capture/recall separately from telemetry-authorized behavior, including the field-effectiveness label.
+- `automaticBehaviorAuthorized` reports whether capture, recall injection or automatic upserts are on, with the stage authority that granted them and the field-effectiveness label.
 
 A writable vault never raises rollout stage. The harness explicitly supplies the operator M1 controls above; standalone consumers without these defaults or evidence authority remain at M0. Obsidian desktop is optional for filesystem saves/recall; desktop/open features need a working executable on `PATH` or `PI_OBSIDIAN_BIN`. Hermes authentication/provider readiness alone does not establish curation readiness: a bounded current curation smoke and separate M4 authority are required.
 
 ## Rollout and evidence
 
-Stage eligibility comes only from passive telemetry (`src/memory-rollout-telemetry.js`): traces,
-decision records, diagnostics, and the revision-bound full-suite record. No signing key,
-per-case human attestation, reviewed-gold artifact, or privacy-evidence artifact participates in
-a gate. Each evaluation appends one `rollout.evaluated` trace event with the candidate stage, the
-decided stage, per-predicate status, and `insufficient[]`.
+Stage eligibility comes only from passive telemetry (`src/memory-rollout-telemetry.js`): the
+project's gate log (`.pi/project-memory/gate-events.jsonl`), decision records, diagnostics, an
+in-process privacy scan and write audit, and the suite record `npm run check` writes for the
+memory implementation revision. No signing key, per-case human attestation, reviewed-gold
+artifact, or privacy-evidence artifact participates in a gate. Each evaluation appends one
+`rollout.evaluated` row to the gate log with the candidate, retainable and decided stages,
+per-predicate status, and `insufficient[]`.
 
 Independent controls are derived from `PI_PROJECT_MEMORY_STAGE`, the operator flags above, and
-the passive evaluation. Requested stages are capped at the telemetry-eligible stage, except that
-exact M1 + `PI_PROJECT_MEMORY_WRITES=1` grants M1 (operator-consented, not telemetry-earned).
-Adding `PI_PROJECT_MEMORY_AUTOMATIC=1` grants selective unverified capture and task recall, not
-M2–M5 promotion. `PI_PROJECT_MEMORY_HOLD=<stage>` caps the result and can only lower it;
+the passive evaluation. The requested stage is a ceiling: consent
+(`PI_PROJECT_MEMORY_WRITES=1` under a ceiling of M1 or above) grants M1, and M2–M5 come only
+from the project's telemetry. `PI_PROJECT_MEMORY_HOLD=<stage>` caps the result and can only lower it;
 `PI_PROJECT_MEMORY_HOLD=M0` forces the fail-closed stage, and an unrecognized value is treated as
 M0. The ladder remains:
 
@@ -254,9 +252,11 @@ M0. The ladder remains:
 - M4 review queue and reviewed Hermes curation;
 - M5 narrow verified automatic upsert.
 
-Promotion is immediate on the first passing evaluation; demotion requires two consecutive failing
-evaluations. The previous stage and failure streak are read back from the newest emitted
-`rollout.evaluated` event, so no second state file exists. See
+Promotion is immediate on the first passing evaluation. A predicate that is only short of samples
+holds the stage; demotion requires two consecutive evaluations in which a predicate fails or its
+evidence is invalid. The previous stage and failure streak are read back from the newest
+`rollout.evaluated` row, so no second state file exists. `node scripts/memory-evidence-status.js`
+reports a project's standing read-only. See
 `docs/memory-rollout-gates-passive-telemetry.md` for the predicate definitions and bars.
 
 The scorecard is reporting-only. Generate it with:

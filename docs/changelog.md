@@ -1,5 +1,34 @@
 # Changelog
 
+## memory-gates-accrue - 2026-12-04
+
+- Every memory rollout gate (M0–M5) now accrues from ordinary sessions with no
+  manual command. Gate evidence moves from session-trace replay (rotated
+  segments were skipped and files capped at 20k rows) to a bounded per-project
+  gate log, `.pi/project-memory/gate-events.jsonl`, carrying hashes, counts and
+  reason codes only.
+- `D` reads a suite record `npm run check` writes to
+  `~/.pi/agent/memory-rollout/suite-records/`, keyed by the memory
+  implementation revision and never expiring; `B` writes each project's privacy
+  baseline on its first complete scan and audits record writes in-process.
+- The requested stage is a ceiling: consent grants M1 and each project climbs
+  as its own predicates pass. The shipped posture is an M5 ceiling with
+  consent and no pre-M2 recall injection. Capture no longer requires
+  `PI_PROJECT_MEMORY_AUTOMATIC`, so saves, capture agreement and automatic-save
+  precision accrue at M1.
+- Quality is outcome-based: a save is good unless later superseded or
+  contradicted (`entryId`/`contestedEntryIds` on decisions). R drops its
+  unobservable citation bar for a hits minimum and entry-id staleness; SD is
+  capture acceptance; C compares previews of the same input. Day minimums are
+  7 distinct days in the 14-day window.
+- A predicate short of samples is `accruing` and holds the stage; only a fail
+  or invalid evidence demotes, after two consecutive evaluations.
+- Removed: shadow proposals, trace gate-payload retention, `recordWriteAudit`,
+  `record-full-suite.js`, `memory-evidence-window.js`, `memory-readiness.js`,
+  `memory-diagnostics-summary.js`, `check-memory-evidence.mjs`,
+  `soak-memory-telemetry.js` and `PI_MEMORY_EVIDENCE_STRICT`.
+  `memory-evidence-status.js` renders the runtime evaluation read-only.
+
 ## blender-skills-integration - 2026-11-23
 
 - Integrated [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)
