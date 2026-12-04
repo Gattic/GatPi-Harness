@@ -127,4 +127,38 @@ assert.equal(fields.get("PI_HEAD"), piHead);
 assert.equal(fields.get("PI_UPSTREAM"), path.join(remotes, "upstream.git"));
 assert.equal(fields.get("PI_PATCH_PRESENT"), "yes");
 
+// The memory posture gate must take its expected values from the declaration:
+// a gate pinned to one stage failed every host once the declared posture moved.
+const postureStatusFunction = payload.match(/^posture_status\(\) \{\n[\s\S]*?\n\}$/m)?.[0];
+assert.ok(postureStatusFunction, "payload must define posture_status()");
+function postureStatus(postureRoot) {
+  const result = spawnSync("bash", ["-c", `${postureStatusFunction}\nposture_status "$1"`, "posture-status", postureRoot], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+function postureFixture(name, posture, postureModule) {
+  const dir = path.join(tmp, name);
+  fs.mkdirSync(path.join(dir, "config"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "config", "memory-posture.json"), `${JSON.stringify({ schemaVersion: 1, ...posture })}\n`);
+  if (postureModule) {
+    fs.mkdirSync(path.join(dir, "src"));
+    fs.writeFileSync(path.join(dir, "src", "project-memory-posture.js"), postureModule);
+  } else {
+    fs.symlinkSync(path.join(root, "src"), path.join(dir, "src"));
+  }
+  return dir;
+}
+assert.equal(postureStatus(root), "ok", "the repository's declared posture must pass the gate");
+assert.equal(postureStatus(postureFixture("posture-m1", { stage: "M1", writes: true, autoSave: false })), "ok", "the gate must follow whichever stage is declared");
+assert.equal(postureStatus(postureFixture("posture-invalid", { stage: "M9" })), "invalid:invalid-stage");
+const ignoringModule = [
+  `const real = require(${JSON.stringify(path.join(root, "src", "project-memory-posture.js"))});`,
+  "module.exports = { ...real, applyProjectMemoryPosture: (env) => ({ env }) };",
+].join("\n");
+assert.equal(
+  postureStatus(postureFixture("posture-ignored", { stage: "M5", autoSave: true }, ignoringModule)),
+  "not-applied:PI_PROJECT_MEMORY_STAGE,PI_PROJECT_MEMORY_AUTO_SAVE",
+  "the gate must fail when the declared posture does not outrank stale exports",
+);
+
 console.log("fleet-update-script tests passed");
