@@ -190,11 +190,11 @@ class ProjectMemoryStore {
     // Capture deduplication runs under the same project lock as the write, even
     // when concurrent sessions choose different titles for the same fact.
     const duplicate = current.entries.find((entry) => entry.candidateHash === candidate.candidateHash || (options.operatorCapture && normalizeKey(entry.content) === normalizeKey(candidate.content)));
-    if (duplicate) return { ok: true, outcome: "deduped", entry: duplicate, revision: current.revision, decision: decide({ kind: candidate.kind, action: "deduped", reason: "duplicate", candidateHash, noteRevision: current.revision, sourceFingerprints: candidate.sourceFingerprints, evidenceIds: candidate.evidenceIds, verification: candidate.verification }) };
+    if (duplicate) return { ok: true, outcome: "deduped", entry: duplicate, revision: current.revision, decision: decide({ kind: candidate.kind, action: "deduped", reason: "duplicate", candidateHash, entryId: duplicate.id, noteRevision: current.revision, sourceFingerprints: candidate.sourceFingerprints, evidenceIds: candidate.evidenceIds, verification: candidate.verification }) };
     if (options.operatorCapture && Object.entries(notes).filter(([kind]) => kind !== "current").reduce((sum, [, note]) => sum + note.entries.length, 0) >= 250) return reject("capture-capacity");
     const sameTitle = current.entries.find((entry) => entry.titleHash === candidate.titleHash);
     if (sameTitle && !options.forceSupersede && !(candidate.supersedes || []).includes(sameTitle.id)) {
-      const decision = decide({ kind: candidate.kind, action: "review-queued", reason: "conflict", candidateHash, sourceFingerprints: candidate.sourceFingerprints, evidenceIds: candidate.evidenceIds, verification: candidate.verification });
+      const decision = decide({ kind: candidate.kind, action: "review-queued", reason: "conflict", candidateHash, contestedEntryIds: [sameTitle.id], sourceFingerprints: candidate.sourceFingerprints, evidenceIds: candidate.evidenceIds, verification: candidate.verification });
       if (options.apply && this.writeEnabled) this.appendReview("Conflict Ledger.md", { title: candidate.title, kind: candidate.kind, candidateHash, existingId: sameTitle.id, verification: candidate.verification, at: candidate.updatedAt });
       return { ok: false, outcome: "review-queued", reason: "conflict", conflictWith: sameTitle.id, decision };
     }
@@ -206,7 +206,7 @@ class ProjectMemoryStore {
     const rendered = renderNote(this.identity, candidate.kind, entries, candidate.updatedAt);
     const apply = Boolean(options.apply && this.writeEnabled);
     if (apply) { ensureManagedDirectory(this.vault, this.projectDir); atomicWrite(current.file, rendered.text, this.vault); }
-    const decision = decide({ kind: candidate.kind, action: apply ? action : "shadowed", reason: apply ? (options.operatorCapture ? "operator-capture" : options.explicit ? "explicit-save" : "verified-durable") : "shadow-mode", candidateHash, noteRevision: apply ? rendered.contentHash : null, sourceFingerprints: candidate.sourceFingerprints, evidenceIds: candidate.evidenceIds, verification: candidate.verification });
+    const decision = decide({ kind: candidate.kind, action: apply ? action : "shadowed", reason: apply ? (options.operatorCapture ? "operator-capture" : options.explicit ? "explicit-save" : "verified-durable") : "shadow-mode", candidateHash, entryId: apply ? entry.id : null, contestedEntryIds: apply ? [...(entry.supersedes || []), ...(entry.contradicts || [])] : [], noteRevision: apply ? rendered.contentHash : null, sourceFingerprints: candidate.sourceFingerprints, evidenceIds: candidate.evidenceIds, verification: candidate.verification });
     if (apply) this.compileCurrent({ apply: true });
     const outcome = apply ? (action === "saved" && policy.label === "saved-labeled" ? "saved-labeled" : action) : "shadowed";
     return { ok: true, outcome, applied: apply, entry, revision: rendered.contentHash, decision };

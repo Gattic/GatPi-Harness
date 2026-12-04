@@ -95,11 +95,12 @@ async function main() {
   const piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works/pi-coding-agent"));
   const root = tmpFixture("pi-memory-opt-in-");
   for (const dir of ["repo/.git", "other-project/.git", "vault/.obsidian"]) fs.mkdirSync(path.join(root, dir), { recursive: true });
-  const env = { ...process.env, PI_PROJECT_MEMORY_POSTURE: "env", PI_OBSIDIAN_VAULT: path.join(root, "vault"), PI_OBSIDIAN_ALLOW_OUTSIDE: "1", PI_PROJECT_MEMORY: "1", PI_PROJECT_MEMORY_READS: "1", PI_MEMORY_EXPLORER: "1", PI_MEMORY_CURATOR: "1", PI_EXTENSION_TELEMETRY: "0", PI_MEMORY_MAINTENANCE_PREVIEW_INTERVAL_HOURS: "0" };
-  // Exercise manual-only rollback of the automatic opt-in while retaining canonical M1 defaults.
-  // PI_PROJECT_MEMORY_POSTURE=env keeps the repository's declared posture from
-  // re-enabling automatic capture behind this rollback.
+  const env = { ...process.env, PI_CODING_AGENT_DIR: path.join(root, "agent"), PI_PROJECT_MEMORY_POSTURE: "env", PI_OBSIDIAN_VAULT: path.join(root, "vault"), PI_OBSIDIAN_ALLOW_OUTSIDE: "1", PI_PROJECT_MEMORY: "1", PI_PROJECT_MEMORY_READS: "1", PI_MEMORY_EXPLORER: "1", PI_MEMORY_CURATOR: "1", PI_EXTENSION_TELEMETRY: "0", PI_MEMORY_MAINTENANCE_PREVIEW_INTERVAL_HOURS: "0" };
+  // Exercise manual-only memory (no pre-M2 recall injection, no capture) while
+  // retaining the canonical consent defaults. PI_PROJECT_MEMORY_POSTURE=env keeps
+  // the repository's declared posture from re-enabling capture behind this rollback.
   env.PI_PROJECT_MEMORY_AUTOMATIC = "0";
+  env.PI_PROJECT_MEMORY_AUTO_SAVE = "0";
   delete env.PI_PROJECT_MEMORY_STAGE;
   delete env.PI_PROJECT_MEMORY_WRITES;
   const run = (phase, overrides = {}) => JSON.parse(execFileSync(process.execPath, [__filename, "--session", phase, root, piRoot], { env: { ...env, ...overrides }, encoding: "utf8", timeout: 30000 }).trim());

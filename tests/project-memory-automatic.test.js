@@ -13,20 +13,28 @@ const { globalNpmRoot } = require("./helpers/global-root");
 
 async function main() {
   const defaults = readHarnessEnvironment().values;
-  const automatic = resolveProjectMemoryRollout(defaults);
+  // Consent alone captures (so saves accrue evidence) but does not inject recall.
+  const consented = resolveProjectMemoryRollout(defaults);
+  assert.equal(consented.stageAuthority, "explicit-m1-opt-in");
+  assert.equal(consented.effectiveStage, "M1");
+  assert.equal(consented.passiveEligibleStage, "M0");
+  assert.equal(consented.controls.automaticCapture, true);
+  assert.equal(consented.controls.taskRecall, false, "recall injection waits for M2");
+  assert.equal(consented.controls.automaticVerifiedUpserts, false);
+  // PI_PROJECT_MEMORY_AUTOMATIC=1 is the operator's choice to inject recall before M2 is earned.
+  const operatorEnv = { ...defaults, PI_PROJECT_MEMORY_AUTOMATIC: "1" };
+  const automatic = resolveProjectMemoryRollout(operatorEnv);
   assert.equal(automatic.stageAuthority, "operator-opt-in");
   assert.equal(automatic.effectiveStage, "M1");
-  assert.equal(automatic.passiveEligibleStage, "M0");
   assert.equal(automatic.fieldEffectiveness, "unproven");
   assert.equal(automatic.controls.automaticCapture, true);
   assert.equal(automatic.controls.taskRecall, true);
-  assert.equal(automatic.controls.automaticVerifiedUpserts, false);
-  for (const override of [{ PI_PROJECT_MEMORY: "0" }, { PI_PROJECT_MEMORY_STAGE: "M0" }, { PI_PROJECT_MEMORY_WRITES: "0" }, { PI_PROJECT_MEMORY_AUTOMATIC: "0" }, { PI_PROJECT_MEMORY_READS: "0" }]) {
-    const result = resolveProjectMemoryRollout({ ...defaults, ...override });
+  for (const override of [{ PI_PROJECT_MEMORY: "0" }, { PI_PROJECT_MEMORY_STAGE: "M0" }, { PI_PROJECT_MEMORY_WRITES: "0" }, { PI_PROJECT_MEMORY_READS: "0" }]) {
+    const result = resolveProjectMemoryRollout({ ...operatorEnv, ...override });
     assert.equal(result.controls.automaticCapture, false, JSON.stringify(override));
     assert.equal(result.controls.taskRecall, false, JSON.stringify(override));
   }
-  const noSaves = resolveProjectMemoryRollout({ ...defaults, PI_PROJECT_MEMORY_AUTO_SAVE: "0" });
+  const noSaves = resolveProjectMemoryRollout({ ...operatorEnv, PI_PROJECT_MEMORY_AUTO_SAVE: "0" });
   assert.equal(noSaves.controls.automaticCapture, false);
   assert.equal(noSaves.controls.taskRecall, true, "capture can be disabled without disabling recall");
   // Pin env precedence so the router contract does not depend on the live
@@ -191,7 +199,9 @@ async function main() {
     assert.equal(allowedConsolidation.outcome, "consolidated");
     delete process.env.PI_PROJECT_MEMORY_COGNITIVE_CONSOLIDATION;
 
+    // Rollback: AUTOMATIC=0 stops pre-M2 recall injection, AUTO_SAVE=0 stops capture.
     process.env.PI_PROJECT_MEMORY_AUTOMATIC = "0";
+    process.env.PI_PROJECT_MEMORY_AUTO_SAVE = "0";
     // The declared posture outranks inherited exports, so a per-session override
     // must opt back into environment precedence explicitly.
     process.env.PI_PROJECT_MEMORY_POSTURE = "env";

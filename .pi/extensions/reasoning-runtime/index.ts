@@ -55,7 +55,6 @@ const { ROLE_RUN_SCHEMA_VERSION, sanitizeRoleRunRecord, compactRoleToolOutcome, 
 const { classifyRoleTerminal, determineRoleRunEligibility } = require(join(LIB_ROOT, "src", "role-field-evidence.js"));
 const { runtimeSourceFingerprint } = require(join(LIB_ROOT, "src", "runtime-source-fingerprint.js"));
 const { diagnosticTextMetadata } = require(join(LIB_ROOT, "src", "managed-state-sanitizer.js"));
-const { recallTelemetryPayload } = require(join(LIB_ROOT, "src", "project-memory-recall.js"));
 const ROLE_RUNTIME_SOURCE_HASH = runtimeSourceFingerprint(process.cwd()).hash;
 const { createExtensionTelemetry, instrumentExtensionCommands, contextSessionKind, normalizeOperation } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
 const ROLE_RUNTIME_CONFIG = resolveRoleRuntimeConfig(process.env, { cwd: process.cwd() });
@@ -1974,13 +1973,14 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
     runtime.lastInjectedContext = context;
     if (inject && scaffoldMode === "full") runtime.fullScaffoldInjected = true;
     runtime.telemetry?.contextInjection(inject ? inject.length : 0, reason, Boolean(inject), context.length, contextSessionKind(ctx), runtimeSessionToken(runtime, ctx));
-    // Recall quality is a rollout gate input, so it is reported with the payload
-    // shape the gate evaluator reads. `injected` distinguishes shadow recall
-    // (measured, not shown) from recall that actually reached the context.
+    // Recall quality is a rollout gate input: the project-memory adapter records
+    // it in the gate log and returns the same payload for the trace. `injected`
+    // distinguishes shadow recall (measured, not shown) from recall that
+    // actually reached the context.
     if (projectMemoryRecallRuns) {
       try {
         const recallInjected = Boolean(projectMemoryRecallEnabled && inject && projectMemoryRecall?.items?.length && inject.includes("[L1:project-memory]"));
-        pi.events?.emit?.("code-context:retrieval", recallTelemetryPayload(projectMemoryRecall, { injected: recallInjected }));
+        pi.events?.emit?.("code-context:retrieval", runtime.boundary.projectMemory.recordRecall(projectMemoryRecall, { injected: recallInjected }));
       } catch {}
     }
     if (inject?.includes("[L2:skills]")) {

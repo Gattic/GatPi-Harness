@@ -5,7 +5,7 @@ const path = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { ProjectMemoryIndex, recallableEntries } = require("./project-memory-index");
 const { sha256, forbiddenReasons } = require("./project-memory-schema");
-const { writePrivateJson } = require("./project-memory-decisions");
+const { ENTRY_ID, writePrivateJson } = require("./project-memory-decisions");
 
 // Earlier snapshots may contain claims whose exclusion relationships were lost.
 const COMPILED_CACHE_SCHEMA_VERSION = 2;
@@ -54,8 +54,9 @@ class ProjectMemoryRecall {
 }
 
 /**
- * Rollout gates read recall quality from trace events, so the payload shape is
- * defined once here instead of being rebuilt at each emit site. `injected` is
+ * The rollout gate and the trace both record recall with this payload, so the
+ * shape is defined once. `returnedIds` are canonical entry handles, which the
+ * staleness bar matches against later contesting decisions. `injected` is
  * supplied by the caller: only it knows whether the recalled block actually
  * reached the model context.
  */
@@ -68,7 +69,7 @@ function recallTelemetryPayload(result, { injected = false } = {}) {
     durationMs: Number.isFinite(result?.durationMs) ? result.durationMs : null,
     candidateCount: Number(result?.candidates) || 0,
     returnedCount: items.length,
-    returnedHashes: items.map((item) => item?.evidence?.contentHash).filter((hash) => typeof hash === "string"),
+    returnedIds: items.map((item) => item?.id).filter((id) => typeof id === "string" && ENTRY_ID.test(id)),
     outOfScopeCount: Number(result?.outOfScopeCount) || 0,
     injected: Boolean(injected),
     sourceKind: result?.sourceKind ?? null,

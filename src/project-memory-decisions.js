@@ -8,6 +8,7 @@ const { MEMORY_KINDS, VERIFICATION_STATES, safeIso } = require("./project-memory
 
 const ACTIONS = new Set(["saved", "updated", "deduped", "review-queued", "rejected", "superseded", "shadowed", "pinned", "unpinned"]);
 const REASONS = new Set(["operator-capture", "capture-policy", "capture-capacity", "speculative", "verified-durable", "explicit-save", "explicit-standing", "duplicate", "transient", "unverified", "sensitive", "full-transcript", "local-path", "oversized", "invisible-control", "bidirectional-control", "stored-prompt-injection", "exfiltration-instruction", "embedded-data-uri", "encoded-payload", "high-entropy-credential", "stale", "conflict", "integrity", "policy", "shadow-mode", "invalid"]);
+const ENTRY_ID = /^mem_[a-f0-9]{16}$/;
 function idFor(value) { return crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 16); }
 function ensurePrivateDir(dir) { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); const stat = fs.lstatSync(dir); if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error(`unsafe project-memory state directory: ${dir}`); fs.chmodSync(dir, 0o700); }
 function appendPrivate(file, row) {
@@ -49,6 +50,11 @@ class ProjectMemoryDecisionStore {
       noteRevision: /^[a-f0-9]{64}$/.test(String(input.noteRevision || "")) ? String(input.noteRevision) : null,
       sourceFingerprints: [...new Set((input.sourceFingerprints || []).map(String).filter((x) => /^[A-Za-z0-9_.:+-]{1,160}$/.test(x)))].sort(),
       evidenceIds: [...new Set((input.evidenceIds || []).map(String).filter((x) => /^[A-Za-z0-9_.:+-]{1,160}$/.test(x)))].sort(),
+      // Entry provenance the outcome-based gates read: the canonical entry this
+      // decision wrote or matched, and the entries it superseded or conflicted
+      // with. A contested entry is later evidence against the earlier save.
+      entryId: ENTRY_ID.test(String(input.entryId || "")) ? String(input.entryId) : null,
+      contestedEntryIds: [...new Set((input.contestedEntryIds || []).map(String).filter((x) => ENTRY_ID.test(x)))].sort().slice(0, 64),
       verification,
       // Provenance the rollout gates read: automatic vs explicit writes, and the
       // session that produced the decision. Hashed so the ledger holds no raw id.
@@ -74,4 +80,4 @@ class ProjectMemoryDecisionStore {
   list({ limit = 100, action } = {}) { const rows = readJsonl(this.ledgerFile).filter((row) => !action || row.action === action); return Number.isFinite(limit) ? rows.slice(-Math.max(0, limit)) : rows; }
 }
 
-module.exports = { ACTIONS, REASONS, ProjectMemoryDecisionStore, ensurePrivateDir, appendPrivate, writePrivateJson, readJsonl };
+module.exports = { ACTIONS, REASONS, ENTRY_ID, ProjectMemoryDecisionStore, ensurePrivateDir, appendPrivate, writePrivateJson, readJsonl };

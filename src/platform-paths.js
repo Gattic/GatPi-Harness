@@ -14,6 +14,11 @@ function homeDir() {
   return os.homedir();
 }
 
+/** Pi's agent directory: `PI_CODING_AGENT_DIR` when set, otherwise `~/.pi/agent`. */
+function agentDir(env = process.env) {
+  return path.resolve(expandHome(env.PI_CODING_AGENT_DIR) || path.join(homeDir(), ".pi", "agent"));
+}
+
 /** Expand `~` and `~/...`; `~user` is left as written, since Node has no cross-platform resolver for it. */
 function expandHome(value) {
   if (typeof value !== "string" || !/^~(?=$|[\\/])/.test(value)) return value;
@@ -50,4 +55,4 @@ function deniedPathPrefixes({ platform = process.platform, env = process.env, ho
   return prefixes;
 }
 
-module.exports = { WINDOWS, POSIX_DENIED_PREFIXES, WINDOWS_SYSTEM_DIRECTORIES, homeDir, expandHome, isWithinPath, isFilesystemRoot, deniedPathPrefixes };
+module.exports = { WINDOWS, POSIX_DENIED_PREFIXES, WINDOWS_SYSTEM_DIRECTORIES, homeDir, agentDir, expandHome, isWithinPath, isFilesystemRoot, deniedPathPrefixes };

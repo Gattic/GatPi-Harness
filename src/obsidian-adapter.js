@@ -439,7 +439,7 @@ function buildProjectMemoryReadiness(selection, rollout = {}, { hermesCuration =
     projectMemoryReads: { ready: Boolean(vaultFilesystem.ready && controls.reads), status: vaultFilesystem.ready && controls.reads ? "ready" : controls.reads ? vaultFilesystem.status : "rollout-disabled" },
     projectMemoryExplicitWrites: { ready: Boolean(vaultFilesystem.ready && controls.explicitWrites), status: vaultFilesystem.ready && controls.explicitWrites ? "ready" : controls.explicitWrites ? vaultFilesystem.status : "rollout-disabled" },
     hermesCuration: { ready: Boolean(hermesCuration.ready && controls.hermesCuration), status: hermesCuration.ready && controls.hermesCuration ? "ready" : controls.hermesCuration ? hermesCuration.status || "provider-proof-required" : "rollout-disabled" },
-    automaticBehaviorAuthorized: { ready: Boolean(controls.automaticVerifiedUpserts || controls.automaticCapture || controls.taskRecall), status: controls.automaticVerifiedUpserts || controls.automaticCapture || controls.taskRecall ? "authorized" : "not-authorized", authority: rollout.operatorAutomatic ? "operator-opt-in" : "scorecard-rollout-only", fieldEffectiveness: rollout.fieldEffectiveness || "not-assessed" },
+    automaticBehaviorAuthorized: { ready: Boolean(controls.automaticVerifiedUpserts || controls.automaticCapture || controls.taskRecall), status: controls.automaticVerifiedUpserts || controls.automaticCapture || controls.taskRecall ? "authorized" : "not-authorized", authority: rollout.stageAuthority, fieldEffectiveness: rollout.fieldEffectiveness || "not-assessed" },
   };
 }
 function buildObsidianReadiness(snapshot, config, options = {}) {

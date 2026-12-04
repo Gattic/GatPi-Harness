@@ -64,8 +64,10 @@ class ProjectMemoryCaptureAdapter {
   }
   // Capture attempts are otherwise invisible when they are rejected before a
   // save, so record a bounded metadata-only receipt: outcome, reason, kind and
-  // hashes. Never persist the quote, title, content or private reasoning.
+  // hashes. Never persist the quote, title, content or private reasoning. The
+  // outcome and reason are also gate evidence for capture agreement (SD).
   record(receipt, input = {}) {
+    this.projectMemory?.recordGateEvent?.({ name: "capture.completed", outcome: receipt?.outcome || (receipt?.ok ? "saved" : "rejected"), reason: receipt?.reason || null });
     if (typeof this.diagnostic !== "function") return;
     const candidate = input?.candidate && typeof input.candidate === "object" ? input.candidate : {};
     const quote = typeof input?.sourceQuote === "string" ? input.sourceQuote.trim() : "";

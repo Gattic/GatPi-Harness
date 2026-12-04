@@ -98,6 +98,17 @@ assert.equal(diagRows.length, 2);
 assert.equal(diagRows[0].candidateHashes.length, 1, "diagnostic settle reports the durable candidate");
 assert.equal(diagRows[1].candidateHashes.length, 0, "the diagnostic seen set is idempotent");
 assert.equal(diagRows[1].alreadySeen, 1);
+// The curation gate's stability input: the same entries yield the same input
+// fingerprint and eligible set even after the candidate is already seen, and an
+// edited entry is a different input.
+assert.equal(diagRows[1].inputFingerprint, diagRows[0].inputFingerprint);
+assert.deepEqual(diagRows[1].eligibleHashes, diagRows[0].eligibleHashes);
+assert.equal(diagRows[0].eligibleHashes.length, 1);
+const editedRoot = tmpFixture("project-memory-edited-input-");
+new ProjectMemoryCandidatePipeline({ cwd: editedRoot, rollout: { controls: { diagnosticCapture: true } }, projectMemory: promotionMemory }).settle([{ ...durable, content: `${durable.content} Revised.` }]);
+const editedRow = JSON.parse(fs.readFileSync(path.join(editedRoot, ".pi", "project-memory", "diagnostics.jsonl"), "utf8").trim());
+assert.notEqual(editedRow.inputFingerprint, diagRows[0].inputFingerprint);
+assert(!JSON.stringify(editedRow).includes("Revised"), "the preview carries hashes, never content");
 const diagnosticState = JSON.parse(fs.readFileSync(path.join(promotionRoot, ".pi", "project-memory", "candidate-state.json"), "utf8"));
 assert.equal(diagnosticState.seenFingerprints.length, 0, "diagnostic settle does not consume promotion fingerprints");
 assert.equal(diagnosticState.diagnosticSeenFingerprints.length, 1);

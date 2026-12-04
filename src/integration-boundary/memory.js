@@ -12,7 +12,8 @@ const memoryStateCatalog = require("../memory-state-catalog");
 const privacyGuardScan = require("../privacy-guard-scan");
 const { deriveCorrectionCandidate } = require("../project-memory-candidates");
 const { ProjectMemoryDecisionStore } = require("../project-memory-decisions");
-const { ProjectMemoryRecall, formatProjectMemoryContext } = require("../project-memory-recall");
+const { appendGateEvent } = require("../project-memory-gate-events");
+const { ProjectMemoryRecall, formatProjectMemoryContext, recallTelemetryPayload } = require("../project-memory-recall");
 const { ProjectMemoryStore } = require("../project-memory-store");
 const { SemanticAnchor, SemanticEditEngine, semanticDiff } = require("../semantic-editor");
 const sessionStorageAttribution = require("../session-storage-attribution");
@@ -22,7 +23,6 @@ const stateRetention = require("../state-retention");
 // A curation run that exceeds the store's lock timeout is reported as a timeout
 // so the rollout gate can distinguish slow curation from hard failures.
 const CURATION_TIMEOUT_MS = 2000;
-const DECISION_RESOLUTIONS = Object.freeze(["saved", "updated", "rejected", "review-queued"]);
 // How long a session waits for another to finish saving the project's cognitive
 // memory. A large one takes about a second to merge and rewrite, and several
 // sessions may save at once.
@@ -230,42 +230,44 @@ class ProjectMemoryAdapter {
     this.selection = selection;
     this.readiness = readiness;
     this.telemetry = telemetry;
+    this.stateDir = stateDir || path.join(cwd, ".pi", "project-memory");
+    this.sessionIdHash = typeof sessionIdHash === "function" ? sessionIdHash : () => sessionIdHash ?? null;
     this.store = this.enabled ? new ProjectMemoryStore({ cwd, vault, writeEnabled, clock, stateDir, sessionIdHash }) : null;
     this.decisionStore = this.store?.decisions || new ProjectMemoryDecisionStore({ cwd, dir: stateDir || path.join(cwd, ".pi", "project-memory"), clock, sessionIdHash });
-    this.recaller = this.enabled ? new ProjectMemoryRecall({ cwd, store: this.store, stateDir, now: () => { const value = clock ? clock() : Date.now(); return value instanceof Date ? value.getTime() : Number(value); } }) : null;
+    this.now = () => { const value = clock ? clock() : Date.now(); return value instanceof Date ? value.getTime() : Number(value); };
+    this.recaller = this.enabled ? new ProjectMemoryRecall({ cwd, store: this.store, stateDir, now: this.now }) : null;
   }
   metadata() { const selection = this.selection ? Object.fromEntries(Object.entries(this.selection).filter(([key]) => key !== "path")) : null; return { selection, readiness: this.readiness, selectionId: this.selection?.selectionId || null, projectKey: this.selection?.projectKey || null }; }
   status() { return this.enabled ? { ...this.metadata(), ...this.store.status() } : { ...noopResult("projectMemory.status"), ...this.metadata() }; }
-  save(input, options) { if (!this.enabled) return noopResult("projectMemory.save"); const result = this.store.upsert(input, options); this.emitDecision(result?.decision); if (result.applied) this.compile({ apply: true }); return result; }
-  consider(input, options) { if (!this.enabled) return noopResult("projectMemory.consider"); const result = this.store.consider(input, options); this.emitDecision(result?.decision); if (result.applied) this.compile({ apply: true }); return result; }
+  save(input, options) { if (!this.enabled) return noopResult("projectMemory.save"); const result = this.store.upsert(input, options); if (result.applied) this.compile({ apply: true }); return result; }
+  consider(input, options) { if (!this.enabled) return noopResult("projectMemory.consider"); const result = this.store.consider(input, options); if (result.applied) this.compile({ apply: true }); return result; }
   recall(query, options) { return this.enabled ? { ...this.metadata(), ...this.recaller.recall(query, options) } : { ...noopResult("projectMemory.recall"), items: [], candidates: 0, durationMs: 0, ...this.metadata() }; }
   compile(options) {
     if (!this.enabled) return noopResult("projectMemory.compile");
     const started = Date.now();
     const result = this.recaller.compile(options);
     const durationMs = Date.now() - started;
-    this.emitTelemetry({ category: "memory_curation", name: "curation.completed", outcome: result?.outcome === "blocked" ? "error" : durationMs > CURATION_TIMEOUT_MS ? "timeout" : "success", durationMs, applied: Boolean(result?.applied), itemCount: Array.isArray(result?.items) ? result.items.length : 0, reason: result?.reason || null });
+    const outcome = result?.outcome === "blocked" ? "error" : durationMs > CURATION_TIMEOUT_MS ? "timeout" : "success";
+    this.recordGateEvent({ name: "curation.completed", outcome, durationMs });
+    this.emitTelemetry({ category: "memory_curation", name: "curation.completed", outcome, durationMs, applied: Boolean(result?.applied), itemCount: Array.isArray(result?.items) ? result.items.length : 0, reason: result?.reason || null });
     return result;
   }
-  emitTelemetry(event) { try { this.telemetry?.emit?.(event); } catch {} }
-  // Shadow proposals are resolved by the first real decision recorded for the
-  // same candidate, so agreement is observable without asking the operator.
-  emitDecision(decision) {
-    const proposalHash = decision?.candidateHash;
-    if (!proposalHash) return;
-    const rows = this.decisionStore.list({ limit: Infinity });
-    const shadows = rows.filter((row) => row.action === "shadowed" && row.candidateHash === proposalHash);
-    if (decision.action === "shadowed") {
-      // One proposal per candidate: repeated turns must not inflate the sample.
-      if (shadows.length !== 1) return;
-      this.emitTelemetry({ category: "memory_decision", name: "shadow.proposed", proposalHash, applied: false, sessionIdHash: decision.sessionIdHash || null });
-      return;
-    }
-    if (!DECISION_RESOLUTIONS.includes(decision.action) || !shadows.length) return;
-    const resolutions = rows.filter((row) => DECISION_RESOLUTIONS.includes(row.action) && row.candidateHash === proposalHash);
-    if (resolutions.length !== 1) return;
-    this.emitTelemetry({ category: "memory_decision", name: "shadow.outcome", proposalHash, applied: false, agreed: decision.action === "saved" || decision.action === "updated", sessionIdHash: decision.sessionIdHash || null });
+  /**
+   * Record one recall for the rollout gate and return the payload so the caller
+   * can also trace it. Shadow recall (not injected) is evidence too: both use
+   * the same retrieval path.
+   */
+  recordRecall(result, { injected = false } = {}) {
+    const payload = recallTelemetryPayload(result, { injected });
+    if (payload.name === "recall.completed") this.recordGateEvent({ name: "recall.completed", durationMs: payload.durationMs, candidateCount: payload.candidateCount, returnedCount: payload.returnedCount, returnedIds: payload.returnedIds, outOfScopeCount: payload.outOfScopeCount, injected: payload.injected, sourceKind: payload.sourceKind });
+    return payload;
   }
+  /** Gate evidence is observability: a failed append never changes the governed outcome. */
+  recordGateEvent(event) {
+    let sessionIdHash = null; try { sessionIdHash = this.sessionIdHash(); } catch {}
+    try { appendGateEvent(this.stateDir, { ...event, sessionIdHash: /^[a-f0-9]{16,64}$/.test(String(sessionIdHash || "")) ? sessionIdHash : null }, { now: this.now() }); } catch {}
+  }
+  emitTelemetry(event) { try { this.telemetry?.emit?.(event); } catch {} }
   format(result, options) { return this.enabled ? formatProjectMemoryContext(result, options) : ""; }
   standing(options) { return this.enabled ? this.store.standingProjection(options) : { ...noopResult("projectMemory.standing"), items: [], candidates: 0, characters: 0 }; }
   formatStanding(result, { maxChars = 1600 } = {}) { if (!this.enabled || !result?.items?.length) return ""; return ["[L1:standing-project-memory]", ...result.items.map((item) => `- [${item.kind}; ${item.verification}; ${item.id}] ${item.title}: ${item.content}`)].join("\n").slice(0, maxChars); }

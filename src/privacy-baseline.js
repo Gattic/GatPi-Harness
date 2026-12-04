@@ -4,11 +4,19 @@
 // handles only: the scan walks runtime-state roots and never records paths.
 
 const crypto = require("node:crypto");
+const fs = require("node:fs");
+const path = require("node:path");
+const { writePrivateJson } = require("./project-memory-decisions");
+
+// The raw-session permission finding is the permission gate's (P) concern; it
+// is never a record-format high and is never grandfathered.
+const PERMISSION_FINDING = "unsafe-session-permissions";
 
 function handleOf(value) { return `project-state:${crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 12)}`; }
+function baselineFile(cwd) { return path.join(cwd, ".pi", "privacy-guard", "privacy-baseline.json"); }
 
 function buildPrivacyBaseline(scanResult = {}, { sourceRevision = null, now = Date.now() } = {}) {
-  const findings = Array.isArray(scanResult.findings) ? scanResult.findings : [];
+  const findings = (Array.isArray(scanResult.findings) ? scanResult.findings : []).filter((row) => row.pattern !== PERMISSION_FINDING);
   const high = findings.filter((row) => row.severity === "high");
   const medium = findings.filter((row) => row.severity === "medium");
   return {
@@ -26,4 +34,12 @@ function buildPrivacyBaseline(scanResult = {}, { sourceRevision = null, now = Da
   };
 }
 
-module.exports = { handleOf, buildPrivacyBaseline };
+/** Write the baseline, keeping any previous one as `privacy-baseline-<timestamp>.json`. */
+function writePrivacyBaseline(cwd, baseline) {
+  const file = baselineFile(cwd);
+  if (fs.existsSync(file)) fs.renameSync(file, path.join(path.dirname(file), `privacy-baseline-${new Date().toISOString().replace(/[:.]/g, "-")}.json`));
+  writePrivateJson(file, baseline);
+  return baseline;
+}
+
+module.exports = { PERMISSION_FINDING, handleOf, baselineFile, buildPrivacyBaseline, writePrivacyBaseline };

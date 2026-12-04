@@ -4,8 +4,15 @@
 // and a code regression cannot hide behind provider unavailability.
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fail, repoRoot } from "./lib/harness.mjs";
+
+const require = createRequire(import.meta.url);
+const { currentMemorySourceEvidence } = require("../src/memory-effectiveness-source.js");
+const { writeSuiteRecord } = require("../src/full-suite-record.js");
+// The revision of the code under test, taken before any test runs.
+const revision = currentMemorySourceEvidence({ implementationRoot: repoRoot }).revision;
 
 const TIMEOUT_MS = Number(process.env.PI_TEST_FILE_TIMEOUT ?? 600) * 1000;
 
@@ -48,16 +55,14 @@ if (skips.length) {
 console.log("== scripts/check-hermes-static.mjs");
 if (spawnSync(process.execPath, [join(repoRoot, "scripts", "check-hermes-static.mjs")], { cwd: repoRoot, stdio: "inherit" }).status !== 0) failures++;
 
+// The memory rollout gate D reads this record: the deterministic suite result for
+// this implementation revision, passing or not.
+const record = writeSuiteRecord({ revision, failed: failures, testFiles: tests.length });
+console.log(`== suite record ${record.ok ? "passed" : "failed"} for ${revision}`);
+
 if (process.env.PI_CHECK_QUEUE === "1") {
 	console.log("== scripts/check-pi-queue.mjs");
 	if (spawnSync(process.execPath, [join(repoRoot, "scripts", "check-pi-queue.mjs")], { cwd: repoRoot, stdio: "inherit" }).status !== 0) failures++;
-}
-
-// Opt-in rollout-evidence gate: an incomplete S1/R/SD/C/A window fails the run. Off by default so
-// the deterministic suite (and the D predicate that reads its record) stays green while the window accrues.
-if (process.env.PI_MEMORY_EVIDENCE_STRICT === "1") {
-	console.log("== scripts/check-memory-evidence.mjs");
-	if (spawnSync(process.execPath, [join(repoRoot, "scripts", "check-memory-evidence.mjs")], { cwd: repoRoot, stdio: "inherit" }).status !== 0) failures++;
 }
 
 if (failures !== 0) fail(`deterministic checks failed (${failures} failure(s), ${tests.length} test file(s))`);
