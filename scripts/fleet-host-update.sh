@@ -106,6 +106,23 @@ const s = JSON.parse(fs.readFileSync(file, "utf8"));
 console.log(JSON.stringify({ defaultProvider: s.defaultProvider, defaultModel: s.defaultModel, defaultThinkingLevel: s.defaultThinkingLevel }));
 NODE
 }
+# Prints ok when config/memory-posture.json is valid and every key it declares
+# outranks a contradicting stale shell export. The expected values come from the
+# declaration itself, so moving the posture needs no change here.
+posture_status() {
+  node - "$1" <<'NODE'
+const path = require("node:path");
+const root = process.argv[2];
+const { readProjectMemoryPosture, applyProjectMemoryPosture } = require(path.join(root, "src/project-memory-posture.js"));
+const posture = readProjectMemoryPosture({ root });
+if (!posture.present || posture.invalid) { console.log(`invalid:${posture.reason || "absent"}`); process.exit(0); }
+const contradict = (key, value) => key === "PI_PROJECT_MEMORY_STAGE" ? (value === "M0" ? "M1" : "M0") : (value === "1" ? "0" : "1");
+const stale = Object.fromEntries(Object.entries(posture.overrides).map(([key, value]) => [key, contradict(key, value)]));
+const { env } = applyProjectMemoryPosture(stale, { root });
+const ignored = Object.entries(posture.overrides).filter(([key, value]) => env[key] !== value).map(([key]) => key);
+console.log(ignored.length ? `not-applied:${ignored.join(",")}` : "ok");
+NODE
+}
 
 do_preflight() {
   printf 'HOST=%s\nUSER=%s\nHOME=%s\n' "$host" "$user" "$HOME"
@@ -499,17 +516,9 @@ do_update() {
   [[ "$shadow_leaks" == 0 ]] || fail "$shadow_leaks managed skill name(s) still declared in the Pi user skill root"
   printf 'SHADOW_LEAKS=0\n'
 
-  node - "$harness" > "$backup/posture-check.log" 2>&1 <<'NODE' || { cat "$backup/posture-check.log" >&2; fail "memory posture check failed"; }
-const path = require("node:path");
-const harness = process.argv[2];
-const { readProjectMemoryPosture, applyProjectMemoryPosture } = require(path.join(harness, "src/project-memory-posture.js"));
-const posture = readProjectMemoryPosture({ root: harness });
-if (!posture || posture.present !== true || posture.invalid !== false) throw new Error(`posture not present/valid: ${JSON.stringify(posture)}`);
-const applied = applyProjectMemoryPosture({ PI_PROJECT_MEMORY_STAGE: "M0", PI_PROJECT_MEMORY_AUTO_SAVE: "0" }, { root: harness });
-if (applied.env.PI_PROJECT_MEMORY_STAGE !== "M1" || applied.env.PI_PROJECT_MEMORY_AUTO_SAVE !== "1") throw new Error(`posture did not outrank stale exports: ${JSON.stringify(applied.env)}`);
-console.log("POSTURE=ok");
-NODE
-  cat "$backup/posture-check.log"
+  posture="$(posture_status "$harness")"
+  [[ "$posture" == ok ]] || fail "memory posture check failed: $posture"
+  printf 'POSTURE=ok\n'
 
   node - "$agent_dir/settings.json" "$harness" > "$backup/settings-check.log" 2>&1 <<'NODE' || { cat "$backup/settings-check.log" >&2; fail "settings wiring check failed"; }
 const fs = require("node:fs"), path = require("node:path");
@@ -652,15 +661,7 @@ NODE
   fi
   check pi_build_fix "$(grep -qF 'signalCode' "$pi_source/packages/coding-agent/dist/core/exec.js" && echo present || echo absent)" present
 
-  check posture "$(node - "$harness" <<'NODE'
-const path = require("node:path");
-const { readProjectMemoryPosture, applyProjectMemoryPosture } = require(path.join(process.argv[2], "src/project-memory-posture.js"));
-const posture = readProjectMemoryPosture({ root: process.argv[2] });
-if (!posture.present || posture.invalid) { console.log(`invalid:${posture.reason || "absent"}`); process.exit(0); }
-const applied = applyProjectMemoryPosture({ PI_PROJECT_MEMORY_STAGE: "M0", PI_PROJECT_MEMORY_AUTO_SAVE: "0" }, { root: process.argv[2] });
-console.log(applied.env.PI_PROJECT_MEMORY_STAGE === "M1" && applied.env.PI_PROJECT_MEMORY_AUTO_SAVE === "1" ? "ok" : "not-applied");
-NODE
-)" ok
+  check posture "$(posture_status "$harness")" ok
 
   local posture_file="$harness/.pi/harness-defaults/posture.json"
   if [[ -f "$posture_file" ]]; then
