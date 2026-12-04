@@ -1,5 +1,57 @@
 # Changelog
 
+## subagent-field-reliability - 2026-12-04
+
+Driven by 1,107 subagent records collected from 10 hosts. After the
+role-model provider fix, coder runs succeeded 6 of 9 times, against 23 of 98
+before it.
+
+- The role sidecar no longer withdraws inspection tools when the submission
+  phase starts. Pi rejected each call to a withdrawn tool as "Tool X not found"
+  before the sidecar's gate ran, so all 7 post-fix budget aborts (2 coder, 5
+  researcher) spent their reserved calls on inspection and never submitted.
+  Tools now stay active and are blocked with the explicit "inspection budget is
+  closed" reason. A hidden `role-submission-phase` message tells the child to
+  submit and continues once after a text-only response, bounded by the
+  model-call budget. The child's system prompt also states its exact model and
+  tool budget and the submission turn. `tests/extension-load.test.js` drives the
+  real hooks.
+- Effort follows the operator's task classes: low for simple chat, formatting
+  and file summaries; medium for ordinary coding and straightforward
+  explanations; high for complex refactoring, algorithms and proofs; xhigh for
+  difficult research and verification.
+  - Role defaults: researcher, reviewer, patch-reviewer (newly pinned) and
+    evidence-auditor use `xhigh`; planner and refactorer `high`; coder (was
+    `high`) and benchmark `medium`; worker and verifier `low`.
+  - `create_subagent effort=` overrides the role default per launch and wins
+    over the role environment pins.
+  - A level the resolved model does not support is clamped as Pi clamps it and
+    recorded as `requestedThinkingLevel`. Previously the launch failed closed.
+    On the current `DeepSeek-V4.1-Flash-1017` entry, which has no
+    `thinkingLevelMap`, `xhigh` runs as `high`.
+- Wall-clock budgets scale with effective effort: at least `maxModelCalls` ×
+  30/60/90/150 s for low/medium/high/xhigh, with the contract value as a floor.
+  Medium and high keep at least 1.4× headroom over the slowest measured runs.
+- Preflight and launch report a worst-case `queue` estimate and degrade with
+  `queue-wait-may-exceed-budget` when queued children could time out.
+  Researchers were timing out in a 180 s queue behind children with 300 s
+  budgets. The queue-timeout error now names the busy slots.
+- `create_subagent worktree=` bases a child on a project worktree. Isolated
+  workspaces fork from it, and patch preview and apply target it. The patch path
+  had never been usable from a worktree session because workspaces always forked
+  from the session checkout.
+- Failed and timed-out children keep the answering model, its thinking level
+  and their streamed token usage.
+- `role-run` `runtimeSourceHash` hashes the harness checkout, not the session
+  project. It was the empty-input hash in every non-harness project.
+- `create_subagent operation=preflight` without a task returns role-level
+  guidance instead of an error.
+- `code` and `implementer` resolve to `coder`.
+- Verified with `tests/subagent-launch-policy.test.js` (new), the role, subagent,
+  topology and extension-load suites, `npm run lint`, `npm run typecheck` and
+  `npm run check`. `npm run check` ran 361 test files with one failure,
+  `tests/windows-paths.test.js`, which fails the same way on main `7c3ad07`.
+
 ## blender-skills-integration - 2026-11-23
 
 - Integrated [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills)

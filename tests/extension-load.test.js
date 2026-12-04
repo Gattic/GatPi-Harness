@@ -742,6 +742,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           const beforeAgentStart = sidecar.hooks.find((hook) => hook.event === "before_agent_start")?.handler;
           const injectedPrompt = await beforeAgentStart({ systemPrompt: "base" }, { model: { provider: "provider", id: "role-test" }, thinkingLevel: "high" });
           assert.match(injectedPrompt.systemPrompt, /call submit_role_result once.*never more than once.*reserved model call/i, "the active model sees the single-submission and correction-reserve contract");
+          assert.match(injectedPrompt.systemPrompt, /at most 6 model calls and 40 tool calls\. Inspection and editing close after model call 4; model calls 5-6 are reserved for submit_role_result/, "the child sees its exact budget and submission turn");
 
           process.env.PI_ROLE_CONTRACT_B64 = Buffer.from(JSON.stringify({ ...contract, budget: null })).toString("base64url");
           const unbudgeted = { commands: [], tools: [], toolDefs: [], hooks: [], activeTools: [] };
@@ -813,18 +814,32 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.equal(mismatchAborted, 1, "an inference-profile mismatch aborts before provider execution");
         let aborted = 0;
         const turnEnd = sidecar.hooks.find((hook) => hook.event === "turn_end").handler;
-        for (let i = 0; i < 4; i++) {
-          await beforeProvider({ payload: { i } }, { model: { provider: "provider", id: "role-test" }, thinkingLevel: "high", abort: () => { aborted += 1; } });
-          await turnEnd();
-        }
-        assert.deepEqual(sidecar.activeTools, ["submit_role_result"], "the last two provider turns expose only typed result submission");
         const toolCall = sidecar.hooks.find((hook) => hook.event === "tool_call").handler;
+        const priorEntry = { type: "custom", customType: "earlier-proposal" };
+        for (let i = 0; i < 3; i++) {
+          await beforeProvider({ payload: { i } }, { model: { provider: "provider", id: "role-test" }, thinkingLevel: "high", abort: () => { aborted += 1; } });
+          assert.equal(await turnEnd({ outcome: "completed", entries: [] }), undefined, "inspection turns propose no boundary changes");
+        }
+        await beforeProvider({ payload: { i: 3 } }, { model: { provider: "provider", id: "role-test" }, thinkingLevel: "high", abort: () => { aborted += 1; } });
+        const closing = await turnEnd({ outcome: "completed", entries: [priorEntry] });
+        assert.equal(closing.continue, true, "closing inspection guarantees a submission request even after a text-only response");
+        assert.deepEqual(closing.entries[0], priorEntry, "earlier boundary proposals are preserved");
+        assert.equal(closing.entries[1].type, "custom_message");
+        assert.equal(closing.entries[1].customType, "role-submission-phase");
+        assert.match(closing.entries[1].content, /inspection budget is closed after 4 of 6 model calls\. Call submit_role_result now/i, "the child is told explicitly that inspection closed and it must submit");
+        assert.deepEqual(sidecar.activeTools, contract.toolPolicy.allowedTools, "inspection tools stay active so blocked calls return an explicit reason instead of tool-not-found");
+        const closedRead = await toolCall({ toolName: "read", toolCallId: "read-after-close", input: { path: "README.md" } }, { cwd: process.cwd() });
+        assert.equal(closedRead.block, true);
+        assert.match(closedRead.reason, /inspection budget is closed; submit_role_result now/i, "post-close inspection is blocked with the actionable reason");
         assert.equal(await toolCall({ toolName: "submit_role_result", toolCallId: "submit-first", input: {} }, { cwd: process.cwd() }), undefined, "the first submission attempt in a model response is admitted");
         const duplicateSubmit = await toolCall({ toolName: "submit_role_result", toolCallId: "submit-duplicate", input: {} }, { cwd: process.cwd() });
         assert.equal(duplicateSubmit.block, true);
         assert.match(duplicateSubmit.reason, /only one submit_role_result call is allowed per model response/, "parallel duplicate submissions in one response are rejected deterministically");
+        const reminder = await turnEnd({ outcome: "completed", entries: [] });
+        assert.match(reminder.entries[0].content, /No role result has been submitted and 2 model call\(s\) remain/, "a rejected or missing submission gets a bounded reminder");
+        assert.equal(await turnEnd({ outcome: "aborted", entries: [] }), undefined, "aborted turns are never continued");
         await beforeProvider({ payload: { correction: true } }, { model: { provider: "provider", id: "role-test" }, thinkingLevel: "high", abort: () => { aborted += 1; } });
-        await turnEnd();
+        await turnEnd({ outcome: "completed", entries: [] });
         assert.equal(await toolCall({ toolName: "submit_role_result", toolCallId: "submit-correction", input: {} }, { cwd: process.cwd() }), undefined, "the next reserved model response admits one corrected submission");
         assert.equal((await toolCall({ toolName: "write", toolCallId: "denied", input: { path: "README.md" } }, { cwd: process.cwd() })).block, true, "denied tools remain fail-closed after activation");
         assert.equal((await toolCall({ toolName: "read", toolCallId: "escape", input: { path: "../outside" } }, { cwd: process.cwd() })).block, true, "read paths cannot escape the child workspace");

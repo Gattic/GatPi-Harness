@@ -183,6 +183,17 @@ function completionPolicyError(submission: any, policy: RoleContract["completion
   }
   return null;
 }
+function budgetInstruction(budget: RoleContract["budget"], submissionPhaseAfterModelCalls: number) {
+  if (budget === null) return "";
+  const maxModelCalls = Number(budget.maxModelCalls);
+  return `Budget: at most ${maxModelCalls} model calls and ${Number(budget.maxToolCalls)} tool calls. Inspection and editing close after model call ${submissionPhaseAfterModelCalls}; model calls ${submissionPhaseAfterModelCalls + 1}-${maxModelCalls} are reserved for submit_role_result and one correction, and every other tool call is then blocked. Submit before the budget runs out; a child that exhausts its budget without a submission fails.`;
+}
+function submissionPhaseNotice(modelCalls: number, maxModelCalls: number, entering: boolean) {
+  const remaining = maxModelCalls - modelCalls;
+  return entering
+    ? `Role inspection budget is closed after ${modelCalls} of ${maxModelCalls} model calls. Call submit_role_result now with the evidence already collected; every other tool call is blocked. ${remaining} model call(s) remain, including one for a corrected submission if validation rejects the first.`
+    : `No role result has been submitted and ${remaining} model call(s) remain. Call submit_role_result now; every other tool call is blocked.`;
+}
 function completionPolicyInstruction(policy: RoleContract["completionPolicy"]) {
   return [
     `Summary must contain at least ${policy.minimumSummaryChars} meaningful characters and must not be a placeholder.`,
@@ -219,11 +230,6 @@ export default function roleSidecar(pi: ExtensionAPI) {
   let submissionAccepted = false;
   let toolResults = 0;
   let toolFailures = 0;
-  const enterSubmissionPhase = () => {
-    if (submissionPhase) return;
-    pi.setActiveTools(["submit_role_result"]);
-    submissionPhase = true;
-  };
 
   if (contract.settings?.containment === "bwrap" && contract.toolPolicy.allowedTools.includes("bash")) pi.registerTool({
     name: "bash", label: "Contained shell", description: "Run a shell command only inside the isolated workspace, without host home, credentials or network.",
@@ -342,7 +348,13 @@ export default function roleSidecar(pi: ExtensionAPI) {
   pi.on("before_agent_start", async (event: any, ctx: any) => {
     activateToolPolicy();
     assertInferencePolicy(ctx);
-    return { systemPrompt: `${event.systemPrompt}\n\nActive role-v2 contract ${contract.roleId}. Workspace=${contract.workspacePolicy}; mutation=${contract.mutationPolicy}. ${completionPolicyInstruction(contract.completionPolicy)} Finish only through submit_role_result.` };
+    const contractReminder = [
+      `Active role-v2 contract ${contract.roleId}. Workspace=${contract.workspacePolicy}; mutation=${contract.mutationPolicy}.`,
+      budgetInstruction(contract.budget, submissionPhaseAfterModelCalls),
+      completionPolicyInstruction(contract.completionPolicy),
+      "Finish only through submit_role_result.",
+    ].filter(Boolean).join(" ");
+    return { systemPrompt: `${event.systemPrompt}\n\n${contractReminder}` };
   });
 
   pi.on("before_provider_request", async (event: any, ctx: any) => {
@@ -357,8 +369,22 @@ export default function roleSidecar(pi: ExtensionAPI) {
     return event.payload;
   });
 
-  pi.on("turn_end", async () => {
-    if (modelCalls >= submissionPhaseAfterModelCalls) enterSubmissionPhase();
+  // Inspection tools stay registered and active in the submission phase: Pi
+  // rejects calls to inactive tools as "not found" before tool_call runs, which
+  // told the child nothing. The tool_call gate blocks them with an explicit
+  // reason instead, and this boundary tells the child to submit. Continuing is
+  // bounded by the model-call budget, so it cannot loop.
+  pi.on("turn_end", async (event: any) => {
+    if (submissionAccepted || contract.budget === null || modelCalls < submissionPhaseAfterModelCalls) return undefined;
+    if (event?.outcome && event.outcome !== "completed") return undefined;
+    const entering = !submissionPhase;
+    submissionPhase = true;
+    const maxModelCalls = Number(contract.budget.maxModelCalls);
+    if (modelCalls >= maxModelCalls) return undefined;
+    return {
+      entries: [...(event?.entries || []), { type: "custom_message", customType: "role-submission-phase", content: submissionPhaseNotice(modelCalls, maxModelCalls, entering), display: false }],
+      continue: true,
+    };
   });
 
   pi.on("tool_call", async (event: any, ctx: any) => {

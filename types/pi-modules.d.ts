@@ -59,6 +59,7 @@ declare module "@earendil-works/pi-ai" {
   export const StringEnum: any;
   export const createAssistantMessageEventStream: any;
   export const calculateCost: any;
+  export const clampThinkingLevel: any;
   export const collapseSystemMessages: any;
   export const getCurrentTools: any;
   export const getInitialSystemMessage: any;

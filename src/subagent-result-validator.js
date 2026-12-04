@@ -31,22 +31,33 @@ function toolCallId(part, messageIndex, partIndex) {
   return String(part?.id || part?.toolCallId || `missing-call-id:${messageIndex}:${partIndex}`);
 }
 
+const TOKEN_USAGE_FIELDS = Object.freeze(["input", "output", "cacheRead", "cacheWrite", "totalTokens"]);
+function emptyTokenUsage() { return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } }; }
+function addUsage(total, value) { return total != null && Number.isFinite(value) && value >= 0 ? total + value : null; }
+// A missing or invalid count makes the total unknown (null) rather than low.
+function accumulateTokenUsage(tokenUsage, usage = {}) {
+  for (const key of TOKEN_USAGE_FIELDS) tokenUsage[key] = addUsage(tokenUsage[key], usage[key]);
+  tokenUsage.cost.total = addUsage(tokenUsage.cost.total, usage.cost?.total);
+}
+function unknownTokenUsage(tokenUsage) {
+  for (const key of TOKEN_USAGE_FIELDS) tokenUsage[key] = null;
+  tokenUsage.cost.total = null;
+  return tokenUsage;
+}
+
 function messageDiagnostics(messages = []) {
-  const tokenUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } };
+  const tokenUsage = emptyTokenUsage();
   const calls = new Map();
   const results = new Map();
   let modelCalls = 0;
   let toolFailures = 0;
   let readRequests = 0, unknownReadRequests = 0;
   const readKeys = new Set();
-  const addUsage = (total, value) => total != null && Number.isFinite(value) && value >= 0 ? total + value : null;
   for (let messageIndex = 0; messageIndex < messages.length; messageIndex++) {
     const message = messages[messageIndex];
     if (message?.role === "assistant") {
       modelCalls += 1;
-      const usage = message.usage || {};
-      for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"]) tokenUsage[key] = addUsage(tokenUsage[key], usage[key]);
-      tokenUsage.cost.total = addUsage(tokenUsage.cost.total, usage.cost?.total);
+      accumulateTokenUsage(tokenUsage, message.usage || {});
       for (let partIndex = 0; partIndex < (Array.isArray(message.content) ? message.content.length : 0); partIndex++) {
         const part = message.content[partIndex];
         if (part?.type !== "toolCall") continue;
@@ -69,7 +80,7 @@ function messageDiagnostics(messages = []) {
       if (message.isError === true) toolFailures += 1;
     }
   }
-  if (!modelCalls) { for (const key of ["input", "output", "cacheRead", "cacheWrite", "totalTokens"]) tokenUsage[key] = null; tokenUsage.cost.total = null; }
+  if (!modelCalls) unknownTokenUsage(tokenUsage);
   const unmatchedToolCallIds = [...calls.keys()].filter((id) => !results.has(id));
   const unmatchedToolResultIds = [...results.keys()].filter((id) => !calls.has(id));
   const diagnostics = {
@@ -205,6 +216,13 @@ function createRpcBudgetTracker(budgetInput = {}) {
   let toolFailures = 0;
   let resultChars = 0;
   let violation = null;
+  // Usage, the answering model and its thinking level are read from completed
+  // assistant messages so runs that fail before the final snapshot still report
+  // what they consumed and how they ran.
+  let completedModelCalls = 0;
+  const tokenUsage = emptyTokenUsage();
+  let effectiveModel = null;
+  let effectiveThinkingLevel = null;
   const snapshot = () => withLegacyDiagnosticAliases({
     diagnosticsSchemaVersion: 2,
     modelCalls,
@@ -215,13 +233,21 @@ function createRpcBudgetTracker(budgetInput = {}) {
     unmatchedToolResultIds: [...toolResultIds].filter((id) => !toolCallIds.has(id)),
     resultChars,
     boundedToolOvershoot: Number.isFinite(budget.maxToolCalls) ? Math.max(0, toolCallIds.size - budget.maxToolCalls) : 0,
-    tokenUsage: {},
+    tokenUsage: completedModelCalls ? { ...tokenUsage, cost: { ...tokenUsage.cost } } : unknownTokenUsage(emptyTokenUsage()),
+    ...(effectiveModel ? { effectiveModel } : {}),
+    ...(effectiveThinkingLevel ? { effectiveThinkingLevel } : {}),
   });
   return {
     budget,
     observe(event = {}) {
       if (violation) return violation;
       if (event.type === "message_start" && event.message?.role === "assistant") modelCalls += 1;
+      if (event.type === "message_end" && event.message?.role === "assistant") {
+        completedModelCalls += 1;
+        accumulateTokenUsage(tokenUsage, event.message.usage || {});
+        if (event.message.provider && event.message.model) effectiveModel = `${event.message.provider}/${event.message.model}`;
+        if (event.message.thinkingLevel) effectiveThinkingLevel = String(event.message.thinkingLevel);
+      }
       if (event.type === "tool_execution_start") toolCallIds.add(String(event.toolCallId || `missing-stream-tool-id:${toolCallIds.size}`));
       if (event.type === "tool_execution_end") {
         toolResultIds.add(String(event.toolCallId || `missing-stream-result-id:${toolResultIds.size}`));

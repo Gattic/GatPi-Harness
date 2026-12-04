@@ -23,9 +23,9 @@ const {
   errorFromValidation,
   terminalAssistantMessage,
 } = require("./subagent-result-validator");
-const { DEFAULT_ROLE_CONTRACTS, DEFAULT_DELEGATE_MODEL, validateRoleContract, resolveRequiredTools, selectRoleInferenceProfile, THINKING_LEVELS, ACTUAL_CHILD_TOOLS, splitModelPattern, normalizeModelPattern, observedModelPattern, roleModelsMatch } = require("./role-contracts");
+const { DEFAULT_ROLE_CONTRACTS, DEFAULT_DELEGATE_MODEL, validateRoleContract, resolveRequiredTools, selectRoleInferenceProfile, scaleBudgetForThinking, SUBAGENT_EFFORT_LEVELS, THINKING_LEVELS, ACTUAL_CHILD_TOOLS, splitModelPattern, normalizeModelPattern, observedModelPattern, roleModelsMatch } = require("./role-contracts");
 const { ROLE_RESULT_SCHEMA_VERSION, ROLE_CONTRACT_VERSION, RESULT_STATUSES, createRoleResultEnvelope, validateRoleResultEnvelope } = require("./role-result-schemas");
-const { SubagentWorkspaceManager } = require("./subagent-workspaces");
+const { SubagentWorkspaceManager, resolveProjectWorktree } = require("./subagent-workspaces");
 const { SubagentPatchService } = require("./subagent-patches");
 const { createDiagnosticEvidenceCollector } = require("./diagnostic-evidence");
 const { containmentProbe } = require("./specialist-tools");
@@ -338,7 +338,7 @@ async function withRpcConcurrency(limit, fn, options = {}) {
       waiter = { limit, pending: true, resolve: () => settle(null) };
       rpcConcurrencyState.queue.push(waiter);
       if (Number.isFinite(options.maxQueueWaitMs) && options.maxQueueWaitMs >= 0) {
-        timer = setTimeout(() => { const error = new Error(`subagent RPC queue budget exceeded (${options.maxQueueWaitMs}ms)`); error.code = "SUBAGENT_QUEUE_TIMEOUT"; settle(error); }, options.maxQueueWaitMs);
+        timer = setTimeout(() => { const error = new Error(`subagent RPC queue budget exceeded (${options.maxQueueWaitMs}ms): all ${limit} RPC slots stayed busy; launch fewer concurrent children or wait for running ones (preflight reports the worst-case queue wait)`); error.code = "SUBAGENT_QUEUE_TIMEOUT"; settle(error); }, options.maxQueueWaitMs);
       }
       if (options.signal) {
         abortHandler = () => settle(abortError("subagent RPC run aborted while queued"));
@@ -376,7 +376,7 @@ function configuredModelEntries(availableModels) {
     const key = `${parsed.provider}/${parsed.id}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    rows.push(parsed);
+    rows.push({ ...parsed, clampedThinkingLevels: entry?.clampedThinkingLevels || null });
   }
   return rows;
 }
@@ -387,8 +387,10 @@ function configuredModelEntries(availableModels) {
 function resolveRoleModel(selectedModel, { availableModels, inheritedModel } = {}) {
   const selected = normalizeModelPattern(selectedModel);
   const inherited = splitModelPattern(inheritedModel);
+  const candidates = Array.isArray(availableModels) ? configuredModelEntries(availableModels) : null;
+  const clampFor = (provider, id) => candidates?.find((row) => row.provider === provider && row.id === id)?.clampedThinkingLevels || null;
   const inheritedResult = inherited.provider && inherited.id
-    ? { model: `${inherited.provider}/${inherited.id}`, modelPolicySource: "inherit" }
+    ? { model: `${inherited.provider}/${inherited.id}`, modelPolicySource: "inherit", clampedThinkingLevels: clampFor(inherited.provider, inherited.id) }
     : null;
   if (!selected.id) {
     if (inheritedResult) return inheritedResult;
@@ -396,19 +398,27 @@ function resolveRoleModel(selectedModel, { availableModels, inheritedModel } = {
     error.code = "ROLE_MODEL_UNRESOLVED";
     throw error;
   }
-  if (!Array.isArray(availableModels)) return { model: selected.model, modelPolicySource: null };
-  const candidates = configuredModelEntries(availableModels);
+  if (!candidates) return { model: selected.model, modelPolicySource: null, clampedThinkingLevels: null };
   if (selected.provider) {
     const exact = candidates.find((row) => row.provider === selected.provider && row.id === selected.id);
-    if (exact) return { model: `${exact.provider}/${exact.id}`, modelPolicySource: null };
+    if (exact) return { model: `${exact.provider}/${exact.id}`, modelPolicySource: null, clampedThinkingLevels: exact.clampedThinkingLevels };
   }
   const matches = candidates.filter((row) => row.id === selected.id);
   if (matches.length) {
     const preferred = matches.find((row) => row.provider === inherited.provider) || matches[0];
-    return { model: `${preferred.provider}/${preferred.id}`, modelPolicySource: "derived" };
+    return { model: `${preferred.provider}/${preferred.id}`, modelPolicySource: "derived", clampedThinkingLevels: preferred.clampedThinkingLevels };
   }
   if (inheritedResult) return inheritedResult;
-  return { model: selected.model, modelPolicySource: null };
+  return { model: selected.model, modelPolicySource: null, clampedThinkingLevels: null };
+}
+// Pi clamps a requested thinking level to the levels the model supports (for
+// example xhigh -> high when the model declares no xhigh mapping), and the
+// sidecar requires the child's effective level to equal the expected one. The
+// parent therefore expects Pi's clamped level, which the extension supplies per
+// available model as clampedThinkingLevels.
+function effectiveRoleThinkingLevel(selectedModel, thinkingLevel, { availableModels, inheritedModel } = {}) {
+  if (!thinkingLevel) return thinkingLevel;
+  return resolveRoleModel(selectedModel, { availableModels, inheritedModel }).clampedThinkingLevels?.[thinkingLevel] || thinkingLevel;
 }
 function thinkingLevelFromContext(context = {}) {
   const level = context.thinkingLevel || context.ctx?.thinkingLevel;
@@ -589,18 +599,20 @@ class SubagentRunner {
     const inheritedModel = roleContract?.budget === null ? modelPatternFromContext(context) : rpc.model || modelPatternFromContext(context);
     const inheritedThinkingLevel = roleContract?.budget === null ? thinkingLevelFromContext(context) : rpc.thinkingLevel || thinkingLevelFromContext(context);
     const inferenceProfile = roleContract
-      ? selectRoleInferenceProfile(roleContract.modelPolicy, { inheritedModel, inheritedThinkingLevel, roleId: roleContract.roleId })
+      ? selectRoleInferenceProfile(roleContract.modelPolicy, { inheritedModel, inheritedThinkingLevel, launchEffort: record.effort || null, roleId: roleContract.roleId })
       : {
           selectedModel: rpc.model || record.modelPreference || DEFAULT_DELEGATE_MODEL,
           fallbackModel: inheritedModel,
-          selectedThinkingLevel: rpc.thinkingLevel || inheritedThinkingLevel,
+          selectedThinkingLevel: record.effort || rpc.thinkingLevel || inheritedThinkingLevel,
           modelPolicySource: rpc.model || record.modelPreference ? "preferred" : "default",
-          thinkingPolicySource: "inherit",
+          thinkingPolicySource: record.effort ? "launch" : "inherit",
         };
     const resolvedModel = resolveRoleModel(inferenceProfile.selectedModel, { availableModels: context.availableModels || rpc.availableModels, inheritedModel });
+    const requestedThinkingLevel = inferenceProfile.selectedThinkingLevel || null;
+    const selectedThinkingLevel = (requestedThinkingLevel && resolvedModel.clampedThinkingLevels?.[requestedThinkingLevel]) || requestedThinkingLevel;
     if (resolvedModel.model) args.push("--model", resolvedModel.model);
-    if (inferenceProfile.selectedThinkingLevel) args.push("--thinking", inferenceProfile.selectedThinkingLevel);
-    if (roleContract && (!inferenceProfile.selectedModel || !inferenceProfile.selectedThinkingLevel)) throw new Error(`role ${roleContract.roleId} requires a resolved model and thinking level`);
+    if (selectedThinkingLevel) args.push("--thinking", selectedThinkingLevel);
+    if (roleContract && (!inferenceProfile.selectedModel || !selectedThinkingLevel)) throw new Error(`role ${roleContract.roleId} requires a resolved model and thinking level`);
     if (record.systemPrompt) args.push("--append-system-prompt", record.systemPrompt);
     if (roleContract) resolveRequiredTools(roleContract, rpc.availableTools || ACTUAL_CHILD_TOOLS, { throwOnMissing: true });
     const tools = rpc.tools ?? toolAllowlistFromPolicy(record.toolPolicy);
@@ -609,7 +621,7 @@ class SubagentRunner {
       PI_ROLE_SIDECAR: "1",
       PI_ROLE_CONTRACT_B64: Buffer.from(JSON.stringify(roleContract)).toString("base64url"),
       PI_ROLE_EXPECTED_MODEL: resolvedModel.model,
-      PI_ROLE_EXPECTED_THINKING_LEVEL: inferenceProfile.selectedThinkingLevel,
+      PI_ROLE_EXPECTED_THINKING_LEVEL: selectedThinkingLevel,
     } : {};
     return {
       command: rpc.command || process.env.PI_SUBAGENT_RPC_COMMAND || "pi",
@@ -622,7 +634,8 @@ class SubagentRunner {
         selectedModel: resolvedModel.model || null,
         fallbackModel: inferenceProfile.fallbackModel || null,
         modelPolicySource: resolvedModel.modelPolicySource || inferenceProfile.modelPolicySource,
-        selectedThinkingLevel: inferenceProfile.selectedThinkingLevel || null,
+        selectedThinkingLevel,
+        requestedThinkingLevel,
         thinkingPolicySource: inferenceProfile.thinkingPolicySource,
         roleSidecar: roleContract ? roleSidecar : null,
       },
@@ -763,6 +776,7 @@ class SubagentRunner {
           fallbackModel: launch.provenance?.fallbackModel || null,
           modelPolicySource: launch.provenance?.modelPolicySource || null,
           selectedThinkingLevel: launch.provenance?.selectedThinkingLevel || null,
+          requestedThinkingLevel: launch.provenance?.requestedThinkingLevel || null,
           thinkingPolicySource: launch.provenance?.thinkingPolicySource || null,
           ...(error.subagentDiagnostics || {}),
           ...timing,
@@ -828,6 +842,7 @@ class SubagentRunner {
           fallback_model: launch.provenance?.fallbackModel || null,
           model_policy_source: launch.provenance?.modelPolicySource || null,
           selected_thinking_level: launch.provenance?.selectedThinkingLevel || null,
+          requested_thinking_level: launch.provenance?.requestedThinkingLevel || null,
           effective_thinking_level: effectiveThinkingLevel,
           thinking_policy_source: launch.provenance?.thinkingPolicySource || null,
           pi_session_file: noSession ? null : state?.sessionFile || null,
@@ -1019,12 +1034,19 @@ class SubagentService {
   preflightSubagent(args = {}, options = {}) {
     const activeStatuses = options.launch === true ? ["queued", "running"] : ["created", "queued", "running"];
     const activeCount = args.parentSessionId ? this.listSubagents({ parentSessionId: args.parentSessionId }).filter((record) => record.id !== options.excludeSubagentId && activeStatuses.includes(record.status)).length : 0;
+    const inheritedModel = options.inheritedModel || args.inheritedModel || null;
+    const availableModels = options.availableModels || args.availableModels || null;
+    let worktreeRoot = args.worktreeRoot || null;
+    let worktreeError = null;
+    if (args.worktree) { try { worktreeRoot = resolveProjectWorktree(this.cwd, args.worktree); } catch (error) { worktreeError = error; } }
     const result = resolveSubagentPreflight(args, {
+      worktreeRoot,
       activeCount,
       maxConcurrentPerParent: this.config.maxConcurrentPerParent,
       actualTools: options.actualTools || args.actualTools || ACTUAL_CHILD_TOOLS,
-      inheritedModel: options.inheritedModel || args.inheritedModel || null,
+      inheritedModel,
       inheritedThinkingLevel: options.inheritedThinkingLevel || args.inheritedThinkingLevel || null,
+      clampThinkingLevel: (model, level) => effectiveRoleThinkingLevel(model, level, { availableModels, inheritedModel }),
       defaultBudget: { maxModelCalls: this.config.defaultStepBudget, maxToolCalls: this.config.defaultToolCallBudget, wallClockMs: this.config.defaultWallClockMs, maxQueueWaitMs: this.config.defaultQueueWaitMs, maxResultChars: this.config.defaultResultChars, maxLengthContinuations: this.config.defaultLengthContinuations },
       resourceGuard: options.resourceGuard || args.resourceGuard || {},
       allowUnresolvedInference: options.allowUnresolvedInference === true,
@@ -1040,7 +1062,36 @@ class SubagentService {
       try { assertRoleRuntimeExecutionAllowed({ config: resolveRoleRuntimeConfig(process.env, { cwd: this.cwd }), topology: { roleRuntimeVersion: 2, contractVersion: "role-v2", nodes: [{ roleId: args.roleContract.roleId, workspacePolicy: result.effective.workspacePolicy, mutationPolicy: result.effective.mutationPolicy, executionMode: "subagent" }] }, enforceRollout: this.config.enforceRoleRollout === true }); }
       catch { result.allowed = false; result.decision = "blocked"; result.reasons = [...new Set([...result.reasons, "role-rollout-denied"])].sort(); }
     }
+    if (worktreeError) { result.allowed = false; result.decision = "blocked"; result.reasons = [...new Set([...result.reasons, "worktree-invalid"])].sort(); result.worktreeError = worktreeError.message; }
+    if (result.effective.budget) {
+      result.queue = this.queueEstimate({ maxQueueWaitMs: result.effective.budget.maxQueueWaitMs, concurrency: options.concurrency, excludeSubagentId: options.excludeSubagentId });
+      if (result.queue.mayExceedBudget) {
+        result.degradations = [...new Set([...result.degradations, "queue-wait-may-exceed-budget"])].sort();
+        if (result.allowed) result.decision = "degraded";
+      }
+    }
     return result;
+  }
+  // Worst-case RPC queue wait for a child launched now: every child ahead of it
+  // in this process uses its full wall-clock budget. A queued child whose queue
+  // budget is shorter than this may fail with SUBAGENT_QUEUE_TIMEOUT, so the
+  // caller is told before launching rather than after the wait.
+  queueEstimate({ maxQueueWaitMs, concurrency, excludeSubagentId = null, nowMs = Date.now() } = {}) {
+    const limit = concurrency ?? rpcConcurrencyLimit();
+    const owned = this.store.list({}).filter((record) => record.id !== excludeSubagentId && record.budget !== null && Number(record.owner?.pid) === process.pid);
+    const wallClockMs = (record) => Number(record.budget?.wallClockMs || this.config.defaultWallClockMs);
+    const running = owned.filter((record) => record.status === "running");
+    const queued = owned.filter((record) => record.status === "queued").sort((a, b) => Date.parse(a.queuedAt || 0) - Date.parse(b.queuedAt || 0));
+    // Slot release times; children beyond the limit free a slot only for one another.
+    let slots = running.map((record) => Math.max(nowMs, Date.parse(record.startedAt || record.updatedAt || 0) + wallClockMs(record))).sort((a, b) => a - b).slice(-limit);
+    while (slots.length < limit) slots.unshift(nowMs);
+    for (const record of queued) {
+      slots.sort((a, b) => a - b);
+      slots = [...slots.slice(1), slots[0] + wallClockMs(record)];
+    }
+    const worstCaseWaitMs = Math.max(0, Math.min(...slots) - nowMs);
+    const budgetMs = Number(maxQueueWaitMs);
+    return { concurrency: limit, running: running.length, queued: queued.length, worstCaseWaitMs, maxQueueWaitMs: Number.isFinite(budgetMs) ? budgetMs : null, mayExceedBudget: Number.isFinite(budgetMs) && worstCaseWaitMs > budgetMs };
   }
 
   createSubagent(args = {}) {
@@ -1060,11 +1111,14 @@ class SubagentService {
     const concurrent = this.listSubagents({ parentSessionId: args.parentSessionId }).filter((s) => ["created", "queued", "running"].includes(s.status)).length;
     if (concurrent >= this.config.maxConcurrentPerParent) throw new Error(`maximum concurrent subagents exceeded for parent session ${args.parentSessionId}`);
 
+    if (args.effort != null && !SUBAGENT_EFFORT_LEVELS.includes(args.effort)) { const error = new Error(`invalid subagent effort: ${args.effort}; use ${SUBAGENT_EFFORT_LEVELS.join(", ")}`); error.code = "SUBAGENT_EFFORT_INVALID"; throw error; }
+    const worktreeRoot = args.worktree ? resolveProjectWorktree(this.cwd, args.worktree) : null;
     const createdAt = nowIso();
     const requestedBudget = normalizeBudget(roleContract?.budget === null ? null : args.budget || roleContract?.budget || {}, { maxModelCalls: this.config.defaultStepBudget, maxToolCalls: this.config.defaultToolCallBudget, wallClockMs: this.config.defaultWallClockMs, maxQueueWaitMs: this.config.defaultQueueWaitMs, maxResultChars: this.config.defaultResultChars, maxLengthContinuations: this.config.defaultLengthContinuations });
-    const budget = roleContract?.budget === null ? null : roleContract ? normalizeBudget(Object.fromEntries(["maxModelCalls", "maxToolCalls", "wallClockMs", "maxQueueWaitMs", "maxResultChars", "maxLengthContinuations"].map((name) => [name, Math.min(Number(requestedBudget[name]), Number(roleContract.budget[name]))]))) : requestedBudget;
-    const preflight = this.preflightSubagent({ ...args, roleContract, workspacePolicy, mutationPolicy, budget, depth }, { allowUnresolvedInference: true });
+    const unscaledBudget = roleContract?.budget === null ? null : roleContract ? normalizeBudget(Object.fromEntries(["maxModelCalls", "maxToolCalls", "wallClockMs", "maxQueueWaitMs", "maxResultChars", "maxLengthContinuations"].map((name) => [name, Math.min(Number(requestedBudget[name]), Number(roleContract.budget[name]))]))) : requestedBudget;
+    const preflight = this.preflightSubagent({ ...args, roleContract, workspacePolicy, mutationPolicy, budget: unscaledBudget, depth }, { allowUnresolvedInference: true });
     if (!preflight.allowed) { const error = new Error(`subagent preflight blocked: ${preflight.reasons.join(",")}`); error.code = "SUBAGENT_PREFLIGHT_BLOCKED"; error.preflight = preflight; throw error; }
+    const budget = scaleBudgetForThinking(unscaledBudget, preflight.effective.thinkingLevel);
     const id = args.id || `sub_${shortHash({ parentSessionId: args.parentSessionId, task: args.task, role: args.role, createdAt, random: crypto.randomBytes(8).toString("hex") })}`;
     if (this.store.get(id)) return this.store.get(id);
     const parentBranchId = args.parentBranchId || args.branchFrom?.branchId || null;
@@ -1112,6 +1166,8 @@ class SubagentService {
       modelPreference: args.modelPreference || roleContract?.modelPreference || null,
       workspacePolicy,
       mutationPolicy,
+      effort: args.effort ?? null,
+      worktreeRoot,
       seedPatchHashes: (args.seedPatches || []).map((patch) => patch.patchHash).filter(Boolean),
       workspace: null,
       memoryPolicy: args.memoryPolicy || roleContract?.memoryPolicy || "none",
@@ -1158,9 +1214,12 @@ class SubagentService {
     }
     const executionRecord = this.materializeRuntimeRecord(record);
     if (!executionRecord.task) { const error = new Error("subagent task text is unavailable after restart; create a new linked attempt with an explicit task"); error.code = "SUBAGENT_TASK_UNAVAILABLE"; throw error; }
-    const preflight = this.preflightSubagent(executionRecord, { launch: true, excludeSubagentId: subagentId, inheritedModel: modelPatternFromContext(context), inheritedThinkingLevel: thinkingLevelFromContext(context), actualTools: context.rpc?.availableTools || ACTUAL_CHILD_TOOLS, resourceGuard: context.rpc?.resourceGuard || {} });
+    const preflight = this.preflightSubagent(executionRecord, { launch: true, excludeSubagentId: subagentId, inheritedModel: modelPatternFromContext(context), inheritedThinkingLevel: thinkingLevelFromContext(context), availableModels: context.availableModels || context.rpc?.availableModels || null, concurrency: rpcConcurrencyLimit(context), actualTools: context.rpc?.availableTools || ACTUAL_CHILD_TOOLS, resourceGuard: context.rpc?.resourceGuard || {} });
     if (!preflight.allowed) { this.store.event("subagent.result_rejected", { subagentId, parentSessionId: record.parentSessionId, status: "blocked", reasonCode: preflight.reasons[0] || "preflight-blocked" }); const error = new Error(`subagent launch preflight blocked: ${preflight.reasons.join(",")}`); error.code = "SUBAGENT_PREFLIGHT_BLOCKED"; error.preflight = preflight; throw error; }
     record.launchDigest = preflight.launchDigest;
+    // The launch context fixes the effective thinking level, so the wall clock
+    // follows it (inherited effort can differ from the one seen at creation).
+    record.budget = scaleBudgetForThinking(record.budget, preflight.effective.thinkingLevel);
     record.admittedAt = nowIso();
     record.updatedAt = record.admittedAt;
     this.store.save(record);
@@ -1171,7 +1230,7 @@ class SubagentService {
     const promise = this._executeSubagent({ subagentId, context: { ...context, signal: controller.signal }, mergePolicy })
       .finally(() => { context.signal?.removeEventListener?.("abort", externalAbort); this.activeRuns.delete(subagentId); });
     this.activeRuns.set(subagentId, { promise, controller, startedAt: Date.now(), launchDigest: record.launchDigest });
-    return { launched: true, subagentId, status: this.store.get(subagentId)?.status || record.status, launchDigest: record.launchDigest, degradations: preflight.degradations };
+    return { launched: true, subagentId, status: this.store.get(subagentId)?.status || record.status, launchDigest: record.launchDigest, degradations: preflight.degradations, queue: preflight.queue || null };
   }
   async waitSubagent({ subagentId, timeoutMs } = {}) {
     const record = this.store.get(subagentId);
@@ -1212,6 +1271,7 @@ class SubagentService {
   async _executeSubagent({ subagentId, context = {}, mergePolicy } = {}) {
     let record = this.store.get(subagentId);
     if (!record) throw new Error(`subagent not found: ${subagentId}`);
+    const workspaceManager = this.workspaceManagerFor(record);
     if (record.status === "succeeded" && this.store.getResult(subagentId)) return this.store.getResult(subagentId);
     if (record.status === "running") return this.store.getResult(subagentId) || defaultResultEnvelope(record, { summary: "Subagent is already running." });
     if (record.status === "cancelled") return this.store.getResult(subagentId) || defaultResultEnvelope(record);
@@ -1231,9 +1291,9 @@ class SubagentService {
     try {
       let runtimeRecord = this.materializeRuntimeRecord(record);
       if (!runtimeRecord.task) { const error = new Error("subagent task text is unavailable"); error.code = "SUBAGENT_TASK_UNAVAILABLE"; throw error; }
-      let executionContext = { ...(context || {}), cwd: context.cwd || this.cwd, parentCwd: this.cwd };
+      let executionContext = { ...(context || {}), cwd: record.worktreeRoot || context.cwd || this.cwd, parentCwd: this.cwd };
       if (record.workspacePolicy === "isolated-worktree") {
-        workspaceLease = this.workspaceManager.acquire({ subagentId: record.id, parentSessionId: record.parentSessionId, task: runtimeRecord.task, seedPatches: runtimeRecord.seedPatches || [], allowParallelWorkspace: record.metadata?.allowParallelWorkspace === true, mergeOrder: record.metadata?.mergeOrder, writeZones: runtimeRecord.roleContract?.settings?.taskPolicy?.writeZones || null });
+        workspaceLease = workspaceManager.acquire({ subagentId: record.id, parentSessionId: record.parentSessionId, task: runtimeRecord.task, seedPatches: runtimeRecord.seedPatches || [], allowParallelWorkspace: record.metadata?.allowParallelWorkspace === true, mergeOrder: record.metadata?.mergeOrder, writeZones: runtimeRecord.roleContract?.settings?.taskPolicy?.writeZones || null });
         record.workspace = { policy: "isolated-worktree", state: "active", path: workspaceLease.workspaceDir, cwd: workspaceLease.cwd, parentRevision: workspaceLease.parentRevision, parentStatusFingerprint: workspaceLease.parentStatusFingerprint.statusHash, baselineCommit: workspaceLease.baselineCommit };
         this.store.save(record);
         executionContext = { ...executionContext, cwd: workspaceLease.cwd, parentCwd: this.cwd, workspace: record.workspace };
@@ -1276,7 +1336,7 @@ class SubagentService {
       if (workspaceLease) {
         const submittedResult = output.submitted_result || null;
         const requestedPatchDisposition = submittedResult?.proposedPatch ?? output.proposedPatch ?? null;
-        workspaceCapture = this.workspaceManager.capture(workspaceLease, { status: "succeeded", verification: output.verification || submittedResult?.verification || { status: "unchecked", evidence: [] } });
+        workspaceCapture = workspaceManager.capture(workspaceLease, { status: "succeeded", verification: output.verification || submittedResult?.verification || { status: "unchecked", evidence: [] } });
         const proposedPatch = workspaceCapture.changedPaths.length ? { patchHash: workspaceCapture.patchHash, patchBytes: workspaceCapture.patchBytes, changedPaths: workspaceCapture.changedPaths.map((entry) => ({ path: entry.path, beforeHash: entry.beforeHash, afterHash: entry.afterHash })), workspaceRetained: workspaceCapture.retained } : null;
         output.proposedPatch = proposedPatch;
         if (output.submitted_result) output.submitted_result = { ...output.submitted_result, proposedPatch };
@@ -1284,12 +1344,12 @@ class SubagentService {
           ? { status: "proposed-patch", changedPaths: proposedPatch.changedPaths.map((entry) => entry.path) }
           : null;
         if (runtimeRecord.mutationPolicy === "proposed-patch" && !proposedPatch) {
-          const assessment = this.workspaceManager.assessBaselineSatisfaction(workspaceLease, requestedPatchDisposition);
+          const assessment = workspaceManager.assessBaselineSatisfaction(workspaceLease, requestedPatchDisposition);
           if (assessment.accepted) {
             workspaceDisposition = { status: "baseline-satisfied", reason: assessment.reason, changedPaths: assessment.changedPaths };
             this.store.event("subagent.baseline_satisfied", { subagentId, parentSessionId: record.parentSessionId, status: "succeeded", counts: { changedPaths: assessment.changedPaths.length } });
           } else {
-            this.workspaceManager.release(workspaceLease, { remove: true });
+            workspaceManager.release(workspaceLease, { remove: true });
             workspaceLease = null;
             this.store.event("subagent.cleanup_complete", { subagentId, parentSessionId: record.parentSessionId, status: "failed", reasonCode: assessment.claimed ? assessment.reasonCode : "empty-proposed-patch" });
             const error = new Error(assessment.claimed
@@ -1313,6 +1373,7 @@ class SubagentService {
               fallbackModel: output.fallback_model || null,
               modelPolicySource: output.model_policy_source || null,
               selectedThinkingLevel: output.selected_thinking_level || null,
+              requestedThinkingLevel: output.requested_thinking_level || null,
               effectiveThinkingLevel: output.effective_thinking_level || null,
               thinkingPolicySource: output.thinking_policy_source || null,
             });
@@ -1358,9 +1419,10 @@ class SubagentService {
         fallbackModel: output.fallback_model || null,
         modelPolicySource: output.model_policy_source || null,
         selectedThinkingLevel: output.selected_thinking_level || null,
+        requestedThinkingLevel: output.requested_thinking_level || null,
         effectiveThinkingLevel: output.effective_thinking_level || null,
         thinkingPolicySource: output.thinking_policy_source || null,
-        workspace: workspaceCapture ? { ...this.workspaceManager.diagnostics(workspaceCapture), ...(workspaceDisposition ? { disposition: workspaceDisposition.status, baselineChangedPaths: workspaceDisposition.status === "baseline-satisfied" ? workspaceDisposition.changedPaths : [] } : {}) } : { policy: record.workspacePolicy || "shared-readonly", retained: false, path: null, changedPaths: [] },
+        workspace: workspaceCapture ? { ...workspaceManager.diagnostics(workspaceCapture), ...(workspaceDisposition ? { disposition: workspaceDisposition.status, baselineChangedPaths: workspaceDisposition.status === "baseline-satisfied" ? workspaceDisposition.changedPaths : [] } : {}) } : { policy: record.workspacePolicy || "shared-readonly", retained: false, path: null, changedPaths: [] },
         pi_session_file: output.pi_session_file || null,
         rpc_session_dir: output.rpc_session_dir || null,
         queue_wait_ms: queueWaitMs,
@@ -1376,7 +1438,7 @@ class SubagentService {
       this.store.save(record);
       this.store.saveResult(result);
       this.store.event("subagent.process_closed", { subagentId, parentSessionId: record.parentSessionId, branchId: record.branchId, status: record.status, durationMs: totalDurationMs, receiptId: receipt.receiptId, termination: record.termination });
-      if (workspaceLease && workspaceCapture && !workspaceCapture.retained) { this.workspaceManager.release(workspaceLease, { remove: true }); this.store.event("subagent.cleanup_complete", { subagentId, parentSessionId: record.parentSessionId, status: record.status, receiptId: receipt.receiptId }); }
+      if (workspaceLease && workspaceCapture && !workspaceCapture.retained) { workspaceManager.release(workspaceLease, { remove: true }); this.store.event("subagent.cleanup_complete", { subagentId, parentSessionId: record.parentSessionId, status: record.status, receiptId: receipt.receiptId }); }
       this.branchManager.checkpoint(record.branchId, subagentBranchSnapshotState({ contextState: { subagentResult: result }, verifierState: { ok: true, successRate: 1 }, metadata: { kind: "subagent.completed", subagentId } }));
       this.branchManager.completeAgentWork(record.branchId, subagentId, { ok: true });
       const terminal = { status: record.status, termination: { code: record.termination?.code || "completed", stopReason: record.termination?.stopReason || null } };
@@ -1399,7 +1461,7 @@ class SubagentService {
       record.termination = error?.termination || { code: cancelled ? "cancelled" : timedOut ? (error?.code === "SUBAGENT_QUEUE_TIMEOUT" ? "queue_wait" : "wall_clock") : "failed", stopReason: cancelled ? "aborted" : null, message: error?.message || String(error) };
       if (workspaceLease) {
         try {
-          workspaceCapture = this.workspaceManager.capture(workspaceLease, { status: record.status, verification: { status: "unchecked", evidence: [] } });
+          workspaceCapture = workspaceManager.capture(workspaceLease, { status: record.status, verification: { status: "unchecked", evidence: [] } });
           record.workspace = { ...record.workspace, state: "retained", retained: true, patchHash: workspaceCapture.patchHash, patchBytes: workspaceCapture.patchBytes, changedPaths: workspaceCapture.changedPaths.map((entry) => entry.path) };
         } catch (captureError) { errors.push(safeError(captureError)); }
       }
@@ -1418,7 +1480,7 @@ class SubagentService {
         totalDurationMs,
         wallClockBudgetMs: Number(failureDiagnostics.wallClockBudgetMs ?? failureDiagnostics.wall_clock_budget_ms ?? record.budget?.wallClockMs ?? 0),
         rpcSessionDir: failureDiagnostics.rpcSessionDir || failureDiagnostics.rpc_session_dir || null,
-        workspace: workspaceCapture ? this.workspaceManager.diagnostics(workspaceCapture) : { policy: record.workspacePolicy || "shared-readonly", retained: false, path: null, changedPaths: [] },
+        workspace: workspaceCapture ? workspaceManager.diagnostics(workspaceCapture) : { policy: record.workspacePolicy || "shared-readonly", retained: false, path: null, changedPaths: [] },
         queue_wait_ms: queueWaitMs,
         execution_duration_ms: executionDurationMs,
         total_duration_ms: totalDurationMs,
@@ -1562,10 +1624,11 @@ class SubagentService {
     // Preserve partial work and close the lease before marking the workspace
     // retained, mirroring the normal failure path.
     let workspaceCapture = null;
+    const workspaceManager = this.workspaceManagerFor(record);
     if (record.workspace?.state === "active" && record.workspace.path) {
-      try { workspaceCapture = this.workspaceManager.capture(record.workspace.path, { status: "failed", verification: { status: "unchecked", evidence: [] } }); }
+      try { workspaceCapture = workspaceManager.capture(record.workspace.path, { status: "failed", verification: { status: "unchecked", evidence: [] } }); }
       catch (error) { errors.push(safeError(error)); }
-      try { this.workspaceManager.release(record.workspace.path); } catch {}
+      try { workspaceManager.release(record.workspace.path); } catch {}
       record.workspace = workspaceCapture
         ? { ...record.workspace, state: "retained", retained: true, patchHash: workspaceCapture.patchHash, patchBytes: workspaceCapture.patchBytes, changedPaths: workspaceCapture.changedPaths.map((entry) => entry.path) }
         : { ...record.workspace, state: "retained", retained: true };
@@ -1625,7 +1688,7 @@ class SubagentService {
     if (!String(task || "").trim()) throw new Error("subagent continuation requires a new bounded task");
     const runtimePrior = this.materializeRuntimeRecord(prior);
     if (prior.roleContractVersion && !runtimePrior.roleContract) { const error = new Error("role contract is unavailable for continuation; create a new explicitly resolved role attempt"); error.code = "SUBAGENT_ROLE_CONTRACT_UNAVAILABLE"; throw error; }
-    const created = this.createSubagent({ parentSessionId: prior.parentSessionId, parentBranchId: prior.parentBranchId, parentTrajectoryId: prior.parentTrajectoryId, branchFrom: { branchId: prior.branchId, snapshotId: null }, role: prior.role, task: String(task).slice(0, 8000), systemPrompt: runtimePrior.systemPrompt, roleContract: runtimePrior.roleContract, toolPolicy: prior.toolPolicy, modelPolicy: prior.modelPolicy, modelPreference: prior.modelPreference, workspacePolicy: prior.workspacePolicy, mutationPolicy: prior.mutationPolicy, memoryPolicy: prior.memoryPolicy, contextProjection: prior.contextProjection, budget: prior.budget, mergePolicy: prior.mergePolicy, rootAttemptId: prior.rootAttemptId || prior.id, previousAttemptId: prior.id, attempt: Number(prior.attempt || 1) + 1, metadata: { ...(prior.metadata || {}), previousAttemptId: prior.id, rootAttemptId: prior.rootAttemptId || prior.id, attempt: Number(prior.attempt || 1) + 1, continuationMode: mode } });
+    const created = this.createSubagent({ parentSessionId: prior.parentSessionId, parentBranchId: prior.parentBranchId, parentTrajectoryId: prior.parentTrajectoryId, branchFrom: { branchId: prior.branchId, snapshotId: null }, role: prior.role, task: String(task).slice(0, 8000), systemPrompt: runtimePrior.systemPrompt, roleContract: runtimePrior.roleContract, toolPolicy: prior.toolPolicy, modelPolicy: prior.modelPolicy, modelPreference: prior.modelPreference, workspacePolicy: prior.workspacePolicy, mutationPolicy: prior.mutationPolicy, memoryPolicy: prior.memoryPolicy, contextProjection: prior.contextProjection, budget: prior.budget, effort: prior.effort ?? null, worktree: prior.worktreeRoot || null, mergePolicy: prior.mergePolicy, rootAttemptId: prior.rootAttemptId || prior.id, previousAttemptId: prior.id, attempt: Number(prior.attempt || 1) + 1, metadata: { ...(prior.metadata || {}), previousAttemptId: prior.id, rootAttemptId: prior.rootAttemptId || prior.id, attempt: Number(prior.attempt || 1) + 1, continuationMode: mode } });
     this.store.event("subagent.continuation_linked", { subagentId: created.id, parentSessionId: created.parentSessionId, previousAttemptId: prior.id, status: created.status, counts: { attempt: created.attempt } });
     return created;
   }
@@ -1635,20 +1698,31 @@ class SubagentService {
     return this.continueSubagent({ subagentId, task, mode: "resume" });
   }
 
-  patchServiceForCwd() { if (!this.patchService) this.patchService = new SubagentPatchService({ cwd: this.cwd }); return this.patchService; }
+  // A record created with an explicit project worktree forks its isolated
+  // workspace from that checkout and previews/applies its patch there. Leases
+  // for every checkout stay under the session's owned workspace root.
+  workspaceManagerFor(record) {
+    return record?.worktreeRoot ? new SubagentWorkspaceManager({ cwd: record.worktreeRoot, rootDir: this.workspaceManager.rootDir }) : this.workspaceManager;
+  }
+  patchServiceFor(record) {
+    if (record?.worktreeRoot) return new SubagentPatchService({ cwd: record.worktreeRoot });
+    if (!this.patchService) this.patchService = new SubagentPatchService({ cwd: this.cwd });
+    return this.patchService;
+  }
   previewSubagentPatch({ subagentId } = {}) {
     const record = this.store.get(subagentId);
     if (!record) throw new Error(`subagent not found: ${subagentId}`);
     const captureFile = record.workspace?.path ? path.join(record.workspace.path, "capture.json") : null;
     const capture = captureFile ? readJson(captureFile, null) : null;
     if (!capture) { const error = new Error(`subagent ${subagentId} has no retained workspace patch`); error.code = "SUBAGENT_PATCH_MISSING"; throw error; }
-    const preview = this.patchServiceForCwd().preview(capture);
+    const preview = this.patchServiceFor(record).preview(capture);
     this.store.event("subagent.patch_previewed", { subagentId, parentSessionId: record.parentSessionId, status: record.status, counts: { changedPaths: preview.changedPaths.length } });
     return preview;
   }
   async applySubagentPatch({ subagentId, preview, explicit = false, verify, maxRecoveryBytes } = {}) {
     const checked = preview || this.previewSubagentPatch({ subagentId });
-    const result = await this.patchServiceForCwd().apply(checked, { explicit, verify, maxRecoveryBytes });
+    const record = this.store.get(subagentId || checked.subagentId);
+    const result = await this.patchServiceFor(record).apply(checked, { explicit, verify, maxRecoveryBytes });
     this.store.event("subagent.patch_applied", { subagentId: subagentId || checked.subagentId, patchHash: result.patchHash, changedPaths: result.changedPaths.length });
     return result;
   }

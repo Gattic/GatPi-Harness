@@ -19,56 +19,56 @@ const configured = [
 // Provider-qualified pins keep their provider when it is configured.
 assert.deepEqual(
   resolveRoleModel("sparky0/DeepSeek-V4.1-Flash-1017", { availableModels: configured, inheritedModel: "anthropic/claude-opus-5-5" }),
-  { model: "sparky0/DeepSeek-V4.1-Flash-1017", modelPolicySource: null },
+  { model: "sparky0/DeepSeek-V4.1-Flash-1017", modelPolicySource: null, clampedThinkingLevels: null },
 );
 
 // A placeholder provider is remapped to a configured provider that offers the id.
 assert.deepEqual(
   resolveRoleModel("local/DeepSeek-V4.1-Flash-1017", { availableModels: configured, inheritedModel: "anthropic/claude-opus-5-5" }),
-  { model: "sparky0/DeepSeek-V4.1-Flash-1017", modelPolicySource: "derived" },
+  { model: "sparky0/DeepSeek-V4.1-Flash-1017", modelPolicySource: "derived", clampedThinkingLevels: null },
 );
 
 // A bare model id resolves through the configured providers.
 assert.deepEqual(
   resolveRoleModel("DeepSeek-V4.1-Flash-1017", { availableModels: configured, inheritedModel: "anthropic/claude-opus-5-5" }),
-  { model: "sparky0/DeepSeek-V4.1-Flash-1017", modelPolicySource: "derived" },
+  { model: "sparky0/DeepSeek-V4.1-Flash-1017", modelPolicySource: "derived", clampedThinkingLevels: null },
 );
 
 // The parent's provider wins when it offers the same model id.
 assert.deepEqual(
   resolveRoleModel("DeepSeek-V4.1-Flash-1017", { availableModels: [{ provider: "anthropic", id: "DeepSeek-V4.1-Flash-1017" }, { provider: "sparky0", id: "DeepSeek-V4.1-Flash-1017" }], inheritedModel: "sparky0/DeepSeek-V4.1-Flash-1017" }),
-  { model: "sparky0/DeepSeek-V4.1-Flash-1017", modelPolicySource: "derived" },
+  { model: "sparky0/DeepSeek-V4.1-Flash-1017", modelPolicySource: "derived", clampedThinkingLevels: null },
 );
 
 // An unavailable id falls back to the parent's resolved model.
 assert.deepEqual(
   resolveRoleModel("DeepSeek-V4.1-Flash-1017", { availableModels: [{ provider: "anthropic", id: "claude-opus-5-5" }], inheritedModel: "anthropic/claude-opus-5-5" }),
-  { model: "anthropic/claude-opus-5-5", modelPolicySource: "inherit" },
+  { model: "anthropic/claude-opus-5-5", modelPolicySource: "inherit", clampedThinkingLevels: null },
 );
 
 // An empty configured set also falls back to the parent model.
 assert.deepEqual(
   resolveRoleModel("DeepSeek-V4.1-Flash-1017", { availableModels: [], inheritedModel: "anthropic/claude-opus-5-5" }),
-  { model: "anthropic/claude-opus-5-5", modelPolicySource: "inherit" },
+  { model: "anthropic/claude-opus-5-5", modelPolicySource: "inherit", clampedThinkingLevels: null },
 );
 
 // Callers that cannot supply a registry keep the resolved policy value.
 assert.deepEqual(
   resolveRoleModel("DeepSeek-V4.1-Flash-1017", { inheritedModel: "anthropic/claude-opus-5-5" }),
-  { model: "DeepSeek-V4.1-Flash-1017", modelPolicySource: null },
+  { model: "DeepSeek-V4.1-Flash-1017", modelPolicySource: null, clampedThinkingLevels: null },
 );
 
 // The legacy "local" placeholder never survives as a provider.
 assert.deepEqual(
   resolveRoleModel("local/DeepSeek-V4.1-Flash-1017", { inheritedModel: "anthropic/claude-opus-5-5" }),
-  { model: "DeepSeek-V4.1-Flash-1017", modelPolicySource: null },
+  { model: "DeepSeek-V4.1-Flash-1017", modelPolicySource: null, clampedThinkingLevels: null },
 );
 
 // A pin with no model id is unresolved: inherit the parent when possible and
 // fail explicitly otherwise.
 assert.deepEqual(
   resolveRoleModel("local/", { inheritedModel: "anthropic/claude-opus-5-5" }),
-  { model: "anthropic/claude-opus-5-5", modelPolicySource: "inherit" },
+  { model: "anthropic/claude-opus-5-5", modelPolicySource: "inherit", clampedThinkingLevels: null },
 );
 assert.throws(
   () => resolveRoleModel("local/", {}),

@@ -121,6 +121,7 @@ async function checkStartup(mode) {
       if (normal) {
         const { validateToolArguments } = await jiti.import(path.join(aiRoot, "dist", "utils", "validation.js"));
         await checkSpecialistGraphArguments(taskTool, planning, ctx, validateToolArguments);
+        await checkSubagentPreflight(tools.get("create_subagent"), ctx);
       }
       planning.execution.model = "tampered";
       const freshPlanning = (await taskTool.execute("fixture", { operation: "context" }, undefined, undefined, ctx)).details;
@@ -187,6 +188,31 @@ async function checkSpecialistGraphArguments(tool, planning, ctx, validateToolAr
   const invalidVersion = validateToolArguments(tool, call({ ...request, graph: { ...graph, schemaVersion: 1 } }));
   await assert.rejects(tool.execute("graph-schema", invalidVersion, undefined, undefined, { ...ctx, model: { provider: "fixture", id: "parent" }, thinkingLevel: "low" }), /TASK_GRAPH_VERSION_INVALID/, "the object schema must not bypass semantic graph validation");
   console.log("Specialist graph SDK argument regression passed (no provider or worker launch)");
+}
+
+// The real extension resolves aliases, clamps effort with Pi's own clamp for
+// the configured model, and answers a task-free preflight with guidance.
+async function checkSubagentPreflight(tool, ctx) {
+  const delegate = { provider: "fixture", id: "DeepSeek-V4.1-Flash-1017", reasoning: true };
+  const previous = { modelRegistry: ctx.modelRegistry, model: ctx.model, thinkingLevel: ctx.thinkingLevel };
+  Object.assign(ctx, { modelRegistry: { getAvailable: () => [delegate] }, model: { provider: "fixture", id: "parent" }, thinkingLevel: "low" });
+  try {
+    const preflight = (await tool.execute("preflight-alias", { operation: "preflight", role: "code", effort: "xhigh" }, undefined, undefined, ctx)).details;
+    assert.equal(preflight.effective.roleId, "coder", "the code alias resolves to the coder role");
+    assert.equal(preflight.effective.requestedThinkingLevel, "xhigh");
+    assert.equal(preflight.effective.thinkingLevel, "high", "Pi clamps xhigh on a model without an xhigh mapping");
+    assert.equal(preflight.effective.thinkingPolicySource, "launch");
+    assert.equal(preflight.effective.budget.wallClockMs, 720000, "the coder wall clock follows the clamped effort");
+    assert.equal(preflight.taskHash, null);
+    assert.match(preflight.guidance, /without a task/, "a task-free preflight explains what it covers instead of failing");
+    const bound = (await tool.execute("preflight-task", { operation: "preflight", role: "implementer", task: "Bounded fixture task." }, undefined, undefined, ctx)).details;
+    assert.equal(bound.effective.roleId, "coder");
+    assert.equal(bound.guidance, undefined);
+    assert.match(bound.taskHash, /^sha256:/);
+    console.log("Subagent preflight alias/effort regression passed (no worker launch)");
+  } finally {
+    Object.assign(ctx, previous);
+  }
 }
 
 async function checkSdkCommands({ commands, tools, entries, ctx }) {
