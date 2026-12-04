@@ -193,6 +193,20 @@ function permission(toolCall, options = OPTIONS) {
   assert.match(formatAcpPermissionDecision(decision), /question: Which package manager/u);
   assert.match(formatAcpPermissionDecision(decision), /- npm npm/u);
 
+  // The server's ask_question interaction has no kind and no input, and its
+  // title need not read as a question; its synthetic call id marks it as one.
+  const interaction = permission({ toolCallId: "interaction_1a2b3c4d", title: "Choose the memory run", rawInput: {} }, [
+    { optionId: "1", name: "(Recommended) Run the M0 acceptance route", kind: "allow_once" },
+    { optionId: "2", name: "Run the 8 GiB diagnostic cold load", kind: "allow_once" },
+  ]);
+  assert.equal(acpQuestion(interaction).text, "Choose the memory run");
+  const interactionDecision = decideAcpPermission(interaction, { cwd, mode: "block" });
+  assert.deepEqual(
+    acpPermissionResponse(interaction, interactionDecision),
+    { outcome: { outcome: "cancelled" } },
+    "policy never picks the person's answer, even when every option is an allow",
+  );
+
   // A call Pi can judge is never mistaken for a question.
   assert.equal(acpQuestion(permission({ kind: "execute", rawInput: { CommandLine: "git status" } })), undefined);
   assert.equal(acpQuestion(permission({ kind: "edit", rawInput: { TargetFile: path.join(cwd, "a.txt") } })), undefined);
@@ -263,7 +277,8 @@ async function gateTests() {
   const ctx = {
     hasUI: true,
     ui: {
-      confirm: () => assert.fail("the ACP gate must never open a dialog mid-stream"),
+      confirm: () => assert.fail("the ACP gate decides calls without a dialog"),
+      select: () => assert.fail("the ACP gate leaves questions to the provider"),
       notify: (message, type) => notifications.push({ message, type }),
     },
   };
@@ -320,7 +335,9 @@ async function gateTests() {
   );
   assert.deepEqual(blockedWrite.response.outcome, { outcome: "selected", optionId: "deny" });
 
-  // A question has no call for Pi to judge, so it is declined and reported.
+  // A question has no call for Pi to judge: the gate picks no option and hands
+  // it back for the person, without a refusal warning.
+  const notified = notifications.length;
   const asked = await gate.request(
     permission({ toolCallId: "call-2", kind: "ask_user", title: "Which package manager should I use?" }, [
       { optionId: "npm", name: "npm" },
@@ -330,6 +347,7 @@ async function gateTests() {
   assert.deepEqual(asked.response.outcome, { outcome: "cancelled" });
   assert.equal(asked.question.text, "Which package manager should I use?");
   assert.deepEqual(asked.question.options.map((option) => option.id), ["npm", "pnpm"]);
+  assert.equal(notifications.length, notified, "a question for the person is not reported as a refusal");
 
   // A workspace-trust prompt is answered from Pi's trust decision.
   const trusting = createAcpPermissionGate({

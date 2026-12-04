@@ -33,7 +33,7 @@ const { projectScope } = require(join(LIB_ROOT, "src", "project-scope.js"));
 
 const EXTENSION_VERSION = "multi-login-2026-10-12.1";
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
-/** Transcript entry for a question the ACP server asked and Pi could not answer. */
+/** Transcript entry for a question the ACP server asked, with its answer when it has one. */
 const ACP_QUESTION_ENTRY = "acp-question";
 
 export default function multiLogin(pi: ExtensionAPI) {
@@ -130,24 +130,36 @@ export default function multiLogin(pi: ExtensionAPI) {
       const label = [activity.kind, activity.title].filter(Boolean).join(" ");
       ui.setStatus("acp-tools", label ? `ACP ${label}` : "ACP tool running");
     },
-    // A question is one only the person can answer, and Pi cannot show a dialog
-    // while the server waits inside the turn. The request is declined and the
-    // question is appended to the transcript, where it stays visible.
+    // A question is the person's to answer, so Pi asks it while the server waits
+    // inside the turn. Esc, an aborted turn or a session without a UI leave it
+    // unanswered: the server's turn ends, and the person answers in their next message.
+    askQuestion: async (question: any, signal?: AbortSignal) => {
+      const ui = activeContext?.hasUI ? activeContext.ui : undefined;
+      if (!ui?.select || question.options.length === 0) return undefined;
+      const labels: string[] = question.options.map((option: any) => option.name || option.id);
+      const choice = await ui.select(`${question.text}\n(Esc: answer in your next message instead)`, labels, { signal });
+      const index = choice === undefined ? -1 : labels.indexOf(choice);
+      return index < 0 ? undefined : question.options[index].id;
+    },
+    // The question and its answer are part of the conversation, not a transient toast.
     onQuestion: (question: any) => {
       pi.appendEntry?.(ACP_QUESTION_ENTRY, question);
     },
   });
   bases.set(ANTIGRAVITY_ACP_PROVIDER_ID, acp);
   pi.registerProvider(acp);
-  // A declined question is part of the conversation, not a transient toast.
   pi.registerEntryRenderer?.(ACP_QUESTION_ENTRY, (entry: any, _options: any, theme: any) => {
-    const data = entry.data as { text?: string; options?: Array<{ id?: string; name?: string }> } | undefined;
+    const data = entry.data as
+      | { text?: string; options?: Array<{ id?: string; name?: string }>; answer?: string }
+      | undefined;
     if (!data?.text) return undefined;
-    const lines = [`${theme.fg("warning", "ACP question")}: ${data.text}`];
+    const answered = data.answer !== undefined;
+    const lines = [`${theme.fg(answered ? "accent" : "warning", "ACP question")}: ${data.text}`];
     for (const option of data.options ?? []) {
-      lines.push(`  ${theme.fg("dim", option.name || option.id || "")}`);
+      const label = option.name || option.id || "";
+      lines.push(answered && option.id === data.answer ? `  ${theme.fg("accent", `→ ${label}`)}` : `  ${theme.fg("dim", label)}`);
     }
-    lines.push(theme.fg("dim", "Pi could not answer it during the turn; reply in your next message."));
+    lines.push(theme.fg("dim", answered ? "Answered." : "Not answered during the turn; reply in your next message."));
     return new Text(lines.join("\n"), 0, 0);
   });
   for (const [baseId, count] of Object.entries(config.accounts) as [string, number][]) {

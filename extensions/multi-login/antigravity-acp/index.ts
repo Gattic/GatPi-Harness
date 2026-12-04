@@ -95,7 +95,9 @@ export interface AntigravityAcpProviderDeps {
 	harnessTools?: () => string[] | Promise<string[]>;
 	/** Observes server-side tool activity, for example in Pi's footer. */
 	onToolActivity?: (activity: AcpToolActivity, cwd: string) => void;
-	/** Shows a question the server asked instead of a call Pi could judge. */
+	/** Asks the person a question the server asked; resolves to the chosen option id. */
+	askQuestion?: (question: AcpQuestion, signal?: AbortSignal) => Promise<string | undefined>;
+	/** Records a question the server asked instead of a call Pi could judge, with its answer. */
 	onQuestion?: (question: AcpQuestion, cwd: string) => void;
 }
 
@@ -232,6 +234,7 @@ export function antigravityAcpProvider(deps: AntigravityAcpProviderDeps = {}) {
 			...(mcpServers ? { mcpServers } : {}),
 			...(additionalDirectories?.length ? { additionalDirectories } : {}),
 			...(onToolActivity ? { onToolActivity } : {}),
+			...(deps.askQuestion ? { askQuestion: deps.askQuestion } : {}),
 			...(onQuestion ? { onQuestion } : {}),
 			...(deps.harnessTools ? { harnessTools: deps.harnessTools } : {}),
 		});

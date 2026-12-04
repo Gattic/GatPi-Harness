@@ -192,10 +192,21 @@ them:
 - **A write or command Pi cannot see is refused.** If an `execute` or
   `edit`/`write`/`delete` request arrives without a command or path, there is
   no request shape to judge or to grant, so the call is refused outright.
-- **No dialog mid-stream.** Pi cannot render a dialog while the assistant turn
-  is streaming and the server is waiting for the permission answer; a prompt
-  there deadlocks the turn. Approvals are granted ahead of time with
-  `/policy-approve`, not asked in the middle of a turn.
+- **Calls are never put to a person mid-turn.** Policy alone decides a call;
+  approvals are granted ahead of time with `/policy-approve`, not asked in the
+  middle of a turn.
+- **Questions go to the person.** The server's `ask_question` interaction (a
+  multiple-choice question it raises as a permission request on a synthetic
+  `interaction_*` tool call, with no kind and no input), a plan approval or any
+  other question is not a call, so policy picks none of its options. Pi shows
+  the question and the server's options in a dialog while the server waits,
+  and the chosen option goes back to the server, so the turn continues. Esc, an
+  aborted turn, or a session without a UI (print mode, subagents) leaves it
+  unanswered: Pi declines the request, the server ends its turn, and the person
+  answers in their next message. Either way the transcript keeps the question
+  as an `acp-question` entry, with the chosen option marked when it was
+  answered. A workspace-trust prompt is answered from Pi's own trust decision
+  instead, never with a standing grant.
 - **A turn lasts as long as the server needs.** There is no client-side prompt
   deadline: while a background command runs (`WaitMsBeforeAsync`), the server
   sends nothing at all, so a timer cannot tell a long command from a hang and

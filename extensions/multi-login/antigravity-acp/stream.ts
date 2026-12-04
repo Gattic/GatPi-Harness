@@ -78,8 +78,14 @@ export interface AcpStreamDeps {
 	/** Answers the server's permission requests; without one every request is cancelled. */
 	permission?: (request: AcpPermissionRequest) => Promise<AcpPermissionOutcome>;
 	/**
-	 * Receives a question the server asked instead of a call Pi could judge. Pi
-	 * cannot answer it while the turn streams, so it is declined and shown.
+	 * Asks the person a question the server asked while it waits, and resolves
+	 * to the id of the option they chose, or undefined when it went unanswered.
+	 * The signal is the turn's: aborting the turn withdraws the question.
+	 */
+	askQuestion?: (question: AcpQuestion, signal?: AbortSignal) => Promise<string | undefined>;
+	/**
+	 * Receives every question the server asked instead of a call Pi could judge,
+	 * with its answer when it has one, so the transcript records it.
 	 */
 	onQuestion?: (question: AcpQuestion, cwd: string) => void;
 	/** Serves the server's file callbacks; without them Pi advertises no fs capability. */
@@ -872,7 +878,9 @@ interface AcpConversation {
 	instructions: string;
 	/** The stream events of the turn in flight; the client's callbacks report to it. */
 	writer?: PiEventWriter;
-	/** Whether this turn asked Pi a question it could not answer. */
+	/** The abort signal of the turn in flight, which withdraws a question put to the person. */
+	signal?: AbortSignal;
+	/** Whether this turn asked a question nobody answered. */
 	askedQuestion: boolean;
 	/** Whether this turn had a permission request Pi declined. */
 	refusedCall: boolean;
@@ -984,6 +992,7 @@ async function openConversation(
 		systemPromptAppended: false,
 		instructions,
 		writer,
+		signal: options.signal,
 		askedQuestion: false,
 		refusedCall: false,
 		inUse: true,
@@ -1024,12 +1033,21 @@ async function openConversation(
 				: Promise.resolve<AcpPermissionOutcome>({
 						response: { outcome: { outcome: "cancelled" as const } },
 					}));
-			if (outcome.question) {
-				conversation.askedQuestion = true;
-				deps.onQuestion?.(outcome.question, cwd);
+			let response = outcome.response;
+			const question = outcome.question;
+			// Policy answers a trust prompt; any other question is the person's, and
+			// the server waits for their answer.
+			if (question && !question.trust && response.outcome.outcome !== "selected") {
+				const optionId = await deps.askQuestion?.(question, conversation.signal);
+				if (optionId !== undefined) response = { outcome: { outcome: "selected", optionId } };
 			}
-			if (outcome.response.outcome.outcome !== "selected") conversation.refusedCall = true;
-			return outcome.response;
+			if (question) {
+				const answer = response.outcome.outcome === "selected" ? response.outcome.optionId : undefined;
+				if (answer === undefined) conversation.askedQuestion = true;
+				deps.onQuestion?.(answer === undefined ? question : { ...question, answer }, cwd);
+			}
+			if (response.outcome.outcome !== "selected") conversation.refusedCall = true;
+			return response;
 		},
 		...(fileHandlers ? { fileHandlers } : {}),
 		...(mcpServers?.length ? { mcpServers } : {}),
@@ -1094,6 +1112,7 @@ export function createAcpStream(
 			}
 			if (conversation) {
 				conversation.writer = writer;
+				conversation.signal = options.signal;
 				if (conversation.idleTimer) clearTimeout(conversation.idleTimer);
 				conversation.idleTimer = undefined;
 				blocks = promptBlocks(

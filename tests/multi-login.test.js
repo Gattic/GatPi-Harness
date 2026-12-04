@@ -269,6 +269,105 @@ async function assertAnthropicHandshake(provider) {
   }
 }
 
+// An ACP server that asks the person which package manager to use, and
+// continues its turn with the answer or ends it when the question is declined.
+const MOCK_ACP_QUESTION_SERVER = String.raw`#!/usr/bin/env node
+const fs = require("node:fs");
+const readline = require("node:readline");
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+let promptId;
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.id !== undefined && message.method === undefined) {
+    fs.appendFileSync(process.env.ACP_MOCK_LOG, JSON.stringify(message.result) + "\n");
+    const selected = message.result.outcome.outcome === "selected";
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: selected ? "end_turn" : "cancelled", usage } });
+    return;
+  }
+  const reply = (result) => send({ jsonrpc: "2.0", id: message.id, result });
+  if (message.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: {} });
+  else if (message.method === "session/new") reply({ sessionId: "session-1", configOptions: [] });
+  else if (message.method === "session/set_model") reply({});
+  else if (message.method === "session/prompt") {
+    promptId = message.id;
+    send({
+      jsonrpc: "2.0",
+      id: 9001,
+      method: "session/request_permission",
+      params: {
+        sessionId: "session-1",
+        toolCall: { toolCallId: "interaction_0f1e2d3c", title: "Which package manager should I use?", rawInput: {} },
+        options: [
+          { optionId: "npm", name: "npm", kind: "allow_once" },
+          { optionId: "pnpm", name: "pnpm", kind: "allow_once" },
+        ],
+      },
+    });
+  } else if (message.id !== undefined) {
+    send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } });
+  }
+});
+`;
+
+// The extension asks the person an ACP question through the live session's UI
+// and answers the server with the option they chose; without a UI the question
+// is declined. Either way the transcript keeps it.
+async function acpQuestionTests(extension, acpProvider, questionRenderer) {
+  const root = tmpFixture("multi-login-acp-question-");
+  const server = path.join(root, "acp-server");
+  fs.writeFileSync(server, MOCK_ACP_QUESTION_SERVER, { mode: 0o755 });
+  fs.mkdirSync(path.join(root, "gemini", "antigravity-acp"), { recursive: true });
+  fs.writeFileSync(path.join(root, "gemini", "antigravity-acp", "acp_token.json"), JSON.stringify({ refresh_token: "fixture" }));
+  const log = path.join(root, "server.log");
+  const saved = { AGY_ACP_BIN: process.env.AGY_ACP_BIN, GEMINI_HOME: process.env.GEMINI_HOME, ACP_MOCK_LOG: process.env.ACP_MOCK_LOG };
+  Object.assign(process.env, { AGY_ACP_BIN: server, GEMINI_HOME: path.join(root, "gemini"), ACP_MOCK_LOG: log });
+  const neon = acpProvider.getModels().find((candidate) => candidate.id === "gemini-4-neon");
+  async function turn(ctx) {
+    const cwd = tmpFixture("multi-login-acp-cwd-");
+    await extension.handlers.get("session_start")({ reason: "reload" }, { ...ctx, cwd, isProjectTrusted: () => false });
+    const context = { systemPrompt: "Be helpful", messages: [{ role: "user", content: "Set up the repo" }] };
+    const events = [];
+    for await (const event of acpProvider.streamSimple(neon, context, { cwd })) events.push(event);
+    const responses = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    return { events, response: responses.at(-1), entry: extension.entries.at(-1) };
+  }
+  try {
+    const selects = [];
+    const answered = await turn({
+      hasUI: true,
+      ui: {
+        notify: () => assert.fail("a question is not a refusal"),
+        select: async (title, labels, options) => {
+          selects.push({ title, labels, options });
+          return "pnpm";
+        },
+      },
+    });
+    assert.equal(selects.length, 1, "the question is put to the person");
+    assert.match(selects[0].title, /^Which package manager should I use\?/u);
+    assert.deepEqual(selects[0].labels, ["npm", "pnpm"], "the person sees the server's options");
+    assert.deepEqual(answered.response.outcome, { outcome: "selected", optionId: "pnpm" }, "the chosen option is the answer");
+    assert.equal(answered.events.at(-1).type, "done", "the turn continues to its end");
+    assert.equal(answered.entry.type, "acp-question");
+    assert.equal(answered.entry.data.answer, "pnpm", "the transcript keeps the answer");
+    const drawn = questionRenderer({ data: answered.entry.data }, {}, { fg: (_color, text) => text }).render(120).join("\n");
+    assert.match(drawn, /→ pnpm/u);
+    assert.match(drawn, /Answered\./u);
+
+    const headless = await turn({ hasUI: false, ui: { select: () => assert.fail("no UI to ask in") } });
+    assert.deepEqual(headless.response.outcome, { outcome: "cancelled" }, "without a UI the question is declined");
+    assert.equal(headless.events.at(-1).message.stopReason, "stop", "and the turn ends instead of failing");
+    assert.equal(headless.entry.data.answer, undefined);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await extension.handlers.get("session_shutdown")();
+  }
+}
+
 const originalFetch = globalThis.fetch;
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 globalThis.fetch = async () => { throw new Error("multi-login test attempted an unmocked network request"); };
@@ -359,6 +458,7 @@ globalThis.fetch = async () => { throw new Error("multi-login test attempted an 
   assert.match(drawn, /npm/u);
   assert.match(drawn, /reply in your next message/u);
   assert.equal(questionRenderer({ data: {} }, {}, { fg: (_color, text) => text }), undefined, "an empty entry draws nothing");
+  await acpQuestionTests(initial, acpProvider, questionRenderer);
   const anthropicProviders = providers.filter((provider) => provider.id === "anthropic" || provider.id.startsWith("anthropic-account-"));
   for (const provider of anthropicProviders) await assertAnthropicHandshake(provider);
 

@@ -2356,7 +2356,8 @@ async function sessionContinuityTests() {
 }
 
 // A server that asks the person a question instead of asking permission for a
-// call, and ends its turn when the question is declined.
+// call. It continues its turn with an answer and ends it when the question is
+// declined.
 const MOCK_QUESTION_SERVER = String.raw`
 const fs = require("node:fs");
 const readline = require("node:readline");
@@ -2372,12 +2373,17 @@ rl.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.id !== undefined && message.method === undefined) {
     log({ permissionResponse: message.result });
-    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Waiting for your answer." } });
+    const outcome = message.result && message.result.outcome;
+    const answered = outcome && outcome.outcome === "selected";
+    update({
+      sessionUpdate: "agent_message_chunk",
+      content: { type: "text", text: answered ? "Using " + outcome.optionId + "." : "Waiting for your answer." },
+    });
     send({
       jsonrpc: "2.0",
       id: promptId,
       result: {
-        stopReason: trustPrompt ? "end_turn" : "cancelled",
+        stopReason: answered ? "end_turn" : "cancelled",
         usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       },
     });
@@ -2454,9 +2460,11 @@ rl.on("line", (line) => {
 });
 `;
 
-// A question is the person's decision: Pi declines it, shows it in the
-// transcript, and ends the turn instead of failing it. A workspace-trust prompt
-// is answered from Pi's own trust decision, never with a standing grant.
+// A question is the person's decision: Pi asks them while the server waits and
+// sends their choice back, so the turn continues. A question nobody answers is
+// declined, kept in the transcript, and ends the turn instead of failing it. A
+// workspace-trust prompt is answered from Pi's own trust decision, never with a
+// standing grant, and is never put to the person.
 async function questionAuthorityTests() {
   const streamModule = await jiti.import(path.join(EXT, "stream.ts"));
   const modelsModule = await jiti.import(path.join(EXT, "models.ts"));
@@ -2470,6 +2478,8 @@ async function questionAuthorityTests() {
     fs.writeFileSync(mockPath, MOCK_QUESTION_SERVER);
     const logPath = path.join(dir, "mock.log");
     const asked = [];
+    const prompted = [];
+    const controller = new AbortController();
     const gate = createAcpPermissionGate({
       cwd: dir,
       getContext: () => ({ isProjectTrusted: () => options.trusted === true }),
@@ -2477,7 +2487,7 @@ async function questionAuthorityTests() {
     const stream = streamModule.createAcpStream(
       neon,
       { systemPrompt: "Be helpful", messages: [{ role: "user", content: "Set up the repo" }] },
-      { cwd: dir },
+      { cwd: dir, signal: controller.signal },
       {
         resolveRuntime: async () => ({ command: process.execPath, args: [mockPath], source: "env" }),
         createClient: (clientOptions) =>
@@ -2494,19 +2504,84 @@ async function questionAuthorityTests() {
           }),
         cwd: dir,
         permission: (request) => gate.request(request),
+        ...(options.answer
+          ? {
+              askQuestion: (question, signal) => {
+                prompted.push({ question, signal });
+                return options.answer(signal, controller);
+              },
+            }
+          : {}),
         onQuestion: (question) => asked.push(question),
       },
     );
     const events = [];
     for await (const event of stream) events.push(event);
-    const log = fs
-      .readFileSync(logPath, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    return { events, asked, log };
+    // A question withdrawn by an abort settles after the turn's last event, and
+    // an aborted turn can stop the server before it hears any answer.
+    await new Promise((resolve) => setImmediate(resolve));
+    const log = fs.existsSync(logPath)
+      ? fs
+          .readFileSync(logPath, "utf8")
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      : [];
+    return { events, asked, prompted, log };
   }
 
+  // The person picks an option: the server gets it and the turn continues.
+  const answered = await ask({ answer: async () => "pnpm" });
+  assert.equal(answered.prompted.length, 1, "the question is put to the person");
+  assert.equal(answered.prompted[0].question.text, "Which package manager should I use?");
+  assert.deepEqual(answered.prompted[0].question.options.map((option) => option.id), ["npm", "pnpm"]);
+  assert(answered.prompted[0].signal instanceof AbortSignal, "the question is bound to the turn's signal");
+  assert.deepEqual(
+    answered.log.find((entry) => entry.permissionResponse).permissionResponse.outcome,
+    { outcome: "selected", optionId: "pnpm" },
+    "the person's choice is the server's answer",
+  );
+  assert.equal(answered.asked.length, 1, "an answered question stays in the transcript");
+  assert.equal(answered.asked[0].answer, "pnpm", "with the option the person chose");
+  assert.equal(answered.events.at(-1).type, "done");
+  assert.equal(answered.events.at(-1).message.stopReason, "stop");
+  assert(
+    answered.events.some((event) => event.type === "text_delta" && event.delta === "Using pnpm."),
+    "the server continues its turn with the answer",
+  );
+
+  // Esc (or no UI) leaves the question unanswered: it is declined and the turn ends.
+  const escaped = await ask({ answer: async () => undefined });
+  assert.equal(escaped.prompted.length, 1);
+  assert.equal(
+    escaped.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.outcome,
+    "cancelled",
+  );
+  assert.equal(escaped.asked[0].answer, undefined, "a declined question has no answer");
+  assert.equal(escaped.events.at(-1).message.stopReason, "stop", "a declined question ends the turn, not fails it");
+
+  // Aborting the turn withdraws the question.
+  const aborted = await ask({
+    answer: (signal, controller) =>
+      new Promise((resolve) => {
+        signal.addEventListener("abort", () => resolve(undefined), { once: true });
+        controller.abort();
+      }),
+  });
+  assert.equal(aborted.prompted[0].signal.aborted, true, "the dialog sees the turn's abort");
+  assert.equal(aborted.events.at(-1).type, "error");
+  assert.equal(aborted.events.at(-1).reason, "aborted");
+  assert.equal(aborted.asked[0].answer, undefined, "a withdrawn question has no answer");
+
+  // A trust prompt is Pi's decision, never the person's.
+  const trustAsked = await ask({ trustPrompt: true, trusted: false, answer: async () => assert.fail("asked") });
+  assert.equal(trustAsked.prompted.length, 0, "a trust prompt is not put to the person");
+  assert.equal(
+    trustAsked.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.outcome,
+    "cancelled",
+  );
+
+  // Without a way to ask the person, the question is declined.
   const declined = await ask();
   assert.equal(
     declined.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.outcome,

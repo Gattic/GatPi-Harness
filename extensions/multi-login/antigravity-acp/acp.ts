@@ -155,9 +155,9 @@ export type AcpPermissionResponse =
 
 /**
  * Something the server asks the person instead of asking permission for an
- * action: a workspace-trust prompt, a plan approval, a free-form question.
- * Pi cannot render a dialog while the server waits inside a streaming turn, so
- * the request is declined and the question is shown in the transcript.
+ * action: a workspace-trust prompt, a plan approval, a multiple-choice question.
+ * Pi asks the person while the server waits; a question nobody answers is
+ * declined, which ends the server's turn.
  */
 export interface AcpQuestion {
 	text: string;
@@ -165,6 +165,8 @@ export interface AcpQuestion {
 	/** The question is a workspace-trust decision, which Pi's own trust answers. */
 	trust: boolean;
 	options: Array<{ id: string; name: string }>;
+	/** The id of the option chosen, when the question was answered. */
+	answer?: string;
 }
 
 /** Pi's answer to one permission request, plus what it could not decide. */
