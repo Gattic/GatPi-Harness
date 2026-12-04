@@ -151,8 +151,8 @@ assert.deepEqual(runtimeInvalid.posture.declared, {});
 assert.equal(runtimeInvalid.rollout.effectiveStage, "M0", "an invalid declaration falls back to environment precedence");
 
 // The advisory skill pilot is stage-gated by its own env copy. Passing the raw
-// process env made it resolve M0 while the declared posture said M1, so the
-// pilot could never run at the stage the operator actually authorized.
+// process env made it resolve M0 while the declared posture consented to
+// memory, so the pilot could never run at the stage the operator authorized.
 const pilotCwd = tmpFixture("memory-posture-pilot-");
 try {
   const bareEnv = { ...staleEnv };
@@ -160,7 +160,8 @@ try {
   delete bareEnv.PI_PROJECT_MEMORY_AUTOMATIC; delete bareEnv.PI_PROJECT_MEMORY_AUTO_SAVE;
   delete bareEnv.PI_PROJECT_MEMORY_POSTURE;
   const boundary = createPiIntegrationBoundary({ cwd: pilotCwd, env: bareEnv, pilots: { enabled: true, cwd: pilotCwd } });
-  assert.equal(boundary.skillPilot.env.PI_PROJECT_MEMORY_STAGE, "M1", "the pilot must see the resolved posture, not the raw environment");
+  const recorded = readProjectMemoryPosture({ root: path.join(__dirname, "..") });
+  assert.equal(boundary.skillPilot.env.PI_PROJECT_MEMORY_STAGE, recorded.overrides.PI_PROJECT_MEMORY_STAGE, "the pilot must see the resolved posture, not the raw environment");
   assert.equal(boundary.skillPilot.env.PI_PROJECT_MEMORY_AUTO_SAVE, "1");
   const envPrecedence = createPiIntegrationBoundary({ cwd: pilotCwd, env: { ...bareEnv, PI_PROJECT_MEMORY_POSTURE: "env" }, pilots: { enabled: true, cwd: pilotCwd } });
   assert.equal(envPrecedence.skillPilot.env.PI_PROJECT_MEMORY_STAGE, undefined, "PI_PROJECT_MEMORY_POSTURE=env still restores environment precedence");

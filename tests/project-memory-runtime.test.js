@@ -13,8 +13,9 @@ const evidence = { schemaVersion: 1, generatedAt: new Date().toISOString(), deci
 // These fixtures exercise scorecard/manual authority, independently of the
 // operator automatic defaults covered by project-memory-automatic.test.js.
 // PI_PROJECT_MEMORY_POSTURE=env keeps this fixture on environment precedence so
-// the repository's declared posture does not leak into the authority assertions.
-const env = { ...process.env, PI_PROJECT_MEMORY_POSTURE: "env", PI_OBSIDIAN_VAULT: vault, PI_OBSIDIAN_ALLOW_OUTSIDE: "1", PI_PROJECT_MEMORY_STAGE: "M5", PI_PROJECT_MEMORY_AUTO_SAVE: "1", PI_PROJECT_MEMORY_AUTOMATIC: "0" };
+// the repository's declared posture does not leak into the authority assertions,
+// and the private agent dir keeps the operator's suite records out of them.
+const env = { ...process.env, PI_CODING_AGENT_DIR: path.join(tmp, "agent"), PI_PROJECT_MEMORY_POSTURE: "env", PI_OBSIDIAN_VAULT: vault, PI_OBSIDIAN_ALLOW_OUTSIDE: "1", PI_PROJECT_MEMORY_STAGE: "M5", PI_PROJECT_MEMORY_WRITES: "0", PI_PROJECT_MEMORY_AUTO_SAVE: "1", PI_PROJECT_MEMORY_AUTOMATIC: "0" };
 function write(card) { fs.writeFileSync(path.join(scoreDir, "scorecard.json"), `${JSON.stringify(card)}\n`, { mode: 0o600 }); }
 write({ ...evidence, source: { revision: "stale", configHash: "sha256:deadbeef" } });
 const stale = projectMemoryRuntimeConfig(cwd, env); assert.equal(stale.scorecard.fresh, false); assert.equal(stale.rollout.effectiveStage, "M0"); assert.equal(stale.rollout.controls.automaticVerifiedUpserts, false); assert(stale.scorecard.freshnessReasons.includes("source-revision-mismatch")); assert(stale.scorecard.freshnessReasons.includes("config-hash-mismatch")); assert.equal(stale.selection.source, "configured"); assert.equal(stale.readiness.projectMemoryReads.ready, true); assert.equal(stale.readiness.projectMemoryExplicitWrites.ready, false); assert.equal(stale.readiness.automaticBehaviorAuthorized.ready, false);
@@ -48,7 +49,8 @@ assert.equal(synthetic.scores.retrievalPrecisionAt5.gateEligible, undefined, "a 
 write(synthetic);
 const syntheticRuntime = projectMemoryRuntimeConfig(cwd, { ...env, PI_PROJECT_MEMORY_STAGE: "M2", PI_PROJECT_MEMORY_WRITES: "1" });
 assert.equal(syntheticRuntime.scorecard.fresh, true);
-assert.equal(syntheticRuntime.rollout.effectiveStage, "M0", "fresh synthetic metrics cannot authorize M1 or M2");
+assert.equal(syntheticRuntime.rollout.effectiveStage, "M1", "consent grants M1; fresh synthetic metrics cannot authorize M2");
+assert.equal(syntheticRuntime.rollout.passiveEligibleStage, "M0");
 assert.equal(syntheticRuntime.rollout.promotionBlocked, true);
 assert.equal(syntheticRuntime.rollout.controls.taskRecall, false);
 assert.equal(projectMemoryRuntimeConfig(cwd, { ...env, PI_PROJECT_MEMORY_STAGE: undefined }).rollout.effectiveStage, "M0", "the scorecard's default stage is preserved");
@@ -61,9 +63,8 @@ for (const qualification of [undefined, {}, { reviewedGoldQualified: false }, { 
     const denied = projectMemoryRuntimeConfig(cwd, { ...env, PI_PROJECT_MEMORY_STAGE: stage, PI_PROJECT_MEMORY_WRITES: "1" });
     assert.equal(denied.scorecard.fresh, true);
     assert.equal(denied.rollout.passiveEligibleStage, "M0");
-    assert.equal(denied.rollout.effectiveStage, "M0");
+    assert.equal(denied.rollout.effectiveStage, "M1", "the ceiling keeps consented M1 and nothing more");
     assert.equal(denied.rollout.promotionBlocked, true);
-    assert.equal(denied.readiness.automaticBehaviorAuthorized.ready, false);
     for (const control of ["taskRecall", "candidateCapture", "reviewQueueWrites", "hermesCuration", "automaticVerifiedUpserts"]) {
       assert.equal(denied.rollout.controls[control], false, `${stage} cannot grant ${control} without reviewed gold`);
     }
@@ -78,7 +79,7 @@ assert.equal(projectMemoryRuntimeConfig(cwd, env).rollout.effectiveStage, "M0", 
 
 write({ ...evidence, generatedAt: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() }); const expired = projectMemoryRuntimeConfig(cwd, env); assert.equal(expired.scorecard.fresh, false); assert(expired.scorecard.freshnessReasons.includes("scorecard-expired")); assert.equal(expired.rollout.effectiveStage, "M0");
 // Explicit manual M1 is separate from (and never repairs) stale field evidence.
-const manualEnv = { ...env, PI_PROJECT_MEMORY_STAGE: "M1", PI_PROJECT_MEMORY_WRITES: "1" };
+const manualEnv = { ...env, PI_PROJECT_MEMORY_STAGE: "M1", PI_PROJECT_MEMORY_WRITES: "1", PI_PROJECT_MEMORY_AUTO_SAVE: "0" };
 const manual = projectMemoryRuntimeConfig(cwd, manualEnv);
 assert.equal(manual.scorecard.fresh, false);
 assert.equal(manual.rollout.passiveEligibleStage, "M0");
@@ -89,10 +90,13 @@ assert.equal(manual.readiness.automaticBehaviorAuthorized.ready, false);
 for (const control of ["taskRecall", "automaticCapture", "candidateCapture", "reviewQueueWrites", "hermesCuration", "automaticVerifiedUpserts", "cognitiveConsolidation", "retentionApply"]) {
   assert.equal(manual.rollout.controls[control], false, `manual M1 does not grant ${control}`);
 }
+for (const stage of ["M2", "M5"]) {
+  const ceiling = projectMemoryRuntimeConfig(cwd, { ...manualEnv, PI_PROJECT_MEMORY_STAGE: stage });
+  assert.equal(ceiling.rollout.effectiveStage, "M1", `a ${stage} ceiling keeps the consented M1`);
+  assert.equal(ceiling.adapter.writeEnabled, true);
+}
 for (const override of [
   { PI_PROJECT_MEMORY_STAGE: "M0" },
-  { PI_PROJECT_MEMORY_STAGE: "M2" },
-  { PI_PROJECT_MEMORY_STAGE: "M5" },
   { PI_PROJECT_MEMORY_WRITES: undefined },
   { PI_PROJECT_MEMORY_WRITES: "true" },
   { PI_PROJECT_MEMORY_WRITES: "0" },

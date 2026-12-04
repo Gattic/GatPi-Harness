@@ -57,7 +57,6 @@ const { classifyRoleTerminal, determineRoleRunEligibility } = require(join(LIB_R
 const { runtimeSourceFingerprint } = require(join(LIB_ROOT, "src", "runtime-source-fingerprint.js"));
 const { SUBAGENT_EFFORT_LEVELS, THINKING_LEVELS } = require(join(LIB_ROOT, "src", "role-contracts.js"));
 const { diagnosticTextMetadata } = require(join(LIB_ROOT, "src", "managed-state-sanitizer.js"));
-const { recallTelemetryPayload } = require(join(LIB_ROOT, "src", "project-memory-recall.js"));
 // Role runs record the harness runtime that executed them, which is not the
 // session project: hashing process.cwd() gave every non-harness project the
 // empty-input hash. scripts/audit-role-runtime.js binds evidence to this root.
@@ -1981,13 +1980,14 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
     runtime.lastInjectedContext = context;
     if (inject && scaffoldMode === "full") runtime.fullScaffoldInjected = true;
     runtime.telemetry?.contextInjection(inject ? inject.length : 0, reason, Boolean(inject), context.length, contextSessionKind(ctx), runtimeSessionToken(runtime, ctx));
-    // Recall quality is a rollout gate input, so it is reported with the payload
-    // shape the gate evaluator reads. `injected` distinguishes shadow recall
-    // (measured, not shown) from recall that actually reached the context.
+    // Recall quality is a rollout gate input: the project-memory adapter records
+    // it in the gate log and returns the same payload for the trace. `injected`
+    // distinguishes shadow recall (measured, not shown) from recall that
+    // actually reached the context.
     if (projectMemoryRecallRuns) {
       try {
         const recallInjected = Boolean(projectMemoryRecallEnabled && inject && projectMemoryRecall?.items?.length && inject.includes("[L1:project-memory]"));
-        pi.events?.emit?.("code-context:retrieval", recallTelemetryPayload(projectMemoryRecall, { injected: recallInjected }));
+        pi.events?.emit?.("code-context:retrieval", runtime.boundary.projectMemory.recordRecall(projectMemoryRecall, { injected: recallInjected }));
       } catch {}
     }
     if (inject?.includes("[L2:skills]")) {

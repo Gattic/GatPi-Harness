@@ -48,6 +48,9 @@ function deriveCorrectionCandidate(input = {}) {
   const evidenceIds = [...new Set(input.evidenceIds || [])].filter((value) => /^[A-Za-z0-9_.:+-]{1,160}$/.test(String(value))).slice(0, 64);
   return { ok: true, outcome: "candidate", sourceHash: `sha256:${sourceHash}`, candidate: { kind, title: `Correction: ${statement.split(/[.!?\n]/)[0].slice(0, 120)}`, content: statement, verification: "unverified", sourceFingerprints, evidenceIds, expiresAt: input.expiresAt || null } };
 }
+function classifierInput(entry) {
+  return [entry.id ?? null, entry.type ?? null, entry.verification ?? null, entry.tags || [], entry.provenance?.source ?? null, entry.title ?? null, entry.content ?? null, entry.expiresAt ?? null, entry.evidenceIds || [], entry.supersedes || [], entry.contradicts || []];
+}
 function classifyCognitiveCandidate(entry) {
   const tags = new Set((entry.tags || []).map((tag) => normalizeKey(tag))); const source = entry.provenance?.source || "unknown";
   if (FORBIDDEN_SOURCES.has(source)) return { eligible: false, reason: "transient" };
@@ -109,7 +112,11 @@ class ProjectMemoryCandidatePipeline {
       // fingerprint a later candidate-capture stage needs to promote it.
       const promotionAuthority = Boolean(this.rollout.controls.candidateCapture);
       const seenSet = promotionAuthority ? this.seen : this.diagnosticSeen;
-      const reasonCounts = {}; const candidateHashes = []; const observed = entries.slice(Math.max(0, entries.length - this.maxScan)); let alreadySeen = 0;
+      const reasonCounts = {}; const candidateHashes = []; const eligibleHashes = []; const observed = entries.slice(Math.max(0, entries.length - this.maxScan)); let alreadySeen = 0;
+      // The preview is a function of its input: the same observed entries must
+      // yield the same eligible set. The curation gate checks that determinism,
+      // so the fingerprint covers every field the classifiers read.
+      const inputFingerprint = `sha256:${sha256(JSON.stringify(observed.map(classifierInput)))}`;
       for (const entry of observed) {
         const classified = classifyCognitiveCandidate(entry);
         const policy = classified.eligible ? classifyProjectMemoryCandidate(classified.candidate, { automatic: true }) : null;
@@ -117,6 +124,7 @@ class ProjectMemoryCandidatePipeline {
         reasonCounts[reason] = (reasonCounts[reason] || 0) + 1;
         if (classified.eligible && policy?.action === "save") {
           const fingerprint = metadata(classified.candidate, reason).fingerprint;
+          eligibleHashes.push(fingerprint);
           // Repeats are counted without consuming the new-candidate budget, so a
           // durable candidate later in the scan is never starved by older ones.
           if (this.seen.has(fingerprint) || this.diagnosticSeen.has(fingerprint)) { alreadySeen += 1; continue; }
@@ -126,14 +134,11 @@ class ProjectMemoryCandidatePipeline {
         }
       }
       if (candidateHashes.length > 0) this.persist({ lastDiagnosticSettle: { at: new Date(this.clock()).toISOString(), newCandidates: candidateHashes.length, alreadySeen } });
-      this.diagnostic({ kind: "settle", scanned: observed.length, truncated: entries.length > observed.length, candidateHashes, alreadySeen, reasonCounts, vaultReady: this.projectMemory?.enabled === true, diagnosticOnly: !this.rollout.controls.candidateCapture });
+      this.diagnostic({ kind: "settle", scanned: observed.length, truncated: entries.length > observed.length, inputFingerprint, eligibleHashes: [...new Set(eligibleHashes)].sort(), candidateHashes, alreadySeen, reasonCounts, vaultReady: this.projectMemory?.enabled === true, diagnosticOnly: !this.rollout.controls.candidateCapture });
     }
-    // Shadow proposals run from M1 as measurement only, so SD can accrue before
-    // M3 authorizes candidate capture. `consider` stays on the shadow path
-    // (apply and queueReview are false until those controls exist), so nothing
-    // is written to the vault and no review row is queued.
-    const proposalsAuthorized = Boolean(this.rollout?.controls?.candidateCapture || this.rollout?.controls?.shadowCandidates);
-    if (!proposalsAuthorized || !this.projectMemory?.enabled) return { enabled: false, considered: 0, decisions: [], pendingExplicit: this.pendingExplicit.length };
+    // Below M5 `consider` stays on the shadow or review path (apply is false),
+    // so nothing is written to the vault.
+    if (!this.rollout?.controls?.candidateCapture || !this.projectMemory?.enabled) return { enabled: false, considered: 0, decisions: [], pendingExplicit: this.pendingExplicit.length };
     const decisions = []; let considered = 0;
     for (const entry of entries) {
       if (considered >= this.maxPerSettle) break; const classified = classifyCognitiveCandidate(entry); if (!classified.eligible) continue;

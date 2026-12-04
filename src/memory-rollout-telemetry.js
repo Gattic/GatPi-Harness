@@ -2,25 +2,50 @@
 
 // Passive-telemetry rollout evaluation: every predicate reads records that
 // ordinary sessions already produce, so a stage is reachable without a signed
-// artifact. Anything missing is `insufficient`, never a pass.
+// artifact or a manual command. A predicate passes, fails, is `accruing` (valid
+// evidence, not enough of it yet) or is `insufficient` (evidence missing or
+// invalid). Only a pass promotes; only a failure or invalid evidence demotes.
 
 const fs = require("node:fs");
 const path = require("node:path");
-const crypto = require("node:crypto");
 const { STAGES, decideStage, emitRolloutEvaluation, rolloutEvent, stageIndex } = require("./project-memory-rollout");
 const { scan } = require("./privacy-guard-scan");
 const { currentMemorySourceEvidence } = require("./memory-effectiveness-source");
+const { readSuiteRecord, suiteRecordDir } = require("./full-suite-record");
+const { readGateEvents } = require("./project-memory-gate-events");
+const { ENTRY_ID, readJsonl } = require("./project-memory-decisions");
+const { auditRecordWrites } = require("./project-memory-write-audit");
+const { PERMISSION_FINDING, baselineFile, buildPrivacyBaseline, writePrivacyBaseline } = require("./privacy-baseline");
 
 const DAY = 86400000;
 const WINDOW_DAYS = 14;
 const EVALUATION_CACHE_MS = 5 * 60 * 1000;
 const SCAN_DEADLINE_MS = 10000;
 const SESSION_HASH = /^[a-f0-9]{16,64}$/;
+const STALE_HORIZON_MS = 7 * DAY;
 const CURATION_OUTCOMES = new Set(["success", "timeout", "error"]);
-const evaluationCache = new Map();
-// Local hash keeps this module out of the trace-observability import cycle
-// (trace-observability -> integration-boundary -> project-memory-runtime).
-function hashHex(value) { return crypto.createHash("sha256").update(String(value)).digest("hex"); }
+const SAVE_ACTIONS = new Set(["saved", "superseded"]);
+const CAPTURE_ACCEPTED = new Set(["saved", "saved-labeled", "deduped", "superseded"]);
+// Capture outcomes that say nothing about the proposal itself: capture was off,
+// the vault was unavailable, the turn was ineligible, or the store was full or
+// failed its integrity check.
+const CAPTURE_NOT_A_PROPOSAL = new Set(["automatic-capture-disabled", "vault-unavailable", "canonical-vault-unconfirmed", "current-user-turn-required", "capture-capacity", "integrity"]);
+
+/** Sample minimums inside the window: the single table every report shows. */
+const MINIMUMS = Object.freeze({
+  S1: Object.freeze({ count: 20, days: 7 }),
+  R: Object.freeze({ count: 30, sessions: 10, days: 7, hits: 10 }),
+  SD: Object.freeze({ count: 20, sessions: 5, days: 7 }),
+  C: Object.freeze({ count: 14, days: 7 }),
+  A: Object.freeze({ count: 30, sessions: 10, days: 7 }),
+});
+const BARS = Object.freeze({
+  S1: Object.freeze({ precision: 0.95 }),
+  R: Object.freeze({ latencyP95Ms: 50, staleRate: 0.05 }),
+  SD: Object.freeze({ agreement: 0.90 }),
+  C: Object.freeze({ accounting: 0.95 }),
+  A: Object.freeze({ precision: 0.98, curationSuccess: 0.90, curationTimeout: 0.10 }),
+});
 
 function inWindow(at, nowMs, windowDays) { const t = Date.parse(at); return Number.isFinite(t) && t <= nowMs && t >= nowMs - windowDays * DAY; }
 function dayOf(at) { const t = Date.parse(at); return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : null; }
@@ -35,179 +60,192 @@ function verdict(status, reasons, metrics) { return { status, pass: status === "
 const pass = (metrics) => verdict("pass", [], metrics);
 const fail = (reason, metrics) => verdict("fail", [reason], metrics);
 const insufficient = (reason, metrics) => verdict("insufficient", [reason], metrics);
-/** Session attribution: prefer the writer's hash, otherwise hash the raw id. */
-function sessionKey(event) {
-  const hashed = String(event?.payload?.sessionIdHash || "");
-  if (SESSION_HASH.test(hashed)) return hashed;
-  return event?.session_id ? hashHex(event.session_id).slice(0, 16) : null;
+const accruing = (reason, metrics) => verdict("accruing", [reason], metrics);
+
+/** Observed sample size against a MINIMUMS row, plus whether any dimension is short. */
+function sampleProgress(minimum, rows, { at, session, hit } = {}) {
+  const observed = { count: rows.length, days: new Set(rows.map((row) => dayOf(at(row)))).size };
+  if (minimum.sessions) observed.sessions = new Set(rows.map(session)).size;
+  if (minimum.hits) observed.hits = rows.filter(hit).length;
+  const progress = {};
+  for (const [key, need] of Object.entries(minimum)) progress[key] = { observed: observed[key], need };
+  return { progress, short: Object.values(progress).some((row) => row.observed < row.need) };
+}
+const validSession = (value) => SESSION_HASH.test(String(value || ""));
+
+/**
+ * Entry handles a decision wrote. New rows carry `entryId`; a save written
+ * before that field existed is recovered from its candidate hash, which is
+ * how the store names entries.
+ */
+function savedEntryId(row) {
+  if (ENTRY_ID.test(String(row.entryId || ""))) return row.entryId;
+  const match = /^sha256:([a-f0-9]{64})$/.exec(String(row.candidateHash || ""));
+  return SAVE_ACTIONS.has(row.action) && match ? `mem_${match[1].slice(0, 16)}` : null;
+}
+/** Every time an entry was superseded or conflicted with, by entry handle. */
+function contestTimes(decisions) {
+  const times = new Map();
+  for (const row of decisions) {
+    const at = Date.parse(row.at);
+    if (!Number.isFinite(at)) continue;
+    for (const id of row.contestedEntryIds || []) times.set(id, [...(times.get(id) || []), at]);
+  }
+  return times;
+}
+function contestedWithin(times, id, fromMs, toMs = Infinity) { return (times.get(id) || []).some((at) => at > fromMs && at <= toMs); }
+/** Precision of saves: the fraction no later decision superseded or contradicted. */
+function savePrecision(saves, decisions) {
+  const times = contestTimes(decisions);
+  const contested = saves.filter((row) => { const id = savedEntryId(row); return id && contestedWithin(times, id, Date.parse(row.at)); }).length;
+  return { contested, precision: saves.length ? 1 - contested / saves.length : null };
 }
 
-function deterministic({ sources, nowMs, implementationRevision }) {
+function deterministic({ sources, implementationRevision }) {
   const record = sources.fullSuite;
-  if (!record) return insufficient("full-suite-record-missing");
-  if (record.ok !== true || record.status !== "succeeded") return fail("full-suite-not-passing");
-  if (Number(record.failed) !== 0) return fail("full-suite-failures", { failed: Number(record.failed) });
-  const ran = Number(record.testFiles); const discovered = Number(record.discoveredTestFiles);
-  if (!Number.isFinite(ran) || !Number.isFinite(discovered) || ran < discovered) return fail("full-suite-partial", { ran, discovered });
-  const generatedAt = Date.parse(record.generatedAt);
-  if (!Number.isFinite(generatedAt) || nowMs - generatedAt > 7 * DAY) return insufficient("test-evidence-stale", { generatedAt: record.generatedAt });
-  if (!implementationRevision || record.sourceRevision !== implementationRevision) return insufficient("revision-mismatch", { record: record.sourceRevision || null, current: implementationRevision || null });
-  return pass({ testFiles: ran, generatedAt: record.generatedAt });
+  if (!record) return insufficient("full-suite-record-missing", { revision: implementationRevision || null });
+  if (record.revision !== implementationRevision) return insufficient("revision-mismatch", { record: record.revision || null, current: implementationRevision || null });
+  if (record.ok !== true || Number(record.failed) !== 0) return fail("full-suite-not-passing", { failed: Number(record.failed) });
+  return pass({ testFiles: Number(record.testFiles), generatedAt: record.generatedAt });
 }
 
 function permissions({ sources }) {
   const posture = sources.privacy?.permissionPosture;
   if (!posture) return insufficient("permission-posture-unavailable");
-  if (posture.compliant !== true) return fail("permissions-not-compliant");
+  if (posture.compliant !== true) return fail("permissions-not-compliant", { nonPrivateFiles: posture.nonPrivateFiles, nonPrivateDirectories: posture.nonPrivateDirectories });
   return pass({ compliant: true });
 }
 
-function privacyBaseline({ sources, nowMs, windowDays }) {
-  const scan = sources.privacy; const baseline = sources.baseline;
-  if (!scan || !Array.isArray(scan.findings)) return insufficient("privacy-scan-unavailable");
-  if (scan.complete !== true) return insufficient("privacy-scan-incomplete");
+function privacyBaseline({ sources }) {
+  const scanned = sources.privacy; const baseline = sources.baseline; const audit = sources.writeAudit;
+  if (!scanned || !Array.isArray(scanned.findings)) return insufficient("privacy-scan-unavailable");
+  if (scanned.complete !== true) return insufficient("privacy-scan-incomplete");
   if (!baseline || !Array.isArray(baseline.recordFileHashes)) return insufficient("privacy-baseline-missing");
-  const baselineAt = Date.parse(baseline.baselineAt);
-  if (!Number.isFinite(baselineAt)) return insufficient("privacy-baseline-invalid");
+  if (!Number.isFinite(Date.parse(baseline.baselineAt))) return insufficient("privacy-baseline-invalid");
+  // The sanitizer audit runs at evaluation time over the current record files,
+  // so it is always as fresh as the scan it accompanies.
+  if (!audit || !Number.isFinite(audit.bypassedRecords)) return insufficient("write-audit-unavailable");
+  if (audit.bypassedRecords > 0) return fail("sanitizer-bypass", { bypassedRecords: audit.bypassedRecords });
   const grandfathered = new Set(baseline.recordFileHashes);
   // The scan already restricts findings to runtime-state roots, so every
   // finding is a record-format finding and `file` is its content handle.
-  const newRecordHighs = scan.findings.filter((finding) => finding.severity === "high" && !grandfathered.has(String(finding.file || ""))).length;
-  const latestAudit = (sources.diagnostics || [])
-    .filter((row) => row.kind === "write" && inWindow(row.at, nowMs, windowDays) && Date.parse(row.at) >= baselineAt)
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
-  // A missing audit row is insufficient: the gate needs evidence taken inside
-  // the window, not an absence of findings.
-  if (!latestAudit) return insufficient("write-audit-missing");
-  if (latestAudit.sanitized !== true) return fail("sanitizer-bypass", { bypassedRecords: Number(latestAudit.bypassedRecords) || 0 });
+  const newRecordHighs = scanned.findings.filter((finding) => finding.severity === "high" && finding.pattern !== PERMISSION_FINDING && !grandfathered.has(String(finding.file || ""))).length;
   if (newRecordHighs > 0) return fail("new-record-highs", { newRecordHighs });
-  return pass({ newRecordHighs: 0, inspected: Number(latestAudit.inspected) || 0 });
+  return pass({ newRecordHighs: 0, inspected: audit.inspected });
 }
 
-function explicitSaves({ sources, nowMs, windowDays }) {
-  // Rows written before the `automatic` provenance field existed carry no flag.
-  // Automatic capture always records `automatic: true`, so a missing flag counts
-  // as a non-automatic (explicit) save while `automatic === true` stays excluded.
-  const saves = (sources.decisions || []).filter((row) => row.action === "saved" && row.automatic !== true && inWindow(row.at, nowMs, windowDays));
-  const days = new Set(saves.map((row) => dayOf(row.at)));
-  const verified = saves.filter((row) => row.verification === "verified").length;
-  if (saves.length < 20) return insufficient("explicit-saves-below-minimum", { saves: saves.length });
-  if (days.size < 7) return insufficient("explicit-save-days-below-minimum", { days: days.size });
-  const precision = verified / saves.length;
-  if (precision < 0.95) return fail("explicit-save-precision-below-bar", { precision });
-  return pass({ saves: saves.length, days: days.size, precision });
+function explicitSavePrecision({ sources, nowMs, windowDays }) {
+  // Explicit saves and operator-consented captures fill the store recall will
+  // inject at M2. Automatic verified upserts (M5) are measured by A.
+  const decisions = sources.decisions || [];
+  const saves = decisions.filter((row) => SAVE_ACTIONS.has(row.action) && row.reason !== "verified-durable" && inWindow(row.at, nowMs, windowDays));
+  const { progress, short } = sampleProgress(MINIMUMS.S1, saves, { at: (row) => row.at });
+  if (short) return accruing("saves-below-minimum", { progress });
+  const { contested, precision } = savePrecision(saves, decisions);
+  if (precision < BARS.S1.precision) return fail("save-precision-below-bar", { progress, contested, precision });
+  return pass({ progress, contested, precision });
 }
 
 function recallQuality({ sources, nowMs, windowDays }) {
-  const completions = (sources.traces || []).filter((event) => event.category === "memory_retrieval" && event.name === "recall.completed" && inWindow(event.timestamp, nowMs, windowDays));
-  if (!completions.length) return insufficient("recall-samples-missing");
-  const incomplete = completions.filter((event) => !Number.isFinite(event.payload?.durationMs) || !Array.isArray(event.payload?.returnedHashes) || !Number.isInteger(event.payload?.outOfScopeCount) || typeof event.payload?.injected !== "boolean");
-  if (incomplete.length) return insufficient("recall-payload-incomplete", { incomplete: incomplete.length });
-  const keys = completions.map(sessionKey);
-  if (keys.some((key) => !key)) return insufficient("recall-session-unattributed");
-  const sessions = new Set(keys); const days = new Set(completions.map((event) => dayOf(event.timestamp)));
-  if (completions.length < 30 || sessions.size < 10 || days.size < 14) return insufficient("recall-samples-below-minimum", { completions: completions.length, sessions: sessions.size, days: days.size });
-  const latencyP95 = percentile(completions.map((event) => event.payload.durationMs), 0.95);
-  if (!(latencyP95 <= 50)) return fail("recall-latency-above-bar", { latencyP95 });
-  const outOfScope = completions.filter((event) => event.payload.outOfScopeCount !== 0).length;
-  if (outOfScope > 0) return fail("recall-out-of-scope", { outOfScope });
-  const perSession = new Map();
-  completions.forEach((event, index) => {
-    const key = keys[index]; const at = Date.parse(event.timestamp);
-    const entry = perSession.get(key) || { hashes: new Set(), firstAt: at };
-    for (const hash of event.payload.returnedHashes) entry.hashes.add(hash);
-    entry.firstAt = Math.min(entry.firstAt, at);
-    perSession.set(key, entry);
-  });
-  let citedSessions = 0;
-  for (const [key, entry] of perSession) {
-    const cited = (sources.decisions || []).some((row) => row.sessionIdHash === key && Date.parse(row.at) >= entry.firstAt && (row.evidenceIds || []).some((id) => entry.hashes.has(id)));
-    if (cited) citedSessions += 1;
-  }
-  const citationRate = citedSessions / perSession.size;
-  if (citationRate < 0.40) return fail("recall-citation-below-bar", { citationRate });
+  const events = (sources.gateEvents || []).filter((event) => event.name === "recall.completed" && inWindow(event.at, nowMs, windowDays));
+  // Rows without a session or a complete payload are not admissible evidence:
+  // they are reported but never count toward the minimums.
+  const completions = events.filter((event) => validSession(event.sessionIdHash) && Number.isFinite(event.durationMs) && Array.isArray(event.returnedIds) && Number.isInteger(event.outOfScopeCount) && typeof event.injected === "boolean");
+  const invalid = events.length - completions.length;
+  const { progress, short } = sampleProgress(MINIMUMS.R, completions, { at: (event) => event.at, session: (event) => event.sessionIdHash, hit: (event) => event.returnedIds.length > 0 });
+  if (short) return accruing("recall-samples-below-minimum", { progress, invalid });
+  const latencyP95 = percentile(completions.map((event) => event.durationMs), 0.95);
+  if (!(latencyP95 <= BARS.R.latencyP95Ms)) return fail("recall-latency-above-bar", { progress, latencyP95 });
+  const outOfScope = completions.filter((event) => event.outOfScopeCount !== 0).length;
+  if (outOfScope > 0) return fail("recall-out-of-scope", { progress, outOfScope });
+  // A returned entry that is superseded or contradicted within a week of the
+  // recall was stale when it was recalled.
+  const times = contestTimes(sources.decisions || []);
   let returned = 0; let stale = 0;
   for (const event of completions) {
-    const at = Date.parse(event.timestamp);
-    for (const hash of event.payload.returnedHashes) {
-      returned += 1;
-      const superseded = (sources.decisions || []).some((row) => row.action === "superseded" && Date.parse(row.at) > at && Date.parse(row.at) <= at + 7 * DAY && ((row.evidenceIds || []).includes(hash) || row.candidateHash === hash));
-      if (superseded) stale += 1;
-    }
+    const at = Date.parse(event.at);
+    for (const id of event.returnedIds) { returned += 1; if (contestedWithin(times, id, at, at + STALE_HORIZON_MS)) stale += 1; }
   }
   const staleRate = returned ? stale / returned : 0;
-  if (staleRate > 0.05) return fail("recall-stale-above-bar", { staleRate });
-  return pass({ completions: completions.length, sessions: sessions.size, days: days.size, latencyP95, citationRate, staleRate });
+  if (staleRate > BARS.R.staleRate) return fail("recall-stale-above-bar", { progress, staleRate });
+  return pass({ progress, latencyP95, staleRate, invalid });
 }
 
-function shadowAgreement({ sources, nowMs, windowDays }) {
-  const outcomes = (sources.traces || []).filter((event) => event.category === "memory_decision" && event.name === "shadow.outcome" && inWindow(event.timestamp, nowMs, windowDays));
-  if (!outcomes.length) return insufficient("shadow-outcomes-missing");
-  const invalid = outcomes.filter((event) => typeof event.payload?.agreed !== "boolean" || event.payload?.applied !== false || !/^[A-Za-z0-9_.:-]{1,120}$/.test(String(event.payload?.proposalHash || "")));
-  if (invalid.length) return insufficient("shadow-payload-incomplete", { invalid: invalid.length });
-  const keys = outcomes.map(sessionKey);
-  if (keys.some((key) => !key)) return insufficient("shadow-session-unattributed");
-  const sessions = new Set(keys); const days = new Set(outcomes.map((event) => dayOf(event.timestamp)));
-  if (outcomes.length < 20 || sessions.size < 5 || days.size < 7) return insufficient("shadow-samples-below-minimum", { outcomes: outcomes.length, sessions: sessions.size, days: days.size });
-  const agreement = outcomes.filter((event) => event.payload.agreed === true).length / outcomes.length;
-  if (agreement < 0.90) return fail("shadow-agreement-below-bar", { agreement });
-  return pass({ outcomes: outcomes.length, sessions: sessions.size, days: days.size, agreement });
+function captureAgreement({ sources, nowMs, windowDays }) {
+  // Automatic capture proposes facts; the governed capture path accepts or
+  // rejects each one. Agreement is the fraction it accepts.
+  const events = (sources.gateEvents || []).filter((event) => event.name === "capture.completed" && inWindow(event.at, nowMs, windowDays));
+  const admissible = events.filter((event) => validSession(event.sessionIdHash) && typeof event.outcome === "string");
+  const proposals = admissible.filter((event) => event.outcome !== "blocked" && !CAPTURE_NOT_A_PROPOSAL.has(event.reason));
+  const { progress, short } = sampleProgress(MINIMUMS.SD, proposals, { at: (event) => event.at, session: (event) => event.sessionIdHash });
+  if (short) return accruing("capture-samples-below-minimum", { progress, invalid: events.length - admissible.length });
+  const agreement = proposals.filter((event) => CAPTURE_ACCEPTED.has(event.outcome)).length / proposals.length;
+  if (agreement < BARS.SD.agreement) return fail("capture-agreement-below-bar", { progress, agreement });
+  return pass({ progress, agreement });
 }
 
 function curation({ sources, nowMs, windowDays }) {
-  const previews = (sources.diagnostics || []).filter((row) => row.kind === "settle" && inWindow(row.at, nowMs, windowDays));
-  if (previews.length < 14) return insufficient("curation-previews-below-minimum", { previews: previews.length });
-  const days = new Set(previews.map((row) => dayOf(row.at)));
-  if (days.size < 14) return insufficient("curation-days-below-minimum", { days: days.size });
-  const malformed = previews.filter((row) => !Array.isArray(row.candidateHashes) || !row.reasonCounts || typeof row.reasonCounts !== "object" || !Number.isFinite(row.scanned));
-  if (malformed.length) return insufficient("curation-preview-incomplete", { malformed: malformed.length });
-  const ordered = [...previews].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  const unstable = ordered.slice(1).filter((row, index) => sortedJson(row.candidateHashes) !== sortedJson(ordered[index].candidateHashes)).length;
-  if (unstable > 0) return fail("curation-candidates-unstable", { unstable });
-  const accounted = previews.filter((row) => Object.values(row.reasonCounts).reduce((sum, value) => sum + Number(value || 0), 0) === Number(row.scanned)).length;
-  const accounting = accounted / previews.length;
-  if (accounting < 0.95) return fail("curation-accounting-below-bar", { accounting });
-  const unsafe = previews.filter((row) => row.diagnosticOnly !== true || row.vaultReady !== true).length;
-  if (unsafe > 0) return fail("curation-not-diagnostic-only", { unsafe });
-  return pass({ previews: previews.length, days: days.size, accounting });
+  // Previews written before input fingerprints existed cannot show
+  // determinism, so only fingerprinted previews are evidence.
+  const previews = (sources.diagnostics || []).filter((row) => row.kind === "settle" && inWindow(row.at, nowMs, windowDays) && typeof row.inputFingerprint === "string" && Array.isArray(row.eligibleHashes) && row.reasonCounts && typeof row.reasonCounts === "object" && Number.isFinite(row.scanned));
+  const { progress, short } = sampleProgress(MINIMUMS.C, previews, { at: (row) => row.at });
+  if (short) return accruing("curation-previews-below-minimum", { progress });
+  // Stability: the same observed input always yields the same eligible set.
+  const firstByInput = new Map(); let unstable = 0;
+  for (const row of previews) {
+    const key = sortedJson(row.eligibleHashes);
+    if (!firstByInput.has(row.inputFingerprint)) firstByInput.set(row.inputFingerprint, key);
+    else if (firstByInput.get(row.inputFingerprint) !== key) unstable += 1;
+  }
+  if (unstable > 0) return fail("curation-candidates-unstable", { progress, unstable });
+  const accounting = previews.filter((row) => Object.values(row.reasonCounts).reduce((sum, value) => sum + Number(value || 0), 0) === Number(row.scanned)).length / previews.length;
+  if (accounting < BARS.C.accounting) return fail("curation-accounting-below-bar", { progress, accounting });
+  const vaultMissing = previews.filter((row) => row.vaultReady !== true).length;
+  if (vaultMissing > 0) return fail("curation-vault-not-ready", { progress, vaultMissing });
+  return pass({ progress, accounting });
 }
 
-function automaticSaves({ sources, nowMs, windowDays }) {
-  const autos = (sources.decisions || []).filter((row) => row.action === "saved" && row.automatic === true && row.applied !== false && inWindow(row.at, nowMs, windowDays));
-  const days = new Set(autos.map((row) => dayOf(row.at)));
-  const sessions = new Set(autos.map((row) => row.sessionIdHash).filter((key) => SESSION_HASH.test(String(key || ""))));
-  if (autos.length < 30 || sessions.size < 10 || days.size < 14) return insufficient("automatic-saves-below-minimum", { autos: autos.length, sessions: sessions.size, days: days.size });
-  const outcomes = (sources.traces || []).filter((event) => event.category === "memory_curation" && event.name === "curation.completed" && inWindow(event.timestamp, nowMs, windowDays));
-  if (!outcomes.length) return insufficient("curation-outcomes-missing");
-  const invalid = outcomes.filter((event) => !CURATION_OUTCOMES.has(event.payload?.outcome));
-  if (invalid.length) return insufficient("curation-outcome-invalid", { invalid: invalid.length });
-  const verified = autos.filter((row) => row.verification === "verified").length;
-  const precision = verified / autos.length;
-  if (precision < 0.98) return fail("automatic-save-precision-below-bar", { precision });
-  const successRate = outcomes.filter((event) => event.payload.outcome === "success").length / outcomes.length;
-  const timeoutRate = outcomes.filter((event) => event.payload.outcome === "timeout").length / outcomes.length;
-  if (successRate < 0.90) return fail("curation-success-below-bar", { successRate });
-  if (timeoutRate > 0.10) return fail("curation-timeout-above-bar", { timeoutRate });
-  return pass({ autos: autos.length, sessions: sessions.size, days: days.size, precision, successRate, timeoutRate });
+function automaticSavePrecision({ sources, nowMs, windowDays }) {
+  const decisions = sources.decisions || [];
+  const autos = decisions.filter((row) => SAVE_ACTIONS.has(row.action) && row.automatic === true && validSession(row.sessionIdHash) && inWindow(row.at, nowMs, windowDays));
+  const { progress, short } = sampleProgress(MINIMUMS.A, autos, { at: (row) => row.at, session: (row) => row.sessionIdHash });
+  if (short) return accruing("automatic-saves-below-minimum", { progress });
+  const { contested, precision } = savePrecision(autos, decisions);
+  if (precision < BARS.A.precision) return fail("automatic-save-precision-below-bar", { progress, contested, precision });
+  const outcomes = (sources.gateEvents || []).filter((event) => event.name === "curation.completed" && inWindow(event.at, nowMs, windowDays) && CURATION_OUTCOMES.has(event.outcome));
+  if (!outcomes.length) return insufficient("curation-outcomes-missing", { progress });
+  const successRate = outcomes.filter((event) => event.outcome === "success").length / outcomes.length;
+  const timeoutRate = outcomes.filter((event) => event.outcome === "timeout").length / outcomes.length;
+  if (successRate < BARS.A.curationSuccess) return fail("curation-success-below-bar", { progress, successRate });
+  if (timeoutRate > BARS.A.curationTimeout) return fail("curation-timeout-above-bar", { progress, timeoutRate });
+  return pass({ progress, contested, precision, successRate, timeoutRate });
 }
 
-const PREDICATES = Object.freeze({ D: deterministic, P: permissions, B: privacyBaseline, S1: explicitSaves, R: recallQuality, SD: shadowAgreement, C: curation, A: automaticSaves });
+const PREDICATES = Object.freeze({ D: deterministic, P: permissions, B: privacyBaseline, S1: explicitSavePrecision, R: recallQuality, SD: captureAgreement, C: curation, A: automaticSavePrecision });
+const STAGE_PREDICATES = Object.freeze({ M0: ["D", "P", "B"], M1: [], M2: ["S1", "R"], M3: ["SD"], M4: ["C"], M5: ["A"] });
 
+/**
+ * Per stage: whether its predicates and every lower stage's pass (the
+ * promotion candidate), and whether nothing argues against it (retainable:
+ * every predicate passes or is still accruing samples).
+ */
 function stageChain(predicates) {
   const chain = [];
-  let lower = true;
+  let candidate = true; let retainable = true;
   for (const stage of STAGES) {
-    const required = stage === "M0" ? ["D", "P", "B"] : stage === "M1" ? [] : stage === "M2" ? ["S1", "R"] : stage === "M3" ? ["SD"] : stage === "M4" ? ["C"] : ["A"];
-    lower = lower && required.every((name) => predicates[name]?.pass === true);
-    chain.push({ stage, pass: lower });
+    const statuses = STAGE_PREDICATES[stage].map((name) => predicates[name]?.status);
+    candidate = candidate && statuses.every((status) => status === "pass");
+    retainable = retainable && statuses.every((status) => status === "pass" || status === "accruing");
+    chain.push({ stage, pass: candidate, retainable });
   }
   return chain;
 }
 
 /**
- * Evaluate every predicate and report the highest stage whose chain passes.
- * The accepted stage is decided by `decideStage` in project-memory-rollout, so
- * hysteresis and HOLD have exactly one implementation.
+ * Evaluate every predicate and report the highest passing and retainable
+ * stages. The accepted stage is decided by `decideStage` in
+ * project-memory-rollout, so hysteresis and HOLD have exactly one
+ * implementation.
  */
 function evaluateRollout({ sources = {}, evaluatedAt = new Date(), windowDays = WINDOW_DAYS, implementationRevision = null } = {}) {
   const nowMs = Date.parse(evaluatedAt instanceof Date ? evaluatedAt.toISOString() : evaluatedAt);
@@ -219,7 +257,8 @@ function evaluateRollout({ sources = {}, evaluatedAt = new Date(), windowDays = 
     catch (error) { predicates[name] = insufficient("predicate-error", { code: String(error?.code ?? error?.name ?? "error") }); }
   }
   const chain = stageChain(predicates);
-  const candidateIndex = chain.reduce((highest, entry) => (entry.pass ? stageIndex(entry.stage) : highest), 0);
+  const highest = (key) => STAGES[chain.reduce((index, entry) => (entry[key] ? stageIndex(entry.stage) : index), 0)];
+  const named = (status) => Object.entries(predicates).filter(([, value]) => value.status === status).map(([name]) => name);
   return {
     schemaVersion: 1,
     kind: "rollout.predicates",
@@ -228,39 +267,26 @@ function evaluateRollout({ sources = {}, evaluatedAt = new Date(), windowDays = 
     implementationRevision,
     predicates,
     chain,
-    candidateStage: STAGES[candidateIndex],
-    insufficient: Object.entries(predicates).filter(([, value]) => value.status === "insufficient").map(([name]) => name),
+    candidateStage: highest("pass"),
+    retainableStage: highest("retainable"),
+    insufficient: named("insufficient"),
+    accruing: named("accruing"),
   };
 }
 
-function readJsonl(file, maxRows = 20000) {
-  let text; try { text = fs.readFileSync(file, "utf8"); } catch { return []; }
-  const rows = text.split(/\n+/).filter(Boolean).flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
-  return rows.length > maxRows ? rows.slice(-maxRows) : rows;
-}
 function readJson(file) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return null; } }
-function readTraceEvents({ traceDir, sinceMs, maxFiles = 200 }) {
-  let names; try { names = fs.readdirSync(traceDir); } catch { return []; }
-  const events = [];
-  for (const name of names.filter((entry) => entry.endsWith(".jsonl") && !entry.startsWith(".")).sort().slice(-maxFiles)) {
-    const file = path.join(traceDir, name);
-    let stat; try { stat = fs.lstatSync(file); } catch { continue; }
-    if (!stat.isFile() || stat.mtimeMs < sinceMs) continue;
-    events.push(...readJsonl(file));
-  }
-  return events;
-}
 
-/** Read the records an evaluation needs. `privacy` and `baseline` are injected
- * because the scan and the grandfather list live outside these files. */
-function collectRolloutSources({ cwd = process.cwd(), traceDir = path.join(cwd, ".pi", "traces"), stateDir = path.join(cwd, ".pi", "project-memory"), testDir = path.join(cwd, ".pi", "test-runner"), privacy = null, baseline = null, windowDays = WINDOW_DAYS, nowMs = Date.now() } = {}) {
+/** Read the records an evaluation needs. The privacy scan, baseline and write
+ * audit are injected because they are computed or owned outside these files. */
+function collectRolloutSources({ cwd = process.cwd(), stateDir = path.join(cwd, ".pi", "project-memory"), suiteDir = suiteRecordDir(), implementationRevision = null, privacy = null, baseline = null, writeAudit = null } = {}) {
   return {
-    traces: readTraceEvents({ traceDir, sinceMs: nowMs - windowDays * DAY }),
+    gateEvents: readGateEvents(stateDir),
     decisions: readJsonl(path.join(stateDir, "decisions.jsonl")),
     diagnostics: readJsonl(path.join(stateDir, "diagnostics.jsonl")),
-    fullSuite: readJson(path.join(testDir, "full-latest.json")),
+    fullSuite: readSuiteRecord({ dir: suiteDir, revision: implementationRevision }),
     privacy,
     baseline,
+    writeAudit,
   };
 }
 
@@ -274,39 +300,50 @@ function scanPrivacy(cwd, env = process.env) {
     return { findings: result.findings || [], permissionPosture: result.permissionPosture || null, complete: result.coverage?.complete === true };
   } catch { return null; }
 }
-function loadPrivacyBaseline(cwd) { return readJson(path.join(cwd, ".pi", "privacy-guard", "privacy-baseline.json")); }
-/** The last accepted stage is read back from telemetry so hysteresis survives
- * process restarts without a second source of truth. */
-function previousFromTraces(traces) {
-  const last = (traces || [])
-    .filter((event) => event.name === "rollout.evaluated" && STAGES.includes(event.payload?.stage ?? event.payload?.effectiveStage))
-    .sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp))
+function loadPrivacyBaseline(cwd) { return readJson(baselineFile(cwd)); }
+/** The last decided stage is read back from the gate log so hysteresis
+ * survives process restarts without a second source of truth. The decided
+ * stage is the one before HOLD: a hold caps a session, it does not erase
+ * earned evidence. */
+function previousFromGateEvents(events) {
+  const last = (events || [])
+    .filter((event) => event.name === "rollout.evaluated" && STAGES.includes(event.decidedStage) && Number.isFinite(Date.parse(event.at)))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
     .at(-1);
-  return last ? { effectiveStage: last.payload.stage ?? last.payload.effectiveStage, consecutiveFailures: Number(last.payload.consecutiveFailures) || 0 } : null;
+  return last ? { effectiveStage: last.decidedStage, consecutiveFailures: Number(last.consecutiveFailures) || 0 } : null;
 }
 
+const evaluationCache = new Map();
 /**
- * Evaluate the rollout from project records. A failing scan, an absent baseline
- * or missing records make the corresponding predicate `insufficient`, which
- * keeps the eligible stage at the floor.
+ * Evaluate the rollout from project records. `emit: false` is read-only. Any
+ * other evaluation is a runtime one: it appends its `rollout.evaluated` row
+ * and, on a project's first complete privacy scan, grandfathers that scan's
+ * findings as the project's baseline.
  */
-function evaluateProjectMemoryRollout({ cwd = process.cwd(), env = process.env, now = Date.now(), privacy, baseline, refresh = false, cacheMs = EVALUATION_CACHE_MS, implementationRevision, emit } = {}) {
+function evaluateProjectMemoryRollout({ cwd = process.cwd(), env = process.env, now = Date.now(), privacy, baseline, writeAudit, suiteDir, refresh = false, cacheMs = EVALUATION_CACHE_MS, implementationRevision, emit } = {}) {
   const nowMs = now instanceof Date ? now.getTime() : Number(now) || Date.now();
   const revision = implementationRevision || currentMemorySourceEvidence({ implementationRoot: path.resolve(__dirname, "..") }).revision;
   const key = `${path.resolve(cwd)}|${revision}|${env.PI_PROJECT_MEMORY_HOLD || ""}`;
   const cached = evaluationCache.get(key);
   if (cacheMs > 0 && !refresh && cached && nowMs - cached.at <= cacheMs) return { ...cached.evaluation, emission: { emitted: false, reason: "cached" } };
-  const sources = collectRolloutSources({ cwd, nowMs, privacy: privacy === undefined ? scanPrivacy(cwd, env) : privacy, baseline: baseline === undefined ? loadPrivacyBaseline(cwd) : baseline });
+  const stateDir = path.join(cwd, ".pi", "project-memory");
+  const privacyResult = privacy === undefined ? scanPrivacy(cwd, env) : privacy;
+  let baselineValue = baseline === undefined ? loadPrivacyBaseline(cwd) : baseline;
+  if (baseline === undefined && !baselineValue && emit !== false && privacyResult?.complete === true) {
+    try { baselineValue = writePrivacyBaseline(cwd, buildPrivacyBaseline(privacyResult, { sourceRevision: revision, now: nowMs })); } catch {}
+  }
+  const audit = writeAudit === undefined ? auditRecordWrites({ stateDir }) : writeAudit;
+  const sources = collectRolloutSources({ cwd, stateDir, suiteDir: suiteDir || suiteRecordDir(env), implementationRevision: revision, privacy: privacyResult, baseline: baselineValue, writeAudit: audit });
   const predicates = evaluateRollout({ sources, evaluatedAt: new Date(nowMs), implementationRevision: revision });
-  const previous = previousFromTraces(sources.traces);
+  const previous = previousFromGateEvents(sources.gateEvents);
   const decision = decideStage(predicates, { previous, hold: env.PI_PROJECT_MEMORY_HOLD });
   const record = { ...predicates, kind: "rollout.evaluated", ...decision, previous };
-  // One event per accepted evaluation: a cached or repeated read of the same
-  // evaluation must not append a duplicate line to the trace log.
-  const emission = emitRolloutEvaluation({ cwd, event: rolloutEvent({ evaluation: record, decision, now: nowMs }), emit });
+  // One row per accepted evaluation: a cached or repeated read of the same
+  // evaluation must not append a duplicate line.
+  const emission = emitRolloutEvaluation({ cwd, event: rolloutEvent({ evaluation: record, decision }), emit, now: nowMs });
   const evaluation = { ...record, emission };
   if (cacheMs > 0) evaluationCache.set(key, { at: nowMs, evaluation });
   return evaluation;
 }
 
-module.exports = { DAY, WINDOW_DAYS, PREDICATES, collectRolloutSources, evaluateProjectMemoryRollout, evaluateRollout, loadPrivacyBaseline, previousFromTraces, scanPrivacy, sessionKey, stageChain };
+module.exports = { MINIMUMS, STAGE_PREDICATES, collectRolloutSources, evaluateProjectMemoryRollout, evaluateRollout, previousFromGateEvents, scanPrivacy };

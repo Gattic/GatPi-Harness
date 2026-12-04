@@ -2,7 +2,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { auditRecordWrites, isSanitized, recordWriteAudit } = require("../src/project-memory-write-audit");
+const { auditRecordWrites, isSanitized } = require("../src/project-memory-write-audit");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 // Clean state: every record is already sanitized, so a second pass is a no-op.
@@ -42,30 +42,5 @@ fs.utimesSync(path.join(dirtyDir, "diagnostics.jsonl"), old, old);
 const windowed = auditRecordWrites({ stateDir: dirtyDir, since: "2026-01-01T00:00:00Z" });
 assert.equal(windowed.inspected, 1, "only the recent file is audited");
 assert.equal(windowed.bypassedRecords, 0);
-
-// The diagnostic row is the gate input: kind "write" with a sanitized flag.
-const repoDir = tmpFixture("write-audit-repo-");
-const stateDir = path.join(repoDir, ".pi", "project-memory");
-fs.mkdirSync(stateDir, { recursive: true });
-fs.writeFileSync(path.join(stateDir, "diagnostics.jsonl"), `${JSON.stringify({ kind: "settle", note: secret })}\n`);
-const { row } = recordWriteAudit({ cwd: repoDir, clock: () => new Date("2026-11-20T00:00:00Z") });
-assert.equal(row.kind, "write");
-assert.equal(row.scope, "project-memory-state");
-assert.equal(row.sanitized, false, "a bypassing write is reported as unsanitized");
-assert.equal(row.inspected, 1);
-assert.equal(row.bypassedRecords, 1);
-assert.equal(row.at, "2026-11-20T00:00:00.000Z");
-const ledger = fs.readFileSync(path.join(stateDir, "diagnostics.jsonl"), "utf8").split("\n").filter(Boolean);
-assert.equal(ledger.length, 2, "the diagnostic is appended, not merged");
-assert(!ledger.at(-1).includes(secret), "the diagnostic never persists matched content");
-
-// A clean tree reports sanitized true, which is what the M0 gate expects.
-fs.writeFileSync(path.join(stateDir, "diagnostics.jsonl"), `${JSON.stringify({ kind: "settle", note: "clean" })}\n`);
-fs.writeFileSync(path.join(stateDir, "state.json"), JSON.stringify({ schemaVersion: 1 }));
-const cleanRow = recordWriteAudit({ cwd: repoDir }).row;
-assert.equal(cleanRow.sanitized, true);
-assert.equal(cleanRow.inspected, 2);
-assert.equal(cleanRow.records, 2);
-assert.equal(cleanRow.bypassedRecords, 0);
 
 console.log("project-memory write audit tests passed");

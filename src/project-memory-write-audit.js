@@ -4,7 +4,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { sanitizeManagedStateValue } = require("./managed-state-sanitizer");
-const { DIAGNOSTIC_POLICIES, appendBoundedJsonl } = require("./file-integration-storage");
 
 const RECORD_PATTERN = /\.(json|jsonl)$/i;
 
@@ -17,7 +16,8 @@ function parseRecords(file) {
 /**
  * A record written through the sanitizer is already clean, so sanitizing it
  * again changes nothing. Anything the state sanitizer still has to redact proves
- * the write bypassed that path, which is the signal the rollout gate reads.
+ * the write bypassed that path. The rollout gate runs this audit at every
+ * evaluation, so its verdict is always about the current record files.
  * The diagnostic sanitizer is deliberately not used here: it summarises
  * payload-shaped fields, so ordinary cached content would look like a bypass.
  */
@@ -43,24 +43,4 @@ function auditRecordWrites({ stateDir, since = null, maxFiles = 200 } = {}) {
   }
   return audit;
 }
-function recordWriteAudit({ cwd = process.cwd(), stateDir = path.join(cwd, ".pi", "project-memory"), since = null, clock = () => new Date(), maxFiles = 200 } = {}) {
-  const dir = path.resolve(stateDir);
-  const audit = auditRecordWrites({ stateDir: dir, since, maxFiles });
-  const row = {
-    schemaVersion: 1,
-    sourceVersion: "project-memory-diagnostics-v1",
-    at: new Date(clock()).toISOString(),
-    kind: "write",
-    scope: "project-memory-state",
-    sanitized: audit.bypassedRecords === 0,
-    inspected: audit.inspected,
-    records: audit.records,
-    bypassedRecords: audit.bypassedRecords,
-    bypassedFiles: audit.bypassedFiles,
-    files: audit.files,
-  };
-  appendBoundedJsonl(path.join(dir, "diagnostics.jsonl"), row, DIAGNOSTIC_POLICIES.memory);
-  return { row, audit };
-}
-
-module.exports = { RECORD_PATTERN, auditRecordWrites, isSanitized, recordWriteAudit };
+module.exports = { RECORD_PATTERN, auditRecordWrites, isSanitized };

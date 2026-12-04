@@ -37,7 +37,7 @@ fs.writeFileSync(path.join(cwd, ".pi", "memory-effectiveness", "scorecard.json")
 
 // Explicit writes are operator-consented at M1; the scorecard below is reported
 // but no longer selects the stage.
-const env = { ...process.env, PI_PROJECT_MEMORY_POSTURE: "env", PI_OBSIDIAN_VAULT: vault, PI_OBSIDIAN_ALLOW_OUTSIDE: "1", PI_PROJECT_MEMORY_STAGE: "M1", PI_PROJECT_MEMORY_WRITES: "1", PI_PROJECT_MEMORY_AUTO_SAVE: "1", PI_PROJECT_MEMORY_AUTOMATIC: "0" };
+const env = { ...process.env, PI_PROJECT_MEMORY_POSTURE: "env", PI_OBSIDIAN_VAULT: vault, PI_OBSIDIAN_ALLOW_OUTSIDE: "1", PI_PROJECT_MEMORY_STAGE: "M1", PI_PROJECT_MEMORY_WRITES: "1", PI_PROJECT_MEMORY_AUTO_SAVE: "0", PI_PROJECT_MEMORY_AUTOMATIC: "0" };
 const runtime = projectMemoryRuntimeConfig(cwd, env);
 const obsidian = createObsidianAdapter({ vault, allowOutsideCwd: true, hermesEnabled: false, bin: "missing-obsidian-fixture" });
 

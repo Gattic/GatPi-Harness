@@ -1,5 +1,10 @@
 # Memory rollout follow-ups — 2026-11-22
 
+> **Superseded (2026-12-04).** Historical record only. The gates now accrue from ordinary
+> sessions with no manual commands; the trace replay, shadow proposals, soak fixture and evidence
+> scripts described here are removed. See
+> [memory-rollout-gates-passive-telemetry.md](./memory-rollout-gates-passive-telemetry.md).
+
 Status: effective stage **M1** (operator opt-in; passive candidate M1). `D`, `P`, `B`
 pass; `S1`, `R`, `SD`, `C`, `A` remain insufficient, so the passive candidate cannot
 advance to M2. The soak fixture passes `D/P/B/S1/R/SD` (41 explicit saves over 28 days,

@@ -28,9 +28,9 @@ for (const [key, expected] of Object.entries({
   PI_POLICY_ENFORCER_MODE: "block",
   PI_CODEMODE: "1",
   PI_TRACE_CAPTURE_PAYLOADS: "0",
-  PI_PROJECT_MEMORY_STAGE: "M1",
+  PI_PROJECT_MEMORY_STAGE: "M5",
   PI_PROJECT_MEMORY_WRITES: "1",
-  PI_PROJECT_MEMORY_AUTOMATIC: "1",
+  PI_PROJECT_MEMORY_AUTOMATIC: "0",
   PI_PROJECT_MEMORY_AUTO_SAVE: "1",
   PI_PROJECT_MEMORY_DIAGNOSTICS: "1",
   PI_TOPOLOGY_AUTO_ROUTE: "off",
@@ -88,18 +88,20 @@ assert.equal(roleRuntime.mutationMode, "isolated");
 assert.equal(roleRuntime.autoRouteMode, "off");
 assert.equal(roleRuntime.sidecarEnabled, true);
 
+// The M5 default is a ceiling: consent grants M1, and nothing above it is
+// granted without passive evidence.
 const memory = resolveProjectMemoryRollout(loaded.values);
 assert.equal(memory.effectiveStage, "M1");
 assert.equal(memory.passiveEligibleStage, "M0", "defaults do not fabricate field evidence");
-assert.equal(memory.stageAuthority, "operator-opt-in");
-assert.equal(memory.fieldEffectiveness, "unproven");
+assert.equal(memory.stageAuthority, "explicit-m1-opt-in");
 assert.equal(memory.controls.explicitWrites, true);
-assert.equal(memory.controls.taskRecall, true);
-assert.equal(memory.controls.automaticCapture, true);
+assert.equal(memory.controls.taskRecall, false, "recall injection waits for M2");
+assert.equal(memory.controls.shadowRecall, true, "recall is measured from M1");
+assert.equal(memory.controls.automaticCapture, true, "capture accrues saves from M1");
 for (const control of ["candidateCapture", "reviewQueueWrites", "hermesCuration", "automaticVerifiedUpserts", "cognitiveConsolidation", "retentionApply"]) {
-  assert.equal(memory.controls[control], false, `${control} is not granted by operator automatic defaults`);
+  assert.equal(memory.controls[control], false, `${control} is not granted by the defaults`);
 }
-for (const override of [{ PI_PROJECT_MEMORY_STAGE: "M0" }, { PI_PROJECT_MEMORY_WRITES: "0" }, { PI_PROJECT_MEMORY: "0" }, { PI_PROJECT_MEMORY_STAGE: "M2" }]) {
+for (const override of [{ PI_PROJECT_MEMORY_STAGE: "M0" }, { PI_PROJECT_MEMORY_WRITES: "0" }, { PI_PROJECT_MEMORY: "0" }]) {
   const memoryEnv = { ...override };
   const defaults = applyHarnessEnvironmentDefaults({ root: path.join(__dirname, ".."), env: memoryEnv });
   for (const [key, value] of Object.entries(override)) {
@@ -107,9 +109,12 @@ for (const override of [{ PI_PROJECT_MEMORY_STAGE: "M0" }, { PI_PROJECT_MEMORY_W
     assert(defaults.preserved.includes(key) || !(key in defaults.defaults));
   }
   const rollout = resolveProjectMemoryRollout(memoryEnv);
-  assert.equal(rollout.controls.explicitWrites, false, "default opt-in cannot override rollback or authorize M2");
+  assert.equal(rollout.controls.explicitWrites, false, "default opt-in cannot override rollback");
   assert.equal(rollout.effectiveStage, "M0");
 }
+const lowerCeiling = resolveProjectMemoryRollout({ ...loaded.values, PI_PROJECT_MEMORY_STAGE: "M2" });
+assert.equal(lowerCeiling.effectiveStage, "M1", "a lower ceiling keeps the consented M1");
+assert.equal(lowerCeiling.controls.taskRecall, false, "a ceiling alone never authorizes M2");
 
 const env = { PI_MULTI_AGENT_TOPOLOGIES_ENABLED: "0", PI_SPECIALIST_TASKS_ENABLED: "0", PI_TOPOLOGY_AUTO_ROUTE: "off", PI_TRACE_CAPTURE_PAYLOADS: "", PI_COMPACTION_PROACTIVE: "0", PI_ROLE_MODEL_WORKER: "provider/custom-worker", PI_ROLE_THINKING_WORKER: "minimal" };
 const applied = applyHarnessEnvironmentDefaults({ root: path.join(__dirname, ".."), env });
@@ -128,7 +133,7 @@ assert(!applied.conflicts.some((row) => row.key === "PI_TOPOLOGY_AUTO_ROUTE"), "
 assert(applied.conflicts.some((row) => row.key === "PI_COMPACTION_PROACTIVE" && row.canonical === "1" && row.override === "0"));
 const conflicting = applyHarnessEnvironmentDefaults({ root: path.join(__dirname, ".."), env: { PI_PROJECT_MEMORY_STAGE: "M0", PI_PROJECT_MEMORY_AUTO_SAVE: "0" } });
 assert.deepEqual(conflicting.conflicts, [
-  { key: "PI_PROJECT_MEMORY_STAGE", canonical: "M1", override: "M0" },
+  { key: "PI_PROJECT_MEMORY_STAGE", canonical: "M5", override: "M0" },
   { key: "PI_PROJECT_MEMORY_AUTO_SAVE", canonical: "1", override: "0" },
 ], "inherited stage overrides are reported instead of silently preserved");
 assert(conflicting.preserved.includes("PI_PROJECT_MEMORY_STAGE"));

@@ -1,5 +1,10 @@
 # M1 → M2 action plan — project memory rollout
 
+> **Superseded (2026-12-04).** Historical record only. The gates now accrue from ordinary
+> sessions with no manual commands; the trace replay, shadow proposals, soak fixture and evidence
+> scripts described here are removed. See
+> [memory-rollout-gates-passive-telemetry.md](./memory-rollout-gates-passive-telemetry.md).
+
 Status: effective stage **M1** (operator opt-in; passive candidate M1). M2 requires
 `M1 && S1 && R`; M3 additionally requires `SD`. This plan closes the three behavioral
 gates and records where the evidence lives.
@@ -118,7 +123,7 @@ is labeled soak evidence; it never substitutes for rollout evidence.
 
 ## Where to record
 
-- **This plan:** `docs/memory-rollout-m1-m2-action-plan.md` (canonical).
+- **This plan:** `docs/memory-rollout-m1-m2-action-plan.md` (superseded).
 - **Follow-up tracker:** `docs/memory-rollout-followups-2026-11-22.md` (F1–F7 status,
   weekly updates).
 - **Gate definitions/thresholds:** `docs/memory-rollout-gates-passive-telemetry.md`

@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "stage": "M1",
+  "stage": "M5",
   "writes": true,
   "automatic": false,
   "autoSave": true,
-  "recordedAt": "2026-11-22",
-  "rationale": "Operator posture for the 14-day passive window: explicit writes stay enabled and automatic capture is off, so shadow recall computes and logs candidates without injecting them (SD measurable). Requesting M2 now would drop the M1 operator opt-in and fail closed to M0; flip stage to M2 only after S1 and R pass."
+  "recordedAt": "2026-12-04",
+  "rationale": "Stage is a ceiling: writes consent to M1 (explicit saves and source-grounded capture, which accrue S1, SD and A), and M2-M5 are earned from passive telemetry, so ordinary sessions promote each project as its evidence passes. automatic=false keeps recall injection gated on M2."
 }

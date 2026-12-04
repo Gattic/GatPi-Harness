@@ -924,24 +924,20 @@ Global settings load both repository extension roots:
 Canonical project-memory rollout variables:
 
 ```text
-PI_PROJECT_MEMORY_STAGE=M1
-PI_PROJECT_MEMORY_WRITES=1
-PI_PROJECT_MEMORY_AUTOMATIC=1
-PI_PROJECT_MEMORY_AUTO_SAVE=1
-# Manual-only rollback: PI_PROJECT_MEMORY_AUTOMATIC=0
-# Capture-only kill switch: PI_PROJECT_MEMORY_AUTO_SAVE=0
-# Read-only rollback: PI_PROJECT_MEMORY_STAGE=M0
-# Write kill switch (also overrides evidence-authorized stages): PI_PROJECT_MEMORY_WRITES=0
+PI_PROJECT_MEMORY_STAGE=M5        # ceiling: M2–M5 are earned from passive telemetry
+PI_PROJECT_MEMORY_WRITES=1        # consent: grants M1 under a ceiling of M1 or above
+PI_PROJECT_MEMORY_AUTOMATIC=0     # 1 injects recall at M1, before M2 is earned
+PI_PROJECT_MEMORY_AUTO_SAVE=1     # consented capture; 0 stops capture and M5 upserts
+# Cap without discarding evidence: PI_PROJECT_MEMORY_HOLD=<stage> (unrecognized = M0)
+# Read-only rollback: PI_PROJECT_MEMORY_STAGE=M0 or PI_PROJECT_MEMORY_WRITES=0
+# Kill switch: PI_PROJECT_MEMORY=0
+PI_PROJECT_MEMORY_SCAN_DEADLINE_MS=10000
 PI_PROJECT_MEMORY_SCORECARD_MAX_AGE_MS=604800000
-PI_PROJECT_MEMORY_PRIVACY_EVIDENCE_MAX_AGE_MS=86400000
-PI_PROJECT_MEMORY_REVIEWED_GOLD_EVIDENCE_MAX_AGE_MS=604800000
-PI_REVIEWED_GOLD_REVIEWER_ID=<local-reviewer-id>
-PI_REVIEWED_GOLD_SIGNING_KEY=<32-byte-minimum-secret>
 PI_PROJECT_MEMORY_RETENTION_APPLY=0
 PI_SESSION_SEARCH_ROOTS=~/.pi/agent/sessions
 ```
 
-The harness defaults supply operator-authorized automatic project memory at M1. Start a new Pi process after changing defaults; existing values (including inherited M0 or AUTO_SAVE=0) remain authoritative. The runtime accepts a private scorecard only when its source identity and age are current. Missing, mismatched, future-dated, or expired evidence resolves to M0 unless exactly `M1` with `PI_PROJECT_MEMORY_WRITES=1` is configured. With `PI_PROJECT_MEMORY_AUTOMATIC=1`, selective source-bound capture stores unverified facts without per-save consent and task-conditioned recall injects relevant canonical notes. This grants no M2–M5 promotion, verified upsert, Hermes or maintenance authority. Manual mutations still require matching current-turn consent and apply/write. Vault isolation, scanning, conflict handling and limits apply; see [project-memory operations](project-memory-operations.md). Status separates `stageAuthority: operator-opt-in`, unchanged `evidenceEligibleStage`, and `fieldEffectiveness: unproven`. Reviewed-gold collection uses signed evidence; keep the signing key outside repository files, shell history, command arguments, logs, and generated artifacts.
+The harness defaults consent to project memory under an M5 ceiling. Start a new Pi process after changing defaults; existing values (including inherited M0 or AUTO_SAVE=0) remain authoritative unless the declared posture below outranks them. Consent grants M1: explicit saves, selective source-bound capture of unverified facts without per-save consent, and shadow recall that is measured but never injected. Each project then earns M2 (recall injection) through M5 (verified automatic upserts) from its own passive telemetry, with no manual command; see [memory rollout gates](memory-rollout-gates-passive-telemetry.md). The reporting-only scorecard (`PI_PROJECT_MEMORY_SCORECARD_MAX_AGE_MS`) never selects a stage. Manual mutations still require matching current-turn consent and apply/write. Vault isolation, scanning, conflict handling and limits apply; see [project-memory operations](project-memory-operations.md).
 
 ### Declared project-memory posture
 
@@ -950,16 +946,16 @@ The harness defaults supply operator-authorized automatic project memory at M1. 
 ```json
 {
   "schemaVersion": 1,
-  "stage": "M1",
+  "stage": "M5",
   "writes": true,
-  "automatic": true,
+  "automatic": false,
   "autoSave": true,
-  "recordedAt": "2026-10-25",
-  "rationale": "operator-authorized selective capture/recall; evidence promotion remains blocked"
+  "recordedAt": "2026-12-04",
+  "rationale": "Stage is a ceiling: writes consent to M1 (explicit saves and source-grounded capture, which accrue S1, SD and A), and M2-M5 are earned from passive telemetry, so ordinary sessions promote each project as its evidence passes. automatic=false keeps recall injection gated on M2."
 }
 ```
 
-An absent file leaves the environment untouched, so launch overrides keep their previous authority. A malformed, unreadable, or oversized (over 64 KiB) file is reported as `posture.invalid` with a reason and is never applied; a declared `writes`, `automatic`, or `autoSave` that is not a boolean invalidates the whole declaration instead of being silently ignored. A file that exists but cannot be read is reported as `present` with a read-failure reason rather than as an absent declaration. Roll back by editing `stage`/`autoSave` in the file or deleting it; `PI_PROJECT_MEMORY=0` disables every control immediately, including the separately opted-in `cognitiveConsolidation` and `retentionApply` controls. `cognitiveConsolidation` is enforced: `memory_curator operation=consolidate` with `apply:true` is refused unless the rollout is enabled and the control is granted. `PI_PROJECT_MEMORY_POSTURE=env` restores environment precedence for one session, which is the supported way to run with a deliberate per-key override such as `PI_PROJECT_MEMORY_AUTOMATIC=0` without editing the recorded posture. Automatic capture also requires a confirmed canonical vault: a fallback `default-managed` vault is refused as `canonical-vault-unconfirmed` until an explicit save provisions the project folder. `/harness-defaults-status` prints the declared posture, the preserved overrides that disagree with canonical defaults, and the recorded rollout posture. `.pi/harness-defaults/posture.json` records the observed posture at startup (keys and redacted conflict values only; no credentials, prompts, transcripts, or absolute paths).
+An absent file leaves the environment untouched, so launch overrides keep their previous authority. A malformed, unreadable, or oversized (over 64 KiB) file is reported as `posture.invalid` with a reason and is never applied; a declared `writes`, `automatic`, or `autoSave` that is not a boolean invalidates the whole declaration instead of being silently ignored. A file that exists but cannot be read is reported as `present` with a read-failure reason rather than as an absent declaration. Roll back by editing `stage`/`autoSave` in the file or deleting it; `PI_PROJECT_MEMORY=0` disables every control immediately, including the separately opted-in `cognitiveConsolidation` and `retentionApply` controls. `cognitiveConsolidation` is enforced: `memory_curator operation=consolidate` with `apply:true` is refused unless the rollout is enabled and the control is granted. `PI_PROJECT_MEMORY_POSTURE=env` restores environment precedence for one session, which is the supported way to run with a deliberate per-key override such as `PI_PROJECT_MEMORY_AUTO_SAVE=0` without editing the recorded posture. Automatic capture also requires a confirmed canonical vault: a fallback `default-managed` vault is refused as `canonical-vault-unconfirmed` until an explicit save provisions the project folder. `/harness-defaults-status` prints the declared posture, the preserved overrides that disagree with canonical defaults, and the recorded rollout posture. `.pi/harness-defaults/posture.json` records the observed posture at startup (keys and redacted conflict values only; no credentials, prompts, transcripts, or absolute paths).
 
 ## Hermes advisory
 

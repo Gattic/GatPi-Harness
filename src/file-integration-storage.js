@@ -142,6 +142,8 @@ class JsonSizeLimitError extends Error {
 const DIAGNOSTIC_POLICIES = Object.freeze({
   entropy: { maxBytes: 4 * 1024 * 1024, maxRecords: 2000, maxAgeMs: 14 * 86400000 },
   memory: { maxBytes: 2 * 1024 * 1024, maxRecords: 2000, maxAgeMs: 30 * 86400000 },
+  // Rollout gate evidence: a 14-day evaluation window inside a 30-day retention.
+  gate: { maxBytes: 8 * 1024 * 1024, maxRecords: 20000, maxAgeMs: 30 * 86400000 },
 });
 const diagnosticState = new Map();
 // `timeoutMs` is how long to wait for another process to release the lock; a

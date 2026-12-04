@@ -25,7 +25,9 @@ function withProgramExtensions(candidates, platform = process.platform) {
 
 /** The program a command names, as a lower-case bare name: `C:\Program Files\CMake\bin\cmake.exe` is `cmake` on Windows. */
 function programName(command, platform = process.platform) {
-  const name = path.basename(String(command || "")).toLowerCase();
+  // The target platform's separators decide the basename: a Windows command
+  // spelled with backslashes is still split correctly on a POSIX host.
+  const name = (platform === "win32" ? path.win32 : path.posix).basename(String(command || "")).toLowerCase();
   return platform === "win32" ? name.replace(/\.(?:exe|com|cmd|bat)$/, "") : name;
 }
 

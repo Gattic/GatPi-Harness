@@ -25,7 +25,8 @@ assert.equal(payload.name, "recall.completed");
 assert.equal(typeof payload.durationMs, "number");
 assert.equal(payload.candidateCount, result.candidates);
 assert.equal(payload.returnedCount, result.items.length);
-assert.deepEqual(payload.returnedHashes, result.items.map((item) => item.evidence.contentHash));
+assert.deepEqual(payload.returnedIds, result.items.map((item) => item.id));
+assert.match(payload.returnedIds[0], /^mem_[a-f0-9]{16}$/, "recall reports entry ids, which staleness is measured against");
 assert.equal(payload.outOfScopeCount, 0);
 assert.equal(payload.injected, true);
 assert.equal(payload.sourceKind, result.sourceKind);
@@ -68,24 +69,32 @@ assert.match(extensionSource, /const projectMemoryRecallRuns = projectMemoryReca
 assert.match(extensionSource, /const projectMemoryAdvisory = projectMemoryRecallEnabled \?/);
 assert.match(extensionSource, /if \(projectMemoryRecallRuns\) \{/);
 
-// End-to-end gate contract: the emitted payload must survive the trace layer with
-// capturePayloads:false and satisfy the R predicate's completeness check. The
-// evaluator then reports only the volume shortfall, never an incomplete payload.
-const { TraceRuntime, FileTraceStorage, ReplayIndex } = require("../src/trace-observability");
+// End-to-end gate contract: the adapter records each recall, shadow or
+// injected, in the project's gate log with the completeness R requires. The
+// evaluator then reports only the volume shortfall, never an incomplete row.
+const { ProjectMemoryAdapter } = require("../src/integration-boundary");
+const { readGateEvents } = require("../src/project-memory-gate-events");
 const { evaluateRollout } = require("../src/memory-rollout-telemetry");
-const traceRoot = tmpFixture("project-memory-recall-gate-");
-const storage = new FileTraceStorage({ root: traceRoot, sessionId: "recall-gate", compressPayloadBytes: 1_000_000, capturePayloads: false });
-const trace = new TraceRuntime({ storage, sessionId: "recall-gate" });
-trace.emit({ category: "memory_retrieval", name: "recall.completed", subsystem: "code-context", session_id: "session-1", payload: recallTelemetryPayload(result, { injected: false }) });
-const gateEvents = ReplayIndex.readEvents(storage.path());
-assert.equal(gateEvents.length, 1);
-assert.equal(gateEvents[0].payload.injected, false, "shadow recall stays measurable under the default privacy posture");
-assert.equal(typeof gateEvents[0].payload.durationMs, "number");
-assert(Array.isArray(gateEvents[0].payload.returnedHashes));
-assert.equal(Number.isInteger(gateEvents[0].payload.outOfScopeCount), true);
-const evaluated = evaluateRollout({ sources: { traces: gateEvents }, evaluatedAt: new Date() });
-assert.equal(evaluated.predicates.R.status, "insufficient");
+const stateDir = path.join(cwd, ".pi", "project-memory");
+const adapter = new ProjectMemoryAdapter({ enabled: true, cwd, vault, stateDir, clock, sessionIdHash: "a".repeat(16) });
+const traced = adapter.recordRecall(adapter.recall("recall scope", { limit: 5 }), { injected: false });
+assert.equal(traced.name, "recall.completed", "the caller traces the same payload");
+const recorded = readGateEvents(stateDir).filter((event) => event.name === "recall.completed");
+assert.equal(recorded.length, 1);
+assert.equal(recorded[0].injected, false, "shadow recall is gate evidence");
+assert.equal(recorded[0].sessionIdHash, "a".repeat(16));
+assert.deepEqual(recorded[0].returnedIds, traced.returnedIds);
+assert.equal(typeof recorded[0].durationMs, "number");
+assert.equal(Number.isInteger(recorded[0].outOfScopeCount), true);
+const evaluated = evaluateRollout({ sources: { gateEvents: recorded }, evaluatedAt: new Date(now) });
+assert.equal(recorded[0].at, new Date(now).toISOString(), "gate rows use the adapter clock, like the decision ledger");
+assert.equal(evaluated.predicates.R.status, "accruing");
 assert.equal(evaluated.predicates.R.reasons[0], "recall-samples-below-minimum", "completeness is satisfied; only sample volume is short");
-storage.close(); fs.rmSync(traceRoot, { recursive: true, force: true });
+assert.equal(evaluated.predicates.R.metrics.invalid, 0);
+assert.equal(evaluated.predicates.R.metrics.progress.hits.observed, 1);
+// A failed recall is traced but is not a completion.
+adapter.recordRecall({ items: [], candidates: 0, durationMs: 0, reason: "canonical-integrity-failed" });
+assert.equal(readGateEvents(stateDir).filter((event) => event.name === "recall.completed").length, 1);
+fs.rmSync(tmp, { recursive: true, force: true });
 
 console.log("project-memory recall telemetry tests passed");
