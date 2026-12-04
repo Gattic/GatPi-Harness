@@ -161,4 +161,46 @@ assert.equal(
   "the gate must fail when the declared posture does not outrank stale exports",
 );
 
+// Host selection runs the real driver from a copy outside any Git checkout: a run
+// that gets past host selection stops at the first repository check, before it
+// writes evidence or contacts a host. The no-hosts check once ran before the
+// options were parsed, so --hosts (and --help) failed without PI_FLEET_HOSTS.
+const driverCopy = path.join(tmp, "driver");
+for (const file of ["scripts/update-fleet.sh", "scripts/fleet-host-update.sh", "config/pi-fork.env"]) {
+  fs.mkdirSync(path.dirname(path.join(driverCopy, file)), { recursive: true });
+  fs.copyFileSync(path.join(root, file), path.join(driverCopy, file));
+}
+function runDriver(args, fleetHosts) {
+  const env = { ...process.env, HOME: home, GIT_CEILING_DIRECTORIES: tmp };
+  delete env.PI_FLEET_HOSTS;
+  if (fleetHosts !== undefined) env.PI_FLEET_HOSTS = fleetHosts;
+  return spawnSync("bash", [path.join(driverCopy, "scripts", "update-fleet.sh"), ...args], { encoding: "utf8", env });
+}
+const pastHostSelection = `ERROR: pi-harness is not a Git checkout: ${fs.realpathSync(driverCopy)}\n`;
+for (const [args, fleetHosts, why] of [
+  [["--hosts", "host-a host-b"], undefined, "--hosts alone names the hosts"],
+  [["--preflight-only", "--hosts", "host-a"], undefined, "--hosts is read after other options"],
+  [[], "host-a", "PI_FLEET_HOSTS alone names the hosts"],
+]) {
+  const run = runDriver(args, fleetHosts);
+  assert.deepEqual([run.status, run.stderr], [1, pastHostSelection], `${why}:\n${run.stdout}\n${run.stderr}`);
+}
+for (const [args, fleetHosts, why] of [
+  [[], undefined, "no hosts at all"],
+  [["--preflight-only"], undefined, "options that name no hosts"],
+  [["--hosts", "  "], undefined, "blank --hosts"],
+  [[], "  ", "blank PI_FLEET_HOSTS"],
+]) {
+  const run = runDriver(args, fleetHosts);
+  assert.deepEqual(
+    [run.status, run.stdout, run.stderr],
+    [2, "", "no fleet hosts configured: pass --hosts or set PI_FLEET_HOSTS\n"],
+    `${why} is a usage error:\n${run.stdout}\n${run.stderr}`,
+  );
+}
+const help = runDriver(["--help"]);
+assert.equal(help.status, 0, `--help must not need PI_FLEET_HOSTS:\n${help.stderr}`);
+assert.match(help.stdout, /^Usage: scripts\/update-fleet\.sh \[options\]$/m);
+assert.deepEqual(fs.readdirSync(driverCopy).sort(), ["config", "scripts"], "host selection must not write evidence");
+
 console.log("fleet-update-script tests passed");

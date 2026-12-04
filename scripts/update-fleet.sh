@@ -18,14 +18,9 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd -P)"
 PAYLOAD="$SCRIPT_DIR/fleet-host-update.sh"
 CONFIG_FILE="$REPO_ROOT/config/pi-fork.env"
-# Fleet targets are deployment-specific. Supply them with --hosts or PI_FLEET_HOSTS.
-DEFAULT_HOSTS="${PI_FLEET_HOSTS:-}"
-
-HOSTS="$DEFAULT_HOSTS"
-if [[ -z "$HOSTS" ]]; then
-  echo "no fleet hosts configured: pass --hosts or set PI_FLEET_HOSTS" >&2
-  exit 2
-fi
+# Fleet targets are deployment-specific. Supply them with --hosts or PI_FLEET_HOSTS;
+# whether any were named is checked after the options are parsed.
+HOSTS="${PI_FLEET_HOSTS:-}"
 JOBS=4
 PREFLIGHT_ONLY=0
 SKIP_VERIFY=0
@@ -108,7 +103,10 @@ while (($#)); do
 done
 
 read -r -a HOST_LIST <<<"$HOSTS"
-(( ${#HOST_LIST[@]} )) || fail "no hosts selected"
+if (( ${#HOST_LIST[@]} == 0 )); then
+  echo "no fleet hosts configured: pass --hosts or set PI_FLEET_HOSTS" >&2
+  exit 2
+fi
 
 for command in git ssh node sha256sum tar awk; do
   command -v "$command" >/dev/null 2>&1 || fail "required command not found: $command"
