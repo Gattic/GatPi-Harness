@@ -245,8 +245,8 @@ fs.rmSync(probeCwd, { recursive: true, force: true });
 
 const librarySource = fs.readFileSync(path.join(__dirname, "..", "src", "run-monitor.js"), "utf8");
 assert.doesNotMatch(librarySource, /claimMonitorWake|formatMonitorWake|sendUserMessage/, "monitor checks never send model messages");
-// Extension-level guardrails: polling is lifecycle-owned, and terminal edges
-// run the deterministic script checker instead of sending model messages.
+// Extension-level guardrails: polling is lifecycle-owned, terminal edges run the
+// deterministic script checker, and alerts are context-only session messages.
 const extensionSource = fs.readFileSync(path.join(__dirname, "..", "extensions", "run-monitor", "index.ts"), "utf8");
 assert.match(extensionSource, /execFile\b/);
 assert.doesNotMatch(extensionSource, /execFileSync/, "script checks must not block the event loop");
@@ -266,7 +266,8 @@ assert.match(extensionSource, /pi\.on\("agent_settled"/);
 const awarenessSource = fs.readFileSync(path.join(__dirname, "..", ".pi", "extensions", "harness-awareness", "index.ts"), "utf8");
 assert.match(awarenessSource, /run_monitor watches an existing bg_run\/run_deck target/);
 assert.match(awarenessSource, /script-backed checks never start a model turn/);
-assert.doesNotMatch(extensionSource, /sendMessage\s*\(/);
-assert.doesNotMatch(extensionSource, /triggerTurn|deliverAs: "steer"/);
+assert.equal((extensionSource.match(/sendMessage\s*\(/g) || []).length, 1, "one alert call site");
+assert.match(extensionSource, /\}, \{ triggerTurn: false \}\);/, "alerts never start a turn");
+assert.doesNotMatch(extensionSource, /triggerTurn: true|deliverAs/, "alerts never start or steer a turn");
 
 console.log("run monitor tests passed");
