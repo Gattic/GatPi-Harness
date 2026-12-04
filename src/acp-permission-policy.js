@@ -49,6 +49,8 @@ const ACTION_KINDS = new Set([
  * prefix, no kind and no input, so the title alone may not read as a question.
  */
 const INTERACTION_ID_PREFIX = "interaction_";
+/** What Pi shows for an interaction the server sent without any wording; its options still say what it asks. */
+const UNTITLED_QUESTION_TEXT = "The agent asked a question without any text.";
 /**
  * The server's own workspace-trust prompt, raised before it runs a workspace's
  * agent hooks, is an interaction about the workspace that offers exactly these
@@ -152,16 +154,18 @@ function acpQuestion(request) {
   // So is a call to an MCP tool, which the server reports as kind `other`: its
   // arguments are free text that can read like a question or a trust prompt.
   if (toolCall?._meta?.is_mcp_tool_call === true) return undefined;
+  // An interaction is a question even without wording; as a call, policy would
+  // answer it with its first option.
+  const interaction = String(toolCall?.toolCallId ?? "").startsWith(INTERACTION_ID_PREFIX);
   const text = questionText(toolCall);
-  if (!text) return undefined;
+  if (!text && !interaction) return undefined;
   const kind = String(toolCall?.kind || "other").trim().toLowerCase();
   const options = optionList(request?.options);
-  const interaction = String(toolCall?.toolCallId ?? "").startsWith(INTERACTION_ID_PREFIX);
   const asks = interaction || QUESTION_KINDS.has(kind) || (!ACTION_KINDS.has(kind) && QUESTION_PATTERN.test(text));
   if (!asks) return undefined;
   const trust = isTrustPrompt(interaction, text, options);
   return {
-    text,
+    text: text || UNTITLED_QUESTION_TEXT,
     kind,
     trust,
     options: options.map((option) => ({

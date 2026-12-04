@@ -2394,6 +2394,14 @@ const questions = {
       { optionId: "2", name: "Rebuild", kind: "allow_once" },
     ],
   },
+  // A question the server sends without any wording.
+  untitled: {
+    toolCall: { toolCallId: "interaction_7c7c7c7c", title: "", rawInput: {} },
+    options: [
+      { optionId: "1", name: "Run the M0 acceptance route", kind: "allow_once" },
+      { optionId: "2", name: "Run the 8 GiB diagnostic cold load", kind: "allow_once" },
+    ],
+  },
 };
 const question = questions[process.env.ACP_MOCK_QUESTION || "package"];
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
@@ -2634,6 +2642,23 @@ async function questionAuthorityTests() {
     { outcome: "selected", optionId: "2" },
     "the person's choice, not the first option, answers it",
   );
+
+  // A question without any wording still goes to the person, even in a trusted
+  // project, and their choice answers it rather than its first option.
+  const untitled = await ask({ question: "untitled", trusted: true, answer: async () => "2" });
+  assert.equal(untitled.prompted.length, 1, "an untitled question is put to the person");
+  assert(untitled.prompted[0].question.text.trim(), "the person sees text in place of the missing wording");
+  assert.deepEqual(
+    untitled.prompted[0].question.options.map((option) => option.id),
+    ["1", "2"],
+    "and every option the server offered",
+  );
+  assert.deepEqual(
+    untitled.log.find((entry) => entry.permissionResponse).permissionResponse.outcome,
+    { outcome: "selected", optionId: "2" },
+  );
+  assert.equal(untitled.asked[0].answer, "2", "the transcript keeps the answer");
+  assert.equal(untitled.events.at(-1).message.stopReason, "stop");
 
   // An untrusted workspace declines the prompt.
   const untrusted = await ask({ question: "trust", trusted: false });

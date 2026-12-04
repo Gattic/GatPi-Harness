@@ -198,7 +198,9 @@ them:
 - **Questions go to the person.** The server's `ask_question` interaction (a
   multiple-choice question it raises as a permission request on a synthetic
   `interaction_*` tool call, with no kind and no input), a plan approval or any
-  other question is not a call, so policy picks none of its options. Pi shows
+  other question is not a call, so policy picks none of its options. An
+  interaction is a question even when the server sends it without any text;
+  Pi then says so in place of the wording and still shows its options. Pi shows
   the question and the server's options, numbered so two options with the same
   text stay distinct, in a dialog while the server waits, and the chosen option
   goes back to the server, so the turn continues. Esc, an aborted turn, or a

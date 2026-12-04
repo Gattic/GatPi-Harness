@@ -225,6 +225,42 @@ function trustPrompt(options = TRUST_PROMPT_OPTIONS) {
     "policy never picks the person's answer, even when every option is an allow",
   );
 
+  // An interaction without any wording is still a question for the person: as a
+  // call, policy would answer it with its first allow_once option. Pi gives it
+  // text, because the dialog and the transcript entry are drawn from it.
+  const untitled = {
+    "an empty title": { toolCallId: "interaction_0a0b0c0d", title: "", rawInput: {} },
+    "a blank title": { toolCallId: "interaction_1b1c1d1e", title: "  \n ", rawInput: {} },
+    "no title": { toolCallId: "interaction_2c2d2e2f", rawInput: {} },
+  };
+  for (const [label, toolCall] of Object.entries(untitled)) {
+    const request = permission(toolCall, interaction.options);
+    const question = acpQuestion(request);
+    assert(question, `an interaction with ${label} is a question`);
+    assert(question.text.trim(), `an interaction with ${label} has text to show`);
+    assert.equal(question.trust, false);
+    assert.deepEqual(question.options.map((option) => option.id), ["1", "2"], `${label} keeps its options`);
+    const decided = decideAcpPermission(request, { cwd, mode: "block", projectTrusted: true });
+    assert.equal(decided.toolName, "acp_other");
+    assert.deepEqual(
+      acpPermissionResponse(request, decided),
+      { outcome: { outcome: "cancelled" } },
+      `an interaction with ${label} is never answered with its first option`,
+    );
+  }
+  // Without wording it cannot be the workspace-trust prompt, so Pi's trust does not answer it.
+  const untitledTrust = permission({ toolCallId: "interaction_3d3e3f40", title: "", rawInput: {} }, [
+    { optionId: "trust", name: "Trust Workspace", kind: "allow_once" },
+    { optionId: "deny", name: "Don't Trust", kind: "reject_once" },
+  ]);
+  assert.equal(acpQuestion(untitledTrust).trust, false);
+  assert.deepEqual(
+    acpPermissionResponse(untitledTrust, decideAcpPermission(untitledTrust, { cwd, mode: "block", projectTrusted: true })),
+    { outcome: { outcome: "cancelled" } },
+  );
+  // A call without wording that is not an interaction is still policy's to judge.
+  assert.equal(acpQuestion(permission({ toolCallId: "call-6", kind: "other", title: "", rawInput: {} })), undefined);
+
   // A call Pi can judge is never mistaken for a question.
   assert.equal(acpQuestion(permission({ kind: "execute", rawInput: { CommandLine: "git status" } })), undefined);
   assert.equal(acpQuestion(permission({ kind: "edit", rawInput: { TargetFile: path.join(cwd, "a.txt") } })), undefined);
