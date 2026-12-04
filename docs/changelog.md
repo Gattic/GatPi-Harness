@@ -1,5 +1,20 @@
 # Changelog
 
+## run-monitor-persistent-alerts - 2026-12-04
+
+- Matched and settled `run_monitor` edges are now posted with `pi.sendMessage`
+  as a displayed `run-monitor-alert` custom message with `triggerTurn: false`,
+  after the script check. The alert stays in the transcript instead of an info
+  status line that the next status replaced, and it is in the model's context
+  from its next LLM call. It still sends no user message and starts no turn.
+- Background timers, session restore and slash commands post the alert; a
+  command that posts it does not also notify it. `run_monitor` tool results
+  post none because the result already reaches the model. Timeout and error
+  edges stay warning notifications. Print mode also prints the alert line.
+- Edge telemetry, managed-process settlement records and script checks are
+  unchanged. `tests/run-monitor-extension.test.js` covers alert delivery,
+  options, observers, telemetry, timeouts, script failures and stale sessions.
+
 ## memory-gates-accrue - 2026-12-04
 
 - Every memory rollout gate (M0–M5) now accrues from ordinary sessions with no

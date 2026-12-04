@@ -36,10 +36,17 @@ function sessionId(ctx: any): string {
   return String(ctx.sessionManager.getSessionId());
 }
 
-// Who observed a monitor transition. Background timers and session restore
-// announce the edge; commands notify their own result, and tool results already
-// carry the outcome to the model. No observer sends a user message.
+// Who observed a monitor transition. Matched and settled edges report the work
+// itself, so background timers, session restore and commands post them as a
+// displayed session message that stays in the transcript and reaches the model on
+// its next turn without starting one. A run_monitor tool result already carries
+// the edge to the model. Timeout and error edges say nothing about the work, so
+// they stay notifications: a background warning or the command's own result.
 type Observer = "background" | "command" | "tool";
+type Observed = { monitor: any; alerted: boolean };
+
+const ALERT_STATUSES = new Set(["matched", "settled"]);
+const ALERT_MESSAGE_TYPE = "run-monitor-alert";
 
 function kindAlias(value: string): "bg_run" | "run_deck" {
   const normalized = String(value || "").trim().toLowerCase().replace(/-/g, "_");
@@ -126,10 +133,42 @@ export default function runMonitor(pi: ExtensionAPI) {
     });
   });
 
-  const pollOnce = async (ctx: any, monitorId: string, observer: Observer) => {
+  const postAlert = (ctx: any, monitor: any) => {
+    const text = formatMonitor(monitor);
+    pi.sendMessage({
+      customType: ALERT_MESSAGE_TYPE,
+      content: text,
+      display: true,
+      details: {
+        monitorId: monitor.monitorId,
+        kind: monitor.kind,
+        targetId: monitor.targetId,
+        status: monitor.status,
+        reason: monitor.reason,
+        scriptCheck: monitor.scriptCheck || null,
+      },
+    }, { triggerTurn: false });
+    // Print mode renders no custom messages; headless runs keep their output line.
+    if (!ctx.hasUI) notify(ctx, text, "info");
+  };
+
+  // Returns whether the edge was posted as a session alert, so a command does not
+  // repeat it as a notification. A replaced or shut-down session gets nothing:
+  // its captured pi and ctx are stale.
+  const reportEdge = (ctx: any, monitor: any, observer: Observer, generation: number): boolean => {
+    if (shuttingDown || generation !== sessionGeneration) return false;
+    if (ALERT_STATUSES.has(monitor.status)) {
+      if (observer === "tool") return false;
+      postAlert(ctx, monitor);
+      return true;
+    }
+    if (observer === "background") notify(ctx, formatMonitor(monitor), "warning");
+    return false;
+  };
+
+  const pollOnce = async (ctx: any, monitorId: string, observer: Observer): Promise<Observed | null> => {
     if (shuttingDown) return null;
     const generation = sessionGeneration;
-    const announce = observer === "background";
     const ownerSessionId = sessionId(ctx);
     let before: any;
     let after: any;
@@ -140,10 +179,11 @@ export default function runMonitor(pi: ExtensionAPI) {
       clearTimer(monitorId);
       refreshStatus(ctx);
       if (before) featureSignal(ctx, "error", before, "infrastructure-failed");
-      if (announce) notify(ctx, `run monitor ${monitorId} failed: ${error.message || String(error)}`, "warning");
+      if (observer === "background") notify(ctx, `run monitor ${monitorId} failed: ${error.message || String(error)}`, "warning");
       return null;
     }
 
+    let alerted = false;
     if (after.status !== "active") {
       clearTimer(monitorId);
       refreshStatus(ctx);
@@ -159,13 +199,10 @@ export default function runMonitor(pi: ExtensionAPI) {
         } catch (error: any) {
           notify(ctx, `run monitor ${after.monitorId} script check failed: ${error.message || String(error)}`, "warning");
         }
-      }
-      if (announce && before.status === "active" && after.status !== "stopped" && !shuttingDown && generation === sessionGeneration) {
-        const level = after.status === "matched" || after.status === "settled" ? "info" : "warning";
-        notify(ctx, formatMonitor(after), level);
+        alerted = reportEdge(ctx, after, observer, generation);
       }
     }
-    return after;
+    return { monitor: after, alerted };
   };
 
   const poll = (ctx: any, monitorId: string, observer: Observer) => {
@@ -194,8 +231,9 @@ export default function runMonitor(pi: ExtensionAPI) {
     refreshStatus(ctx);
   };
 
-  const start = async (ctx: any, params: any, observer: Exclude<Observer, "background">) => {
+  const start = async (ctx: any, params: any, observer: Exclude<Observer, "background">): Promise<Observed> => {
     shuttingDown = false;
+    const generation = sessionGeneration;
     const ownerSessionId = sessionId(ctx);
     const active = listMonitors(ctx.cwd, { ownerSessionId, status: "active" });
     if (active.length >= MAX_ACTIVE) throw new Error(`run monitor limit reached (${MAX_ACTIVE}); stop an existing monitor first`);
@@ -218,14 +256,16 @@ export default function runMonitor(pi: ExtensionAPI) {
       try { recordManagedProcessEvent(ctx.cwd, monitor.kind, monitor.targetId, "settlement-notified", { eventKey: monitor.monitorId }); } catch {}
       featureSignal(ctx, "settlement-notified", monitor);
     }
+    let alerted = false;
     if (monitor.status !== "active") {
       try {
         monitor = await runScriptCheck(ctx, monitor);
       } catch (error: any) {
         notify(ctx, `run monitor ${monitor.monitorId} script check failed: ${error.message || String(error)}`, "warning");
       }
+      alerted = reportEdge(ctx, monitor, observer, generation);
     }
-    return monitor;
+    return { monitor, alerted };
   };
 
   pi.on("input" as any, (event: any, ctx: any) => {
@@ -246,7 +286,7 @@ export default function runMonitor(pi: ExtensionAPI) {
         notify(ctx, `run monitor ${monitor.monitorId} check failed: ${error.message || String(error)}`, "warning");
         return null;
       });
-      if (checked?.status === "active") schedule(ctx, checked);
+      if (checked?.monitor.status === "active") schedule(ctx, checked.monitor);
     }
     refreshStatus(ctx);
   });
@@ -267,7 +307,7 @@ export default function runMonitor(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("monitor-start", {
-    description: "Periodically monitor a bg_run/run_deck target and run a script check when it settles or matches",
+    description: "Periodically monitor a bg_run/run_deck target; settlement or a milestone posts a session alert after a script check",
     handler: async (args: string, ctx: any) => {
       const [head, pattern] = String(args || "").split("::").map((part) => part.trim());
       const [kindText, targetId, intervalSeconds, timeoutSeconds] = head.split(/\s+/);
@@ -275,14 +315,14 @@ export default function runMonitor(pi: ExtensionAPI) {
         return notify(ctx, "Usage: /monitor-start <bg_run|run_deck> <target-id> [interval-seconds] [timeout-seconds] [:: pattern]", "warning");
       }
       try {
-        const monitor = await start(ctx, {
+        const { monitor, alerted } = await start(ctx, {
           kind: kindAlias(kindText),
           targetId,
           pattern: pattern || undefined,
           intervalMs: intervalSeconds ? Number(intervalSeconds) * 1_000 : undefined,
           timeoutMs: timeoutSeconds ? Number(timeoutSeconds) * 1_000 : undefined,
         }, "command");
-        notify(ctx, formatMonitor(monitor), "info");
+        if (!alerted) notify(ctx, formatMonitor(monitor), "info");
       } catch (error: any) {
         notify(ctx, error.message || String(error), "warning");
       }
@@ -306,7 +346,7 @@ export default function runMonitor(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("monitor-check", {
-    description: "Check a run monitor immediately; terminal edges show the script probe",
+    description: "Check a run monitor immediately; a matched or settled edge is posted as a session alert",
     handler: async (args: string, ctx: any) => {
       const monitorId = String(args || "").trim();
       if (!monitorId) return notify(ctx, "Usage: /monitor-check <monitor-id>", "warning");
@@ -314,7 +354,7 @@ export default function runMonitor(pi: ExtensionAPI) {
         notify(ctx, error.message || String(error), "warning");
         return null;
       });
-      if (checked) notify(ctx, formatMonitor(checked), "info");
+      if (checked && !checked.alerted) notify(ctx, formatMonitor(checked.monitor), "info");
     },
   });
 
@@ -343,10 +383,10 @@ export default function runMonitor(pi: ExtensionAPI) {
   pi.registerTool({
     name: "run_monitor",
     label: "Run monitor",
-    description: "Periodically check a registered bg_run or run_deck target while the owning Pi session is alive. start creates an edge-triggered monitor that stops and notifies when optional literal milestone text appears, the target settles, the observation deadline expires, or checking errors. Terminal edges run scripts/run-monitor-check.js and show its target probe in the notification; no monitor check sends a user message or starts a model turn. status/list inspect monitors; check samples immediately; stop stops only the monitor, never the target process.",
+    description: "Periodically check a registered bg_run or run_deck target while the owning Pi session is alive. start creates an edge-triggered monitor that stops and notifies when optional literal milestone text appears, the target settles, the observation deadline expires, or checking errors. Terminal edges run scripts/run-monitor-check.js; matched and settled edges are then posted to the session as a persistent alert with the script probe, which the model sees on its next turn. No monitor check sends a user message or starts a model turn. status/list inspect monitors; check samples immediately; stop stops only the monitor, never the target process.",
     promptSnippet: "Monitor bg_run/run_deck work and report settlement or milestones without starting model turns",
     promptGuidelines: [
-      "Use run_monitor after bg_run or run_deck when the user asks for periodic monitoring or notification of a long-running process. Its checks are script-backed and never wake the model, so end the turn instead of polling.",
+      "Use run_monitor after bg_run or run_deck when the user asks for periodic monitoring or notification of a long-running process. Its checks are script-backed and never wake the model, so end the turn instead of polling; matched and settled alerts are added to the session and visible on your next turn.",
       "Do not use automation_loop merely to babysit one long-running process; run_monitor observes process state without repeating model work.",
     ],
     parameters: Type.Object({
@@ -363,11 +403,12 @@ export default function runMonitor(pi: ExtensionAPI) {
       let details: any;
       if (params.operation === "start") {
         if (!params.kind || !params.targetId) throw new Error("run_monitor start requires kind and targetId");
-        details = await start(ctx, params, "tool");
+        details = (await start(ctx, params, "tool")).monitor;
       } else if (params.operation === "check") {
         if (!params.monitorId) throw new Error("run_monitor check requires monitorId");
-        details = await poll(ctx, params.monitorId, "tool");
-        if (!details) throw new Error(`run monitor check failed: ${params.monitorId}`);
+        const checked = await poll(ctx, params.monitorId, "tool");
+        if (!checked) throw new Error(`run monitor check failed: ${params.monitorId}`);
+        details = checked.monitor;
       } else if (params.operation === "stop") {
         if (!params.monitorId) throw new Error("run_monitor stop requires monitorId");
         details = stopMonitor(ctx.cwd, params.monitorId, { ownerSessionId });

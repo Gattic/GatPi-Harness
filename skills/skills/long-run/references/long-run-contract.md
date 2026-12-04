@@ -79,7 +79,7 @@ Classify the result:
 
 ### 4. Monitor without busy waiting
 
-On later turns, query `bg_run status/logs` or `run_deck status` once. If `run_monitor` is available and periodic notification was requested, let its edge-triggered timer observe the target and end the turn; terminal edges run the script checker and show its target probe. Its terminal checks are script-backed and never start a model turn. Do not start an automation loop or duplicate the monitor. Report only new, relevant information:
+On later turns, query `bg_run status/logs` or `run_deck status` once. If `run_monitor` is available and periodic notification was requested, let its edge-triggered timer observe the target and end the turn; terminal edges run the script checker, and a matched or settled edge is added to the session as an alert with its target probe, visible on your next turn. Its terminal checks are script-backed and never start a model turn. Do not start an automation loop or duplicate the monitor. Report only new, relevant information:
 
 - alive/exit state;
 - current step or progress;

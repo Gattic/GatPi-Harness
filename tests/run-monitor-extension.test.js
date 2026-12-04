@@ -1,8 +1,9 @@
 "use strict";
 
-// Behavioral script-check tests for the run-monitor extension: loads index.ts
-// through Pi's jiti loader against a stub Pi API and drives the real timer,
-// session-restore, slash-command, and tool paths over repository-local jobs.
+// Behavioral tests for the run-monitor extension: loads index.ts through Pi's
+// jiti loader against a stub Pi API and drives the real timer, session-restore,
+// slash-command, and tool paths over repository-local jobs. Matched and settled
+// edges must arrive as one persistent session alert that never starts a turn.
 
 const assert = require("node:assert/strict");
 const { execSync } = require("node:child_process");
@@ -31,8 +32,10 @@ childProcess.execFile = (...args) => {
   return invoke();
 };
 
-process.env.PI_EXTENSION_TELEMETRY = "0";
-process.env.PI_RUN_MONITOR_INTENT_TELEMETRY = "0";
+// Telemetry stays on so edge signals are checked; it writes only into each
+// fixture's own .pi directory.
+process.env.PI_EXTENSION_TELEMETRY = "1";
+process.env.PI_RUN_MONITOR_INTENT_TELEMETRY = "1";
 
 let piPackageRoot;
 try {
@@ -89,6 +92,20 @@ function setup(options = {}) {
   return { cwd, ctx, notifications };
 }
 
+function featureActions(cwd) {
+  const file = path.join(cwd, ".pi", "extension-telemetry", "events.jsonl");
+  if (!fs.existsSync(file)) return [];
+  return fs.readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    .filter((event) => event.kind === "feature-signal" && event.feature === "run-monitor")
+    .map((event) => event.action);
+}
+
+function managedUsage(cwd, jobId) {
+  return JSON.parse(fs.readFileSync(path.join(cwd, ".pi", "jobs", `${jobId}.json`), "utf8")).managedUsage;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function waitFor(predicate, label, timeoutMs = 5_000) {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
@@ -118,46 +135,62 @@ async function waitFor(predicate, label, timeoutMs = 5_000) {
   const commands = new Map();
   const tools = new Map();
   const sent = [];
+  const alerts = [];
   factory({
     on(name, handler) { handlers.set(name, handler); },
     registerCommand(name, definition) { commands.set(name, definition); },
     registerTool(definition) { tools.set(definition.name, definition); },
     sendUserMessage(content, options) { sent.push({ content, options }); },
+    sendMessage(message, options) { alerts.push({ message, options }); },
   });
+  const alertsFor = (monitorId) => alerts.filter((alert) => alert.message.details?.monitorId === monitorId);
+  const notifiedAbout = (notifications, monitorId) => notifications.filter((item) => item.message.includes(monitorId));
   const tool = (ctx, params) => tools.get("run_monitor").execute("call", params, undefined, undefined, ctx);
   const command = (ctx, name, args) => commands.get(name).handler(args, ctx);
   const restore = (ctx) => handlers.get("session_start")({ reason: "reload" }, ctx);
   const shutdown = (ctx) => handlers.get("session_shutdown")({ reason: "quit" }, ctx);
 
-  // A background timer observes settlement, runs the script checker, and shows
-  // the fresh probe. No user message or model turn is sent.
+  // A background timer observes settlement, runs the script checker, and posts
+  // one persistent alert with the fresh probe. It never starts a model turn, and
+  // the edge telemetry and managed-process settlement record are unchanged.
   {
     const { cwd, ctx, notifications } = setup();
     writeJob(cwd, "job-timer");
     const started = await tool(ctx, { operation: "start", kind: "bg_run", targetId: "job-timer", intervalMs: 1_000 });
+    const monitorId = started.details.monitorId;
     assert.equal(started.details.status, "active");
-    assert.equal(sent.length, 0, "an active monitor stays quiet");
+    assert.equal(alertsFor(monitorId).length, 0, "an active monitor posts no alert");
     settleJob(cwd, "job-timer", 0);
-    await waitFor(
-      () => notifications.some((item) => item.message.includes(`${started.details.monitorId} [settled]`)),
-      "the settlement script check",
-    );
-    assert.equal(sent.length, 0, "the timer edge never sends a user message");
-    const edge = notifications.find((item) => item.message.includes(`${started.details.monitorId} [settled]`));
-    assert.equal(edge.level, "info");
-    assert.match(edge.message, /script-check=exited \(exit 0\)/);
-    assert.equal(readMonitor(cwd, started.details.monitorId).scriptCheck.exitCode, 0);
-    assert.equal(readMonitor(cwd, started.details.monitorId).wake, undefined, "no wake claim is recorded");
+    await waitFor(() => alertsFor(monitorId).length > 0, "the settlement alert");
 
-    await command(ctx, "monitor-check", started.details.monitorId);
+    const [alert] = alertsFor(monitorId);
+    assert.deepEqual(alert.options, { triggerTurn: false }, "the alert never starts a model turn");
+    assert.equal(alert.message.customType, "run-monitor-alert");
+    assert.equal(alert.message.display, true, "the alert stays visible in the transcript");
+    assert.match(alert.message.content, new RegExp(`^${monitorId} \\[settled\\] bg_run:job-timer .*reason=target is exited \\(exit 0\\) script-check=exited \\(exit 0\\)`));
+    assert.deepEqual(
+      { kind: alert.message.details.kind, targetId: alert.message.details.targetId, status: alert.message.details.status, scriptExit: alert.message.details.scriptCheck.exitCode },
+      { kind: "bg_run", targetId: "job-timer", status: "settled", scriptExit: 0 },
+    );
+    assert.equal(notifiedAbout(notifications, monitorId).length, 0, "the edge is not a transient status notification");
+    assert.equal(sent.length, 0, "the timer edge never sends a user message");
+    assert.equal(readMonitor(cwd, monitorId).scriptCheck.exitCode, 0);
+    assert.equal(readMonitor(cwd, monitorId).wake, undefined, "no wake claim is recorded");
+    assert.deepEqual(featureActions(cwd), ["started", "settled", "settlement-notified"]);
+    assert.equal(managedUsage(cwd, "job-timer").settlementNotifications, 1);
+    assert.deepEqual(managedUsage(cwd, "job-timer").eventKeys["settlement-notified"], [monitorId]);
+
+    await command(ctx, "monitor-check", monitorId);
+    assert(notifiedAbout(notifications, monitorId).some((item) => item.message.includes("[settled]")), "a later check answers as a command result");
     await restore(ctx);
-    await tool(ctx, { operation: "check", monitorId: started.details.monitorId });
+    await tool(ctx, { operation: "check", monitorId });
+    assert.equal(alertsFor(monitorId).length, 1, "later checks and session restore never repeat the alert");
     assert.equal(sent.length, 0, "later checks and session restore never send");
     await shutdown(ctx);
   }
 
   // Session restore polls every active monitor; each terminal monitor gets its
-  // own script probe, and no monitor sends a user message.
+  // own script probe and its own alert, and no monitor sends a user message.
   {
     const { cwd, ctx, notifications } = setup();
     writeJob(cwd, "job-shared");
@@ -166,10 +199,13 @@ async function waitFor(predicate, label, timeoutMs = 5_000) {
     settleJob(cwd, "job-shared", 3);
     await restore(ctx);
     await waitFor(
-      () => notifications.some((item) => item.message.includes(`${first.details.monitorId} [settled]`))
-        && notifications.some((item) => item.message.includes(`${second.details.monitorId} [settled]`)),
-      "both settlement script checks",
+      () => alertsFor(first.details.monitorId).length === 1 && alertsFor(second.details.monitorId).length === 1,
+      "both settlement alerts",
     );
+    for (const { details } of [first, second]) {
+      assert.match(alertsFor(details.monitorId)[0].message.content, /\[settled\].*script-check=exited \(exit 3\)/);
+      assert.equal(notifiedAbout(notifications, details.monitorId).length, 0);
+    }
     assert.equal(sent.length, 0);
     const monitors = listMonitors(cwd, { ownerSessionId: SESSION_ID });
     assert.equal(monitors.length, 2);
@@ -194,28 +230,79 @@ async function waitFor(predicate, label, timeoutMs = 5_000) {
     const immediate = await tool(ctx, { operation: "start", kind: "bg_run", targetId: "job-tool-done" });
     assert.equal(immediate.details.status, "settled");
     assert.match(immediate.content[0].text, /script-check=exited \(exit 0\)/);
+    assert.equal(alertsFor(started.details.monitorId).length + alertsFor(immediate.details.monitorId).length, 0, "a tool result already carries the edge to the model");
     assert.equal(sent.length, 0, "run_monitor tool results never send");
     await shutdown(ctx);
   }
 
-  // Slash commands report to the user and run the same script check.
+  // Slash commands run the same script check; a matched or settled edge they
+  // observe is posted as the alert instead of a repeated notification.
   {
     const { cwd, ctx, notifications } = setup();
     writeJob(cwd, "job-command-done", { exitCode: 0 });
     await command(ctx, "monitor-start", "bg_run job-command-done");
-    assert(notifications.some((item) => /\[settled\] bg_run:job-command-done.*script-check=exited \(exit 0\)/.test(item.message)));
-    assert.equal(sent.length, 0);
+    const settledAlerts = alerts.filter((alert) => alert.message.details.targetId === "job-command-done");
+    assert.equal(settledAlerts.length, 1);
+    assert.deepEqual(settledAlerts[0].options, { triggerTurn: false });
+    assert.match(settledAlerts[0].message.content, /\[settled\] bg_run:job-command-done.*script-check=exited \(exit 0\)/);
+    assert.equal(notifiedAbout(notifications, "job-command-done").length, 0, "the command does not repeat its alert");
 
     writeJob(cwd, "job-pattern", { log: "warming up\n" });
-    const started = await tool(ctx, { operation: "start", kind: "bg_run", targetId: "job-pattern", pattern: "READY" });
+    await command(ctx, "monitor-start", "bg_run job-pattern 60 600 :: READY");
+    const activeAck = notifiedAbout(notifications, "job-pattern");
+    assert.equal(activeAck.length, 1, "an active start is acknowledged as a command result");
+    assert.match(activeAck[0].message, /\[active\]/);
+    const monitorId = activeAck[0].message.split(" ")[0];
     fs.appendFileSync(path.join(cwd, ".pi", "jobs", "job-pattern.log"), "READY\n");
-    await command(ctx, "monitor-check", started.details.monitorId);
-    assert(notifications.some((item) => /\[matched\] bg_run:job-pattern.*script-check=running/.test(item.message)));
+    await command(ctx, "monitor-check", monitorId);
+    assert.equal(alertsFor(monitorId).length, 1);
+    assert.match(alertsFor(monitorId)[0].message.content, /\[matched\] bg_run:job-pattern.*pattern="READY".*script-check=running/);
+    assert.equal(notifiedAbout(notifications, monitorId).length, 1, "the matched check is not repeated as a notification");
+    assert.deepEqual(featureActions(cwd).filter((action) => action === "matched"), ["matched"]);
     assert.equal(sent.length, 0, "a command-observed milestone never sends a user message");
     await shutdown(ctx);
   }
 
-  // Headless runs print the script-backed edge and never send a user message.
+  // A timeout says nothing about the work, so it stays a background warning
+  // and posts no alert.
+  {
+    const { cwd, ctx, notifications } = setup();
+    writeJob(cwd, "job-slow");
+    const started = await tool(ctx, { operation: "start", kind: "bg_run", targetId: "job-slow", intervalMs: 1_000, timeoutMs: 1_000 });
+    const monitorId = started.details.monitorId;
+    await waitFor(() => notifiedAbout(notifications, monitorId).length > 0, "the timeout warning");
+    const [warning] = notifiedAbout(notifications, monitorId);
+    assert.equal(warning.level, "warning");
+    assert.match(warning.message, /\[timed_out\].*script-check=running/);
+    assert.equal(alertsFor(monitorId).length, 0);
+    assert.deepEqual(featureActions(cwd), ["started", "timed-out"]);
+    await shutdown(ctx);
+  }
+
+  // An edge whose script check finishes after the session shut down posts
+  // nothing: the captured pi and ctx belong to a stale session.
+  {
+    const { cwd, ctx, notifications } = setup();
+    writeJob(cwd, "job-stale");
+    const started = await tool(ctx, { operation: "start", kind: "bg_run", targetId: "job-stale", intervalMs: 1_000 });
+    const monitorId = started.details.monitorId;
+    scriptCalls = 0;
+    scriptDelayMs = 500;
+    try {
+      settleJob(cwd, "job-stale", 0);
+      await waitFor(() => scriptCalls > 0, "the background script check");
+      await shutdown(ctx);
+      await waitFor(() => readMonitor(cwd, monitorId).scriptCheck, "the late script check");
+      await sleep(100);
+    } finally {
+      scriptDelayMs = 0;
+    }
+    assert.equal(alertsFor(monitorId).length, 0, "a stale session gets no alert");
+    assert.equal(notifiedAbout(notifications, monitorId).length, 0);
+  }
+
+  // Headless runs post the same alert and also print it, because print mode
+  // renders no custom messages. No user message is sent.
   {
     const { cwd, ctx } = setup({ hasUI: false });
     writeJob(cwd, "job-headless");
@@ -226,7 +313,8 @@ async function waitFor(predicate, label, timeoutMs = 5_000) {
     console.log = (message) => printed.push(String(message));
     try { await restore(ctx); } finally { console.log = log; }
     assert.equal(sent.length, 0);
-    assert(printed.some((line) => line.includes(`${started.details.monitorId} [settled]`) && line.includes("script-check=exited")), "headless notification falls back to stdout");
+    assert.equal(alertsFor(started.details.monitorId).length, 1, "headless sessions still receive the alert");
+    assert(printed.some((line) => line.includes(`${started.details.monitorId} [settled]`) && line.includes("script-check=exited")), "headless alert is also printed");
     assert.equal(readMonitor(cwd, started.details.monitorId).scriptCheck.exitCode, 0);
     await shutdown(ctx);
   }
@@ -256,14 +344,18 @@ async function waitFor(predicate, label, timeoutMs = 5_000) {
   }
 
   // A script failure is reported as a warning; the terminal monitor still
-  // notifies and no user message is sent.
+  // posts its alert and no user message is sent.
   {
     const { cwd, ctx, notifications } = setup();
     writeJob(cwd, "job-script-failure", { exitCode: 0 });
     failScriptChecks = true;
     try {
       await command(ctx, "monitor-start", "bg_run job-script-failure");
-      assert(notifications.some((item) => item.message.includes("script check failed")), "a script failure is reported as a warning");
+      assert(notifications.some((item) => item.level === "warning" && item.message.includes("script check failed")), "a script failure is reported as a warning");
+      const failedAlerts = alerts.filter((alert) => alert.message.details.targetId === "job-script-failure");
+      assert.equal(failedAlerts.length, 1, "the settled edge is still posted");
+      assert.doesNotMatch(failedAlerts[0].message.content, /script-check=/);
+      assert.equal(failedAlerts[0].message.details.scriptCheck, null);
       assert.equal(sent.length, 0);
     } finally {
       failScriptChecks = false;

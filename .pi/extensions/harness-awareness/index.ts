@@ -37,7 +37,7 @@ const AWARENESS = [
   },
   {
     tools: ["run_monitor"],
-    text: "- Periodic observation: run_monitor watches an existing bg_run/run_deck target and notifies on literal milestone match, settlement, timeout, or error; terminal edges run scripts/run-monitor-check.js, so script-backed checks never start a model turn. Use it instead of automation_loop merely to babysit one process.",
+    text: "- Periodic observation: run_monitor watches an existing bg_run/run_deck target and notifies on literal milestone match, settlement, timeout, or error; terminal edges run scripts/run-monitor-check.js, so script-backed checks never start a model turn; matched and settled alerts are added to the session for your next turn. Use it instead of automation_loop merely to babysit one process.",
   },
   {
     tools: ["experiment_ledger"],

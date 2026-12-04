@@ -9,8 +9,9 @@ Status: implemented
 
 Its behavior is bounded:
 
-- it notifies only on an edge: pattern matched, target settled, observation timed out, or checking failed;
-- on a terminal edge it runs `scripts/run-monitor-check.js` to probe the target and records the result as `scriptCheck`; it never sends a user message or starts a model turn;
+- it reports only on an edge: pattern matched, target settled, observation timed out, or checking failed;
+- on a terminal edge it runs `scripts/run-monitor-check.js` to probe the target and records the result as `scriptCheck`;
+- a matched or settled edge is posted to the session as a persistent alert that the model sees on its next turn; it never sends a user message or starts a model turn;
 - it never launches, stops, or mutates the target process.
 
 Use `automation_loop` only when model work itself must repeat. Use `run_monitor` when one already-launched process merely needs observation. `bg_run`/`run_deck` point-in-time status and logs remain available, but explicit periodic-notification requests should attach this monitor rather than trigger repeated model polling.
@@ -70,20 +71,26 @@ The script:
 
 Because the checker is local and deterministic, it can also run from cron or a shell loop with `--watch` when no agent session is open. Monitor state is repository-local and session-bound; the script accepts `--session` to keep checks scoped to the owning session.
 
-## Notification
+## Alerts and notifications
 
-Who observed the terminal edge decides how the result is shown:
+A matched or settled edge reports the monitored work itself, so after the script check it is posted as a session alert: `pi.sendMessage` with `customType: "run-monitor-alert"`, `display: true` and `triggerTurn: false`. The content is the monitor line with `script-check=…`; `details` carries `monitorId`, `kind`, `targetId`, `status`, `reason` and `scriptCheck`. The alert:
 
-| Observer | Notification |
-|---|---|
-| Background timer or session restore | edge notification with `script-check=…` |
-| `/monitor-start` (already terminal) or `/monitor-check` | command result with `script-check=…` |
-| `run_monitor start`/`check` tool result | tool result with `script-check=…` |
-| Print/JSON session (`hasUI` false) | stdout line with `script-check=…` |
+- stays in the transcript as a custom message, unlike a status notification, which the next status line replaces;
+- is in the model's context from its next LLM call: at once when the session is idle, or at the end of the current turn while the agent runs, because Pi never inserts it between a tool call and its result;
+- is not a user message and never starts a turn.
 
-No observer sends a user message or starts a model turn. `timed_out`, `error`, and `stopped` edges are notifications only because they say nothing about the work itself.
+Who observed the edge decides how it is shown:
 
-Repeated checks are safe: terminal monitors are not sampled again, and the script probe only refreshes bounded target metadata. `run_monitor` tool results and slash commands never queue follow-ups.
+| Observer | matched / settled | timed_out / error |
+|---|---|---|
+| Background timer or session restore | session alert | warning notification |
+| `/monitor-start` (already terminal) or `/monitor-check` | session alert; the command does not repeat it | command result |
+| `run_monitor start`/`check` tool | tool result with `script-check=…`; no alert, because the result already reaches the model | tool result |
+| Print/JSON session (`hasUI` false) | session alert, also printed as a text line because print mode renders no custom messages | printed line |
+
+`timed_out` and `error` edges stay notifications because they say nothing about the work itself; `stopped` is reported only to the command or tool that stopped the monitor. An edge whose script check finishes after its session shut down or was replaced posts nothing.
+
+Repeated checks are safe: terminal monitors are not sampled again, so each edge posts at most one alert, and the script probe only refreshes bounded target metadata. Nothing queues a follow-up or user message.
 
 ## Lifecycle and state
 
@@ -95,7 +102,7 @@ State is private and repository-local:
 
 Each record is bound to the owning Pi session id. Active monitors survive `/reload` because the new extension instance restores monitors for the same session. `session_shutdown` clears every timer; orderly quit/new/resume/fork marks the old session's monitors stopped without touching their targets. A crash can leave an active record, which resumes only if that same Pi session is reopened.
 
-Timers are `unref()`'d. In print mode, a monitor performs its immediate check but does not keep the process alive. Periodic notifications and script checks are therefore intended for persistent TUI/RPC sessions.
+Timers are `unref()`'d. In print mode, a monitor performs its immediate check but does not keep the process alive. Periodic alerts and script checks are therefore intended for persistent TUI/RPC sessions; RPC clients receive an alert as the `message_start`/`message_end` events of a custom message.
 
 Polls avoid GPU probes and persist only bounded status metadata, never raw log tails. Optional literal patterns are capped at 500 characters and matched against at most the latest 32 KiB of target log text. Monitor state files use mode `0600`; the state directory uses `0700`.
 

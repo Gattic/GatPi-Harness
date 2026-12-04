@@ -174,7 +174,7 @@ Periodic long-run observation is provided separately by `extensions/run-monitor/
 /monitor-status [monitor-id]  /monitor-check <monitor-id>  /monitor-stop <monitor-id>  /monitors
 ```
 
-The `run_monitor` model tool periodically samples an existing `bg_run` or `run_deck` target while the owning Pi session is alive. It never stops the target; it notifies only when optional literal milestone text appears, the process settles, the observation deadline expires, or checking fails. Terminal edges run `scripts/run-monitor-check.js`, which probes the target and records the result without sending a user message or starting a model turn. Use it instead of `automation_loop` merely to babysit one process. See `docs/run-monitor.md`.
+The `run_monitor` model tool periodically samples an existing `bg_run` or `run_deck` target while the owning Pi session is alive. It never stops the target; it notifies only when optional literal milestone text appears, the process settles, the observation deadline expires, or checking fails. Terminal edges run `scripts/run-monitor-check.js`, which probes the target and records the result; matched and settled edges are then posted to the session as a persistent alert the model sees on its next turn, without sending a user message or starting a model turn. Use it instead of `automation_loop` merely to babysit one process. See `docs/run-monitor.md`.
 
 Git evidence commands, provided by `extensions/git-evidence-courier/`:
 
