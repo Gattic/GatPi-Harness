@@ -9,27 +9,19 @@
 // output; supports both the linked source monorepo and a published install.
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
-let tuiPath = null;
-try {
-  const globalRoot = execSync("npm root -g", { encoding: "utf8" }).trim();
-  const globalPackage = path.join(globalRoot, "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(globalPackage)) {
-    const packageRoot = fs.realpathSync(globalPackage);
-    const candidates = [
-      path.join(packageRoot, "node_modules", "@earendil-works", "pi-tui", "dist", "tui-main-screen.js"),
-      path.resolve(packageRoot, "..", "tui", "dist", "tui-main-screen.js"),
-    ];
-    tuiPath = candidates.find((candidate) => fs.existsSync(candidate)) || null;
-  }
-} catch {}
-if (!tuiPath) {
-  console.log("pi-tui viewport anchor tests skipped (active built pi-tui not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("pi-tui viewport anchor tests");
+if (!piPackageRoot) process.exit(0);
+const tuiCandidates = [
+  path.join(piPackageRoot, "node_modules", "@earendil-works", "pi-tui", "dist", "tui-main-screen.js"),
+  path.resolve(piPackageRoot, "..", "tui", "dist", "tui-main-screen.js"),
+];
+const tuiPath = tuiCandidates.find((candidate) => fs.existsSync(candidate));
+// A linked Pi without its built TUI is a broken install, not a missing one.
+assert(tuiPath, `the linked Pi has no built pi-tui; looked for ${tuiCandidates.join(" and ")}`);
 
 function emulate(data, rows) {
   let screen = Array.from({ length: rows }, () => "");

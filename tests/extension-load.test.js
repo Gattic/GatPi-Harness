@@ -10,6 +10,7 @@ const assert = require("node:assert/strict");
 const { execSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 const { writeFakeExecutable } = require("./helpers/fake-executable");
 const { buildRepoContext } = require("../src/repo-context.js");
@@ -19,16 +20,8 @@ const { currentMemorySourceEvidence } = require("../src/memory-effectiveness-sou
 const { ROLE_OUTPUT_SCHEMAS, validateJsonSchema } = require("../src/role-result-schemas.js");
 const { HermesAdvisoryAdapter } = require("../src/integration-boundary.js");
 
-let piPackageRoot = null;
-try {
-  const globalRoot = execSync("npm root -g", { encoding: "utf8" }).trim();
-  const candidate = path.join(globalRoot, "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("extension-load tests skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("extension-load tests");
+if (!piPackageRoot) process.exit(0);
 
 function resolveRuntimePackage(packageName, workspaceName) {
   const installed = path.join(piPackageRoot, "node_modules", "@earendil-works", packageName);

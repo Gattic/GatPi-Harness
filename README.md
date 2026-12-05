@@ -78,6 +78,8 @@ node scripts/pi-harness-refresh.mjs --all          # Pi + extensions + skills + 
 node scripts/pi-harness-refresh.mjs --check-only   # checks without deploying
 ```
 
+The tests load the linked Pi, so a test that needs it fails when `npm root -g` has no `@earendil-works/pi-coding-agent`, rather than passing without having run. On a machine meant to run without Pi, `PI_TEST_ALLOW_MISSING_PI=1` makes the extension, provider and session tests report themselves skipped instead, and `node scripts/check-all.mjs` lists them; the tests that cannot run at all without Pi still fail.
+
 Restart Pi after a `--pi` refresh; use `/reload` after extension or skill changes. Install the optional adapters (Hermes, CodeGraph, Semgrep, Obsidian) and see the migration guide in **[wiki/installation.md](wiki/installation.md)**.
 
 ### Windows

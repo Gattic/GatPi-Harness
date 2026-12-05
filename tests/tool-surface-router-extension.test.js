@@ -7,21 +7,14 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
 // "carry on" must keep the task's tools rather than reset them.
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
 delete process.env.PI_TOOL_SURFACE_ROUTER;
 
-let piPackageRoot;
-try {
-  const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("tool surface router extension tests skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("tool surface router extension tests");
+if (!piPackageRoot) process.exit(0);
 
 (async () => {
   const jitiModule = require(require.resolve("jiti", { paths: [piPackageRoot] }));

@@ -4,21 +4,15 @@
 // `input` as a JSON string, which used to be read as a packet with no fields,
 // saved as empty evidence, and reported current.
 const assert = require("node:assert/strict");
-const { execFileSync, execSync } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 const { EvidenceStore } = require("../src/evidence-binder");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
-let piPackageRoot;
-try {
-  const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("evidence-binder input behavior skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("evidence-binder input tests");
+if (!piPackageRoot) process.exit(0);
 function runtimePackage(packageName, workspaceName) {
   const installed = path.join(piPackageRoot, "node_modules", "@earendil-works", packageName);
   if (fs.existsSync(path.join(installed, "package.json"))) return fs.realpathSync(installed);

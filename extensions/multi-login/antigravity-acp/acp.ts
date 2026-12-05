@@ -155,9 +155,9 @@ export type AcpPermissionResponse =
 
 /**
  * Something the server asks the person instead of asking permission for an
- * action: a workspace-trust prompt, a plan approval, a free-form question.
- * Pi cannot render a dialog while the server waits inside a streaming turn, so
- * the request is declined and the question is shown in the transcript.
+ * action: a workspace-trust prompt, a plan approval, a multiple-choice question.
+ * Pi asks the person while the server waits; a question nobody answers is
+ * declined and the server's turn is cancelled.
  */
 export interface AcpQuestion {
 	text: string;
@@ -165,6 +165,8 @@ export interface AcpQuestion {
 	/** The question is a workspace-trust decision, which Pi's own trust answers. */
 	trust: boolean;
 	options: Array<{ id: string; name: string }>;
+	/** The id of the option chosen, when the question was answered. */
+	answer?: string;
 }
 
 /** Pi's answer to one permission request, plus what it could not decide. */
@@ -197,6 +199,8 @@ export interface AcpClientLike {
 	newSession(cwd: string, signal?: AbortSignal, options?: AcpNewSessionOptions): Promise<AcpSessionNewResult>;
 	setModel(sessionId: string, modelId: string, signal?: AbortSignal): Promise<void>;
 	prompt(sessionId: string, prompt: unknown[], signal?: AbortSignal): Promise<AcpPromptResponse>;
+	/** Cancels the session's prompt turn (`session/cancel`); its prompt then ends `cancelled`. */
+	cancel(sessionId: string): void;
 	close(): Promise<void>;
 }
 
@@ -641,7 +645,7 @@ export class AcpClient implements AcpClientLike {
 		signal?: AbortSignal,
 	): Promise<AcpPromptResponse> {
 		if (signal?.aborted) throw new AcpAbortError();
-		const onAbort = (): void => this.notify("session/cancel", { sessionId });
+		const onAbort = (): void => this.cancel(sessionId);
 		signal?.addEventListener("abort", onAbort, { once: true });
 		try {
 			return await this.request<AcpPromptResponse>(
@@ -653,11 +657,15 @@ export class AcpClient implements AcpClientLike {
 		} catch (error) {
 			// A deadline Pi imposed must stop the server's turn too, or the agent keeps
 			// working invisibly after Pi has already reported the turn as failed.
-			if (error instanceof AcpTimeoutError) this.notify("session/cancel", { sessionId });
+			if (error instanceof AcpTimeoutError) this.cancel(sessionId);
 			throw error;
 		} finally {
 			signal?.removeEventListener("abort", onAbort);
 		}
+	}
+
+	cancel(sessionId: string): void {
+		this.notify("session/cancel", { sessionId });
 	}
 
 	async close(): Promise<void> {

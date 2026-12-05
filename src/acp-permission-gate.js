@@ -10,9 +10,9 @@
  * is refused, and the notification carries the approval key so
  * `/policy-approve <key>` grants it when the person accepts the risk.
  *
- * The answer is never blocked on a dialog. Pi cannot render one while the
- * assistant turn is streaming and the server is waiting for this response, so
- * an interactive prompt here deadlocks the turn until the ACP prompt timeout.
+ * A call is never put to a person: policy answers it at once. A question the
+ * server asks the person is not a call; the gate picks none of its options and
+ * returns it with the outcome, so the provider can ask the person.
  *
  * `enforce` applies the same decision to a call Pi executes itself, which is how
  * the ACP file callbacks stay under Pi's policy.
@@ -72,8 +72,10 @@ function createAcpPermissionGate(options = {}) {
     if (onDecision) onDecision(decision);
     // An allowed call is routine. A refusal must say why and how to accept it,
     // or the server's own "denied by pre-tool hook" wording is the only thing
-    // the user sees.
+    // the user sees. A question for the person is not a refusal: the provider
+    // asks it or records it in the transcript.
     if (decision.allow || !ctx?.ui?.notify) return;
+    if (decision.question && !decision.question.trust) return;
     const keys = (decision.missingApprovals || []).map((item) => item.key);
     const hint = keys.length ? `\nApprove once with: /policy-approve ${keys[0]}` : "";
     ctx.ui.notify(`${formatAcpPermissionDecision(decision)}${hint}`, "warning");
@@ -104,7 +106,7 @@ function createAcpPermissionGate(options = {}) {
     },
     /**
      * Answer one ACP `session/request_permission` request immediately, and
-     * report a question the server asked instead of a call Pi could judge.
+     * return a question the server asked instead of a call Pi could judge.
      */
     async request(request) {
       const decision = decide(request);

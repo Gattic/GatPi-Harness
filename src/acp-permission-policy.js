@@ -9,12 +9,11 @@
  * cancelling everything: the same shell parsing, path rules, approval store and
  * mode that gate Pi tool calls decide what the ACP agent may do.
  *
- * The gate never asks a person mid-stream. A Pi dialog cannot render while the
- * assistant turn is still streaming and the server is waiting for its answer,
- * so a prompt there deadlocks the turn. Conforming calls are approved from
- * policy, violations are refused with their approval key, and the person grants
- * the key with `/policy-approve` (or the policy_enforcer tool) when they accept
- * the risk.
+ * Calls are never put to a person. Conforming calls are approved from policy,
+ * violations are refused with their approval key, and the person grants the key
+ * with `/policy-approve` (or the policy_enforcer tool) when they accept the
+ * risk. A question the server asks the person is not a call: this module
+ * recognizes it and picks none of its options, so the person answers it.
  *
  * Only requests the server actually raises are visible here. Tool calls the
  * server's own policy auto-approves never reach this module.
@@ -44,8 +43,24 @@ const ACTION_KINDS = new Set([
   "browser",
   "mcp",
 ]);
-/** A workspace-trust prompt: Pi's own trust decision answers it. */
-const TRUST_PATTERN = /\b(trust|trusted|workspace trust)\b/iu;
+/**
+ * The server raises its `ask_question` interactions (a multiple-choice question
+ * for the person) as permission requests on a synthetic tool call with this id
+ * prefix, no kind and no input, so the title alone may not read as a question.
+ */
+const INTERACTION_ID_PREFIX = "interaction_";
+/** What Pi shows for an interaction the server sent without any wording; its options still say what it asks. */
+const UNTITLED_QUESTION_TEXT = "The agent asked a question without any text.";
+/**
+ * The server's own workspace-trust prompt, raised before it runs a workspace's
+ * agent hooks, is an interaction about the workspace that offers exactly these
+ * options. Pi's trust decision answers it. A question the model asks is an
+ * interaction too, and its wording or option labels may mention trust, so the
+ * prompt is recognized by its whole shape: a question misread as the trust
+ * prompt would be answered on the person's behalf.
+ */
+const TRUST_OPTION_IDS = ["trust", "deny"];
+const WORKSPACE_PATTERN = /\bworkspace\b/iu;
 /** Titles that read as a question for the person rather than a call to judge. */
 const QUESTION_PATTERN = /\?\s*$|\b(plan|question|confirm|proceed|approve)\b/iu;
 
@@ -117,6 +132,12 @@ function questionText(toolCall = {}) {
   return [...new Set(parts)].join(" — ").slice(0, 4000);
 }
 
+function isTrustPrompt(interaction, text, options) {
+  if (!interaction || !WORKSPACE_PATTERN.test(text)) return false;
+  const ids = options.map((option) => String(option?.optionId ?? ""));
+  return ids.length === TRUST_OPTION_IDS.length && TRUST_OPTION_IDS.every((id) => ids.includes(id));
+}
+
 /**
  * Whether a request is a question for the person rather than permission for an
  * action. Pi can only judge calls: it has a command or a path, and its policy
@@ -133,15 +154,18 @@ function acpQuestion(request) {
   // So is a call to an MCP tool, which the server reports as kind `other`: its
   // arguments are free text that can read like a question or a trust prompt.
   if (toolCall?._meta?.is_mcp_tool_call === true) return undefined;
+  // An interaction is a question even without wording; as a call, policy would
+  // answer it with its first option.
+  const interaction = String(toolCall?.toolCallId ?? "").startsWith(INTERACTION_ID_PREFIX);
   const text = questionText(toolCall);
-  if (!text) return undefined;
+  if (!text && !interaction) return undefined;
   const kind = String(toolCall?.kind || "other").trim().toLowerCase();
   const options = optionList(request?.options);
-  const trust = TRUST_PATTERN.test(text);
-  const asks = QUESTION_KINDS.has(kind) || trust || (!ACTION_KINDS.has(kind) && QUESTION_PATTERN.test(text));
+  const asks = interaction || QUESTION_KINDS.has(kind) || (!ACTION_KINDS.has(kind) && QUESTION_PATTERN.test(text));
   if (!asks) return undefined;
+  const trust = isTrustPrompt(interaction, text, options);
   return {
-    text,
+    text: text || UNTITLED_QUESTION_TEXT,
     kind,
     trust,
     options: options.map((option) => ({
@@ -195,8 +219,8 @@ function decideAcpPermission(permission, options = {}) {
   const question = acpQuestion(permission);
   if (question) {
     // Pi answers a trust prompt from its own trust decision. Every other
-    // question is one only the person can answer, so it is declined and shown
-    // in the transcript; picking an option here would decide it for them.
+    // question is the person's to answer, so policy picks none of its options;
+    // picking one here would decide it for them.
     const trusted = options.projectTrusted === true;
     // Pi grants one request, never a standing server-side trust, because the
     // server's own approvals would then bypass this gate.
@@ -222,7 +246,7 @@ function decideAcpPermission(permission, options = {}) {
             : answered
               ? "the workspace is trusted in Pi"
               : "the workspace is trusted in Pi, but the server offers only a standing grant"
-          : "the server asked a question Pi cannot answer while the turn streams",
+          : "the server asked the person a question",
       ],
       missingApprovals: [],
       optionId,

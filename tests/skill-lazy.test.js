@@ -5,9 +5,8 @@
 // the model can load a body only when a task matches.
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
-const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 const {
   SECTION_NAME,
   isGlobalSkill,
@@ -123,13 +122,8 @@ assert.equal(rewriteSkillsBlock("<skills>\nunknown format\n</skills>", applied),
 
 // Extension hook: mutation without a forced prompt, rewrite with one.
 (async () => {
-  let piPackageRoot;
-  try {
-    const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-    if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-  } catch {}
+  const piPackageRoot = requirePiPackageRoot("skill-lazy extension hook tests");
   if (!piPackageRoot) {
-    console.log("skill-lazy tests skipped extension hook (global pi install not found)");
     console.log("skill lazy tests passed");
     return;
   }
