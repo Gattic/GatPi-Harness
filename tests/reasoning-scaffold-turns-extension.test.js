@@ -11,21 +11,15 @@ const assert = require("node:assert/strict");
 const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
 for (const name of ["PI_JEV_TURN_INTENT", "PI_SUBAGENT_PARENT_ID"]) delete process.env[name];
 process.env.PI_COGNITIVE_AUTO_VERIFY = "0";
 process.env.PI_COGNITIVE_AUTO_BRANCH = "0";
 process.env.PI_COGNITIVE_ORCHESTRATION_ENABLED = "0";
 
-let piPackageRoot;
-try {
-  const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("reasoning scaffold turn tests skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("reasoning scaffold turn tests");
+if (!piPackageRoot) process.exit(0);
 
 function runtimePackage(packageName, workspaceName) {
   const installed = path.join(piPackageRoot, "node_modules", "@earendil-works", packageName);

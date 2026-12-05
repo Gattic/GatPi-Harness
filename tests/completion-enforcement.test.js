@@ -15,9 +15,9 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
 // pause/scope limit, a clarification question, and another continuation owner.
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
 const {
   COMPLETION_ENFORCEMENT_VERSION,
@@ -349,17 +349,10 @@ assert.match(extensionSource, /scheduleContinuation/, "the continuation is re-ch
 assert.match(extensionSource, /commandTurn/, "slash-command turns are not enforced under the previous objective");
 assert.match(extensionSource, /type === "compaction"/, "assistant messages older than a compaction boundary are stale");
 
-// --- Behavioral run of the real extension (skipped without a pi install) ---
+// --- Behavioral run of the real extension (needs the linked Pi) ---
 
-let piPackageRoot = null;
-try {
-  const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("completion enforcement tests passed (extension behavior skipped: global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("completion enforcement extension tests");
+if (!piPackageRoot) process.exit(0);
 
 function runtimePackage(packageName, workspaceName) {
   const installed = path.join(piPackageRoot, "node_modules", "@earendil-works", packageName);

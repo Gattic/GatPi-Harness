@@ -4,9 +4,10 @@
 // `input` as a JSON string, which used to be spread as an object, silently
 // dropping pinned commands and approved public API removals.
 const assert = require("node:assert/strict");
-const { execFileSync, execSync } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 // Keep the advisory providers out of this test; they do not affect the input contract.
@@ -15,15 +16,8 @@ process.env.PI_SEMGREP = "0";
 process.env.PI_CODEGRAPH = "0";
 process.env.PI_VISUAL_VERIFICATION = "0";
 
-let piPackageRoot;
-try {
-  const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("verification-center input behavior skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("verification-center input tests");
+if (!piPackageRoot) process.exit(0);
 function runtimePackage(packageName, workspaceName) {
   const installed = path.join(piPackageRoot, "node_modules", "@earendil-works", packageName);
   if (fs.existsSync(path.join(installed, "package.json"))) return fs.realpathSync(installed);

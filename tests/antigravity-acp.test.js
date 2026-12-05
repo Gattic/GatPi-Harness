@@ -10,23 +10,12 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 const { pathToFileURL } = require("node:url");
 const zlib = require("node:zlib");
-const { execSync } = require("node:child_process");
 
-let piPackageRoot;
-try {
-  const candidate = path.join(
-    execSync("npm root -g", { encoding: "utf8" }).trim(),
-    "@earendil-works",
-    "pi-coding-agent",
-  );
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("antigravity-acp tests passed; extension behavior skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("antigravity-acp tests");
+if (!piPackageRoot) process.exit(0);
 
 const jitiModule = require(require.resolve("jiti", { paths: [piPackageRoot] }));
 const createJiti = jitiModule.createJiti || jitiModule;

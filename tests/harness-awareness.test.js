@@ -6,21 +6,13 @@
 // activation path.
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
-const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
 delete process.env.PI_HARNESS_AWARE;
 
-let piPackageRoot;
-try {
-  const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("harness awareness tests skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("harness awareness tests");
+if (!piPackageRoot) process.exit(0);
 
 (async () => {
   const jitiModule = require(require.resolve("jiti", { paths: [piPackageRoot] }));

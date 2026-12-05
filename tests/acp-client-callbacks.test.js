@@ -8,21 +8,10 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { execSync } = require("node:child_process");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
-let piPackageRoot;
-try {
-  const candidate = path.join(
-    execSync("npm root -g", { encoding: "utf8" }).trim(),
-    "@earendil-works",
-    "pi-coding-agent",
-  );
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("acp-client-callbacks tests passed; extension behavior skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("acp-client-callbacks tests");
+if (!piPackageRoot) process.exit(0);
 
 const jitiModule = require(require.resolve("jiti", { paths: [piPackageRoot] }));
 const createJiti = jitiModule.createJiti || jitiModule;

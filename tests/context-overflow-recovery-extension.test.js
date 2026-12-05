@@ -2,9 +2,9 @@
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
 process.env.PI_COMPACTION_RECOVERY_NETWORK = "0";
 process.env.PI_COMPACTION_RECOVERY_AUTO_CONTINUE_OUTPUT_LIMIT = "1";
@@ -12,16 +12,8 @@ process.env.PI_COMPACTION_RECOVERY_MAX_OUTPUT_LIMIT_CONTINUATIONS = "3";
 process.env.PI_COMPACTION_PROACTIVE_MAX_CHARS = "1000";
 process.env.PI_COMPACTION_PROACTIVE_PERCENT = "80";
 
-let piPackageRoot;
-try {
-  const globalRoot = execSync("npm root -g", { encoding: "utf8" }).trim();
-  const candidate = path.join(globalRoot, "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("context-overflow-recovery extension behavior skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("context-overflow-recovery extension tests");
+if (!piPackageRoot) process.exit(0);
 
 function runtimePackage(packageName, workspaceName) {
   const installed = path.join(piPackageRoot, "node_modules", "@earendil-works", packageName);

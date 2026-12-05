@@ -9,8 +9,9 @@ const { assertNoGroupAccess } = require("./helpers/capabilities");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 const readline = require("node:readline");
-const { execSync, spawn } = require("node:child_process");
+const { spawn } = require("node:child_process");
 
 const { createAcpPermissionGate } = require("../src/acp-permission-gate");
 const { createAcpHarnessTools } = require("../src/acp-harness-tools");
@@ -433,18 +434,10 @@ process.on("exit", (code) => {
 async function main() {
   await toolServerTests();
 
-  let piPackageRoot;
-  try {
-    const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-    if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-  } catch {}
+  const piPackageRoot = requirePiPackageRoot("acp-harness-tools session tests");
   if (piPackageRoot) await sessionTests(piPackageRoot);
   finished = true;
-  console.log(
-    piPackageRoot
-      ? "acp-harness-tools tests passed"
-      : "acp-harness-tools tests passed; session behavior skipped (global pi install not found)",
-  );
+  console.log("acp-harness-tools tests passed");
 }
 
 main().catch((error) => {

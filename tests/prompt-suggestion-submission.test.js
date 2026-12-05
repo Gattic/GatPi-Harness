@@ -6,21 +6,15 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { globalNpmRoot } = require("./helpers/global-root");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
 process.env.PI_PROMPT_SUGGESTIONS = "1";
 process.env.PI_PROMPT_SUGGESTIONS_REFINE = "1";
 process.env.PI_PROMPT_SUGGESTION_ACCEPT_KEY = "tab";
 process.env.PI_PROMPT_SUGGESTION_RETRY_KEY = "ctrl+r";
 
-let piRoot;
-try {
-  const globalRoot = globalNpmRoot();
-  piRoot = fs.realpathSync(path.join(globalRoot, "@earendil-works/pi-coding-agent"));
-} catch {
-  console.log("prompt submission tests skipped (global pi install not found)");
-  process.exit(0);
-}
+const piRoot = requirePiPackageRoot("prompt submission tests");
+if (!piRoot) process.exit(0);
 const runtimePackage = (name, workspace) => {
   const installed = path.join(piRoot, "node_modules/@earendil-works", name);
   return fs.existsSync(path.join(installed, "package.json")) ? fs.realpathSync(installed) : path.resolve(piRoot, "..", workspace);

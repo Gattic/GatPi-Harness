@@ -7,20 +7,13 @@
 // cannot see that.
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 const { pathToFileURL } = require("node:url");
 
-let piPackageRoot;
-try {
-  const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("agent skills Pi load tests skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("agent skills Pi load tests");
+if (!piPackageRoot) process.exit(0);
 
 (async () => {
   const { loadSkillsFromDir } = await import(pathToFileURL(path.join(piPackageRoot, "dist", "index.js")).href);

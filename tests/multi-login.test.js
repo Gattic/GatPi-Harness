@@ -4,10 +4,10 @@
 // extension through Pi's jiti loader with the real built-in providers and a stub Pi API.
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
 const { expandPriority, nextCandidate, isAccountFailure, validateConfig, CooldownStore, DirectoryModelStore } = require("../src/multi-login.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
@@ -114,15 +114,8 @@ for (const text of [
   fs.rmSync(dir, { recursive: true });
 }
 
-let piPackageRoot;
-try {
-  const candidate = path.join(execSync("npm root -g", { encoding: "utf8" }).trim(), "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("multi-login logic tests passed; extension behavior skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("multi-login extension tests");
+if (!piPackageRoot) process.exit(0);
 
 // Exercise the actual registered provider and native Pi transport; never contact a live endpoint.
 async function assertAnthropicHandshake(provider) {

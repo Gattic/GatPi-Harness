@@ -6,10 +6,10 @@
 // edges must arrive as one persistent session alert that never starts a turn.
 
 const assert = require("node:assert/strict");
-const { execSync } = require("node:child_process");
 const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { requirePiPackageRoot } = require("./helpers/pi-install");
 
 // The extension imports execFile at module load. Wrap it so a test can
 // simulate a script failure without renaming the shared checker file.
@@ -37,16 +37,8 @@ childProcess.execFile = (...args) => {
 process.env.PI_EXTENSION_TELEMETRY = "1";
 process.env.PI_RUN_MONITOR_INTENT_TELEMETRY = "1";
 
-let piPackageRoot;
-try {
-  const globalRoot = execSync("npm root -g", { encoding: "utf8" }).trim();
-  const candidate = path.join(globalRoot, "@earendil-works", "pi-coding-agent");
-  if (fs.existsSync(candidate)) piPackageRoot = fs.realpathSync(candidate);
-} catch {}
-if (!piPackageRoot) {
-  console.log("run-monitor extension behavior skipped (global pi install not found)");
-  process.exit(0);
-}
+const piPackageRoot = requirePiPackageRoot("run-monitor extension tests");
+if (!piPackageRoot) process.exit(0);
 
 function runtimePackage(packageName, workspaceName) {
   const installed = path.join(piPackageRoot, "node_modules", "@earendil-works", packageName);
