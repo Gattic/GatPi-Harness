@@ -4,7 +4,7 @@ import { validateToolArguments } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { ANTIGRAVITY_PROVIDER_ID, antigravityProvider } from "./antigravity/index";
 import { ANTIGRAVITY_ACP_PROVIDER_ID, antigravityAcpProvider } from "./antigravity-acp/index";
-import { closeAcpConversations } from "./antigravity-acp/stream";
+import { closeAcpConversations, questionOptionLabels } from "./antigravity-acp/stream";
 import { loadAcpMcpServers } from "./antigravity-acp/mcp-servers";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
@@ -132,21 +132,20 @@ export default function multiLogin(pi: ExtensionAPI) {
     },
     // A question is the person's to answer, so Pi asks it while the server waits
     // inside the turn. Esc, an aborted turn or a session without a UI leave it
-    // unanswered: the server's turn ends, and the person answers in their next message.
+    // unanswered: Pi cancels the server's turn, its reply ends with the question,
+    // and the person answers in their next message.
     askQuestion: async (question: any, signal?: AbortSignal) => {
       const ui = activeContext?.hasUI ? activeContext.ui : undefined;
       if (!ui?.select || question.options.length === 0) return undefined;
-      // The dialog returns the chosen label, and two options can share their
-      // text, so each label carries its position to stay unique.
-      const labels: string[] = question.options.map(
-        (option: any, index: number) => `${index + 1}. ${option.name || option.id}`,
-      );
+      const labels = questionOptionLabels(question);
       const choice = await ui.select(`${question.text}\n(Esc: answer in your next message instead)`, labels, { signal });
       const index = choice === undefined ? -1 : labels.indexOf(choice);
       return index < 0 ? undefined : question.options[index].id;
     },
-    // The question and its answer are part of the conversation, not a transient toast.
-    onQuestion: (question: any) => {
+    // Pi answers the workspace-trust prompt from its own trust, without a dialog,
+    // so the transcript shows the decision. Questions for the person need no
+    // entry: the dialog, the question's row and the reply already show them.
+    onTrustPrompt: (question: any) => {
       pi.appendEntry?.(ACP_QUESTION_ENTRY, question);
     },
   });
@@ -154,16 +153,24 @@ export default function multiLogin(pi: ExtensionAPI) {
   pi.registerProvider(acp);
   pi.registerEntryRenderer?.(ACP_QUESTION_ENTRY, (entry: any, _options: any, theme: any) => {
     const data = entry.data as
-      | { text?: string; options?: Array<{ id?: string; name?: string }>; answer?: string }
+      | { text?: string; trust?: boolean; options?: Array<{ id?: string; name?: string }>; answer?: string }
       | undefined;
-    if (!data?.text) return undefined;
-    const answered = data.answer !== undefined;
-    const lines = [`${theme.fg(answered ? "accent" : "warning", "ACP question")}: ${data.text}`];
+    // The entry records a trust decision; anything else is not one.
+    if (!data?.trust || !data.text) return undefined;
+    const trusted = data.answer !== undefined;
+    const lines = [`${theme.fg(trusted ? "accent" : "warning", "ACP workspace trust")}: ${data.text}`];
     for (const option of data.options ?? []) {
       const label = option.name || option.id || "";
-      lines.push(answered && option.id === data.answer ? `  ${theme.fg("accent", `→ ${label}`)}` : `  ${theme.fg("dim", label)}`);
+      lines.push(trusted && option.id === data.answer ? `  ${theme.fg("accent", `→ ${label}`)}` : `  ${theme.fg("dim", label)}`);
     }
-    lines.push(theme.fg("dim", answered ? "Answered." : "Not answered during the turn; reply in your next message."));
+    lines.push(
+      theme.fg(
+        "dim",
+        trusted
+          ? "Answered from Pi's trust in this project: the server runs the workspace's hooks."
+          : "Declined: the server skips the workspace's hooks for this session.",
+      ),
+    );
     return new Text(lines.join("\n"), 0, 0);
   });
   for (const [baseId, count] of Object.entries(config.accounts) as [string, number][]) {

@@ -10,6 +10,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const zlib = require("node:zlib");
 const { execSync } = require("node:child_process");
 
@@ -32,6 +33,9 @@ const createJiti = jitiModule.createJiti || jitiModule;
 const aiRoot = fs.existsSync(path.join(piPackageRoot, "node_modules", "@earendil-works", "pi-ai"))
   ? fs.realpathSync(path.join(piPackageRoot, "node_modules", "@earendil-works", "pi-ai"))
   : fs.realpathSync(path.resolve(piPackageRoot, "..", "ai"));
+const agentCoreRoot = fs.existsSync(path.join(piPackageRoot, "node_modules", "@earendil-works", "pi-agent-core"))
+  ? fs.realpathSync(path.join(piPackageRoot, "node_modules", "@earendil-works", "pi-agent-core"))
+  : fs.realpathSync(path.resolve(piPackageRoot, "..", "agent"));
 const ROOT = path.resolve(__dirname, "..");
 const EXT = path.join(ROOT, "extensions", "multi-login", "antigravity-acp");
 const jiti = createJiti(path.join(EXT, "manifest.ts"), {
@@ -2356,8 +2360,10 @@ async function sessionContinuityTests() {
 }
 
 // A server that asks the person a question instead of asking permission for a
-// call. It continues its turn with an answer and ends it when the question is
-// declined.
+// call, and handles the answer the way server 1.5.2 does: it continues its turn
+// with an answer, and takes a declined question for a cancelled turn, so it
+// stops without ending the turn until the client sends session/cancel. A
+// declined workspace-trust prompt only skips the hooks, and the turn goes on.
 const MOCK_QUESTION_SERVER = String.raw`
 const fs = require("node:fs");
 const readline = require("node:readline");
@@ -2368,6 +2374,15 @@ const questions = {
     options: [
       { optionId: "npm", name: "npm" },
       { optionId: "pnpm", name: "pnpm" },
+    ],
+  },
+  // A question asked before the server reported its call.
+  unreported: {
+    unreported: true,
+    toolCall: { toolCallId: "call-10", kind: "ask_user", title: "Which test runner should I use?" },
+    options: [
+      { optionId: "vitest", name: "Vitest" },
+      { optionId: "jest", name: "Jest" },
     ],
   },
   // The server's workspace-trust prompt, raised by its hooks loader through ask_question.
@@ -2409,6 +2424,12 @@ const log = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + "\n");
 const update = (payload) =>
   send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "session-1", update: payload } });
 let promptId;
+const text = (value) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
+const endTurn = (stopReason) => {
+  if (promptId === undefined) return;
+  send({ jsonrpc: "2.0", id: promptId, result: { stopReason, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } });
+  promptId = undefined;
+};
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   const message = JSON.parse(line);
@@ -2416,21 +2437,27 @@ rl.on("line", (line) => {
     log({ permissionResponse: message.result });
     const outcome = message.result && message.result.outcome;
     const answered = outcome && outcome.outcome === "selected";
+    const toolCallId = question.toolCall.toolCallId;
     update({
-      sessionUpdate: "agent_message_chunk",
-      content: { type: "text", text: answered ? "Using " + outcome.optionId + "." : "Waiting for your answer." },
+      sessionUpdate: "tool_call_update",
+      toolCallId,
+      status: answered ? "completed" : "failed",
+      rawOutput: answered ? "Response received" : "Interaction cancelled",
     });
-    send({
-      jsonrpc: "2.0",
-      id: promptId,
-      result: {
-        stopReason: answered ? "end_turn" : "cancelled",
-        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-      },
-    });
+    if (answered) {
+      text("Using " + outcome.optionId + ".");
+      endTurn("end_turn");
+    } else if (process.env.ACP_MOCK_QUESTION === "trust") {
+      text("Continuing without the workspace hooks.");
+      endTurn("end_turn");
+    }
     return;
   }
   switch (message.method) {
+    case "session/cancel":
+      log({ cancel: message.params });
+      endTurn("cancelled");
+      break;
     case "initialize":
       send({
         jsonrpc: "2.0",
@@ -2462,7 +2489,8 @@ rl.on("line", (line) => {
       break;
     case "session/prompt":
       promptId = message.id;
-      update({ sessionUpdate: "tool_call", ...question.toolCall, status: "pending" });
+      text("Let me ask first.");
+      if (!question.unreported) update({ sessionUpdate: "tool_call", ...question.toolCall, status: "pending" });
       send({
         jsonrpc: "2.0",
         id: 9001,
@@ -2488,6 +2516,9 @@ async function questionAuthorityTests() {
   const modelsModule = await jiti.import(path.join(EXT, "models.ts"));
   const acpModule = await jiti.import(path.join(EXT, "acp.ts"));
   const { createAcpPermissionGate } = require(path.join(ROOT, "src", "acp-permission-gate.js"));
+  // Pi's agent loop and transcript conversion, as a Pi session runs them.
+  const piAgentCore = await import(pathToFileURL(path.join(agentCoreRoot, "dist", "index.js")).href);
+  const piCodingAgent = await import(pathToFileURL(path.join(piPackageRoot, "dist", "index.js")).href);
   const neon = modelsModule.FALLBACK_MODELS.find((model) => model.id === "gemini-4-neon");
 
   async function ask(options = {}) {
@@ -2495,58 +2526,89 @@ async function questionAuthorityTests() {
     const mockPath = path.join(dir, "mock-question.cjs");
     fs.writeFileSync(mockPath, MOCK_QUESTION_SERVER);
     const logPath = path.join(dir, "mock.log");
-    const asked = [];
+    const trustPrompts = [];
     const prompted = [];
     const controller = new AbortController();
     const gate = createAcpPermissionGate({
       cwd: dir,
       getContext: () => ({ isProjectTrusted: () => options.trusted === true }),
     });
-    const stream = streamModule.createAcpStream(
-      neon,
-      { systemPrompt: "Be helpful", messages: [{ role: "user", content: "Set up the repo" }] },
-      { cwd: dir, signal: controller.signal },
-      {
-        resolveRuntime: async () => ({ command: process.execPath, args: [mockPath], source: "env" }),
-        createClient: (clientOptions) =>
-          new acpModule.AcpClient({
-            ...clientOptions,
-            env: {
-              ...process.env,
-              ACP_MOCK_LOG: logPath,
-              ACP_MOCK_QUESTION: options.question ?? "package",
+    const deps = {
+      resolveRuntime: async () => ({ command: process.execPath, args: [mockPath], source: "env" }),
+      createClient: (clientOptions) =>
+        new acpModule.AcpClient({
+          ...clientOptions,
+          env: {
+            ...process.env,
+            ACP_MOCK_LOG: logPath,
+            ACP_MOCK_QUESTION: options.question ?? "package",
+          },
+          initializeTimeoutMs: 5_000,
+          operationTimeoutMs: 5_000,
+          promptTimeoutMs: 5_000,
+        }),
+      cwd: dir,
+      permission: (request) => gate.request(request),
+      ...(options.answer
+        ? {
+            askQuestion: (question, signal) => {
+              prompted.push({ question, signal });
+              return options.answer(signal, controller);
             },
-            initializeTimeoutMs: 5_000,
-            operationTimeoutMs: 5_000,
-            promptTimeoutMs: 5_000,
-          }),
-        cwd: dir,
-        permission: (request) => gate.request(request),
-        ...(options.answer
-          ? {
-              askQuestion: (question, signal) => {
-                prompted.push({ question, signal });
-                return options.answer(signal, controller);
-              },
-            }
-          : {}),
-        onQuestion: (question) => asked.push(question),
-      },
-    );
+          }
+        : {}),
+      onTrustPrompt: (question) => trustPrompts.push(question),
+    };
     const events = [];
-    for await (const event of stream) events.push(event);
+    // The transcript Pi's own agent loop keeps for the turn.
+    let transcript = [];
+    if (options.throughPi) {
+      transcript = await piAgentCore
+        .agentLoop(
+          [{ role: "user", content: "Set up the repo", timestamp: Date.now() }],
+          { systemPrompt: "Be helpful", messages: [], tools: [] },
+          { model: neon, convertToLlm: piCodingAgent.convertToLlm },
+          controller.signal,
+          (model, context, streamOptions) =>
+            streamModule.createAcpStream(model, context, { ...streamOptions, cwd: dir }, deps),
+        )
+        .result();
+    } else {
+      const stream = streamModule.createAcpStream(
+        neon,
+        { systemPrompt: "Be helpful", messages: [{ role: "user", content: "Set up the repo" }] },
+        { cwd: dir, signal: controller.signal },
+        deps,
+      );
+      for await (const event of stream) events.push(event);
+    }
     // A question withdrawn by an abort settles after the turn's last event, and
-    // an aborted turn can stop the server before it hears any answer.
+    // an aborted turn can stop the server before, or while, it logs what it heard.
     await new Promise((resolve) => setImmediate(resolve));
     const log = fs.existsSync(logPath)
       ? fs
           .readFileSync(logPath, "utf8")
-          .trim()
           .split("\n")
+          .filter((line) => line.endsWith("}"))
           .map((line) => JSON.parse(line))
       : [];
-    return { events, asked, prompted, log };
+    return { events, transcript, trustPrompts, prompted, log };
   }
+
+  // What the turn's reply says: what print mode prints, what a subagent returns,
+  // and what the model reads on the next turn.
+  const replyBlocks = (result) => result.events.at(-1).message.content;
+  const replyText = (result) =>
+    replyBlocks(result)
+      .filter((block) => block.type === "text")
+      .map((block) => block.text)
+      .join("\n");
+  const UNANSWERED_PACKAGE_QUESTION = [
+    "Unanswered question: Which package manager should I use?",
+    "1. npm",
+    "2. pnpm",
+    "Reply with your answer to continue.",
+  ].join("\n");
 
   // The person picks an option: the server gets it and the turn continues.
   const answered = await ask({ answer: async () => "pnpm" });
@@ -2559,24 +2621,111 @@ async function questionAuthorityTests() {
     { outcome: "selected", optionId: "pnpm" },
     "the person's choice is the server's answer",
   );
-  assert.equal(answered.asked.length, 1, "an answered question stays in the transcript");
-  assert.equal(answered.asked[0].answer, "pnpm", "with the option the person chose");
+  // The question's row records the answer (below), so no entry repeats it.
+  assert.deepEqual(answered.trustPrompts, [], "a question for the person is not reported as a trust prompt");
   assert.equal(answered.events.at(-1).type, "done");
   assert.equal(answered.events.at(-1).message.stopReason, "stop");
   assert(
     answered.events.some((event) => event.type === "text_delta" && event.delta === "Using pnpm."),
     "the server continues its turn with the answer",
   );
+  assert(!answered.log.some((entry) => entry.cancel), "an answered question does not cancel the turn");
+  assert.doesNotMatch(replyText(answered), /Unanswered question/u, "an answered question is not repeated in the reply");
 
-  // Esc (or no UI) leaves the question unanswered: it is declined and the turn ends.
+  // Only the server's session holds the answer, and the server's own row for the
+  // question says no more than "Response received". Pi rebuilds that session
+  // from its transcript (after compaction, an idle close or a cancelled turn),
+  // and compaction summarizes the transcript, so the answer must be in it: the
+  // question's row carries it into the tool result Pi's agent loop records.
+  const ANSWERED_PACKAGE_QUESTION = [
+    "Question for the person: Which package manager should I use?",
+    "1. npm",
+    "2. pnpm",
+    "The person answered: 2. pnpm",
+  ].join("\n");
+  const kept = await ask({ answer: async () => "pnpm", throughPi: true });
+  assert.deepEqual(
+    kept.transcript.map((message) => message.role),
+    ["user", "assistant", "toolResult"],
+    "Pi's transcript pairs the question's row with its tool result",
+  );
+  const keptResult = kept.transcript[2];
+  assert.equal(keptResult.toolCallId, "call-9");
+  assert.equal(keptResult.isError, false);
+  assert.deepEqual(
+    keptResult.content,
+    [{ type: "text", text: `Response received\n\n${ANSWERED_PACKAGE_QUESTION}` }],
+    "the tool result records the question, its options and the person's answer",
+  );
+  // A rebuilt session is given the transcript, and with it the answer.
+  const rebuiltPrompt = streamModule
+    .buildPrompt({
+      systemPrompt: "Be helpful",
+      messages: piCodingAgent.convertToLlm([
+        ...kept.transcript,
+        { role: "user", content: "Now add a lint script", timestamp: Date.now() },
+      ]),
+    })
+    .map((block) => block.text ?? "")
+    .join("\n");
+  assert(
+    rebuiltPrompt.includes(`Tool result:\nResponse received\n\n${ANSWERED_PACKAGE_QUESTION}`),
+    "a rebuilt session learns what the person answered",
+  );
+  // Compaction summarizes exactly this rendering of the transcript.
+  assert(
+    piCodingAgent
+      .serializeConversation(piCodingAgent.convertToLlm(kept.transcript))
+      .includes(`[Tool result]: Response received\n\n${ANSWERED_PACKAGE_QUESTION}`),
+    "compaction's summarizer is given the person's answer",
+  );
+  // A question the server asks before it reports its call still keeps its answer.
+  const early = await ask({ question: "unreported", answer: async () => "jest", throughPi: true });
+  assert.deepEqual(
+    early.transcript.map((message) => message.role),
+    ["user", "assistant", "toolResult"],
+  );
+  assert.equal(early.transcript[2].toolCallId, "call-10");
+  assert.equal(
+    early.transcript[2].content[0].text,
+    "Response received\n\nQuestion for the person: Which test runner should I use?\n1. Vitest\n2. Jest\nThe person answered: 2. Jest",
+  );
+
+  // Esc (or no UI) leaves the question unanswered. The server takes the decline
+  // for a cancelled turn and waits for session/cancel, so Pi cancels the turn
+  // first, then declines; the turn ends instead of failing.
   const escaped = await ask({ answer: async () => undefined });
   assert.equal(escaped.prompted.length, 1);
-  assert.equal(
-    escaped.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.outcome,
-    "cancelled",
-  );
-  assert.equal(escaped.asked[0].answer, undefined, "a declined question has no answer");
+  const declineAt = escaped.log.findIndex((entry) => entry.permissionResponse);
+  const cancelAt = escaped.log.findIndex((entry) => entry.cancel);
+  assert.equal(escaped.log[declineAt].permissionResponse.outcome.outcome, "cancelled");
+  assert(cancelAt >= 0, "an unanswered question cancels the server's turn");
+  assert.equal(escaped.log[cancelAt].cancel.sessionId, "session-1");
+  assert(cancelAt < declineAt, "the turn is cancelled before its pending question is declined");
+  assert.deepEqual(escaped.trustPrompts, [], "the reply, not an entry, records an unanswered question");
   assert.equal(escaped.events.at(-1).message.stopReason, "stop", "a declined question ends the turn, not fails it");
+  // The reply ends with the question and its options, after what the server said.
+  assert.deepEqual(
+    replyBlocks(escaped).at(-1),
+    { type: "text", text: UNANSWERED_PACKAGE_QUESTION },
+    "the reply ends with the unanswered question and its numbered options",
+  );
+  assert.match(replyText(escaped), /^Let me ask first\.[\s\S]*Unanswered question/u);
+  // A fresh session gets that reply, so the model knows what the next message answers.
+  const nextTurn = streamModule
+    .buildPrompt({
+      systemPrompt: "Be helpful",
+      messages: [
+        { role: "user", content: "Set up the repo" },
+        escaped.events.at(-1).message,
+        { role: "user", content: "pnpm" },
+      ],
+    })
+    .map((block) => block.text ?? "")
+    .join("\n");
+  const askedAt = nextTurn.indexOf("Unanswered question: Which package manager should I use?\n1. npm\n2. pnpm");
+  assert(askedAt >= 0, "the next turn's prompt carries the unanswered question");
+  assert(askedAt < nextTurn.lastIndexOf("User:\npnpm"), "before the person's answer");
 
   // Aborting the turn withdraws the question.
   const aborted = await ask({
@@ -2589,7 +2738,7 @@ async function questionAuthorityTests() {
   assert.equal(aborted.prompted[0].signal.aborted, true, "the dialog sees the turn's abort");
   assert.equal(aborted.events.at(-1).type, "error");
   assert.equal(aborted.events.at(-1).reason, "aborted");
-  assert.equal(aborted.asked[0].answer, undefined, "a withdrawn question has no answer");
+  assert.deepEqual(aborted.trustPrompts, [], "a withdrawn question is not reported as a trust prompt");
 
   // A trust prompt is Pi's decision, never the person's.
   const trustAsked = await ask({ question: "trust", trusted: false, answer: async () => assert.fail("asked") });
@@ -2606,25 +2755,34 @@ async function questionAuthorityTests() {
     "cancelled",
     "a question is declined, never answered with one of its options",
   );
-  assert.equal(declined.asked.length, 1, "the question reaches Pi's transcript callback");
-  assert.equal(declined.asked[0].text, "Which package manager should I use?");
-  assert.equal(declined.asked[0].kind, "ask_user");
-  assert.equal(declined.asked[0].trust, false);
+  assert.deepEqual(declined.trustPrompts, [], "a question for the person is not reported as a trust prompt");
+  assert(declined.log.some((entry) => entry.cancel), "a question nobody can answer cancels the turn");
   assert.deepEqual(
-    declined.asked[0].options.map((option) => option.id),
-    ["npm", "pnpm"],
-    "the question keeps every answer the server offered",
+    replyBlocks(declined).at(-1),
+    { type: "text", text: UNANSWERED_PACKAGE_QUESTION },
+    "without a UI the reply says what was asked, with every answer the server offered",
   );
   assert.equal(declined.events.at(-1).type, "done", "an unanswered question ends the turn instead of failing it");
   assert.equal(declined.events.at(-1).message.stopReason, "stop");
   assert(
-    declined.events.some((event) => event.type === "text_delta" && event.delta === "Waiting for your answer."),
+    declined.events.some((event) => event.type === "text_delta" && event.delta === "Let me ask first."),
     "what the server said before asking stays in the transcript",
   );
 
   // Pi trusts the workspace, so its own trust decision answers the prompt.
   const trusted = await ask({ question: "trust", trusted: true });
-  assert.equal(trusted.asked[0].trust, true, "a trust prompt is recognized as one");
+  // Nothing else in the turn shows Pi's trust decision, so it is reported for the transcript.
+  assert.deepEqual(
+    trusted.trustPrompts.map(({ text, trust, answer }) => ({ text, trust, answer })),
+    [
+      {
+        text: "Do you trust the authors of this workspace to execute automated agent hooks?",
+        trust: true,
+        answer: "trust",
+      },
+    ],
+    "a trust prompt is reported with Pi's answer",
+  );
   assert.equal(
     trusted.log.find((entry) => entry.permissionResponse).permissionResponse.outcome.optionId,
     "trust",
@@ -2636,7 +2794,7 @@ async function questionAuthorityTests() {
   // project: Pi's trust decision never answers it.
   const lookalike = await ask({ question: "lookalike", trusted: true, answer: async () => "2" });
   assert.equal(lookalike.prompted.length, 1, "a question about trust is put to the person");
-  assert.equal(lookalike.asked[0].trust, false);
+  assert.deepEqual(lookalike.trustPrompts, [], "a question that mentions trust is not a trust prompt");
   assert.deepEqual(
     lookalike.log.find((entry) => entry.permissionResponse).permissionResponse.outcome,
     { outcome: "selected", optionId: "2" },
@@ -2657,7 +2815,12 @@ async function questionAuthorityTests() {
     untitled.log.find((entry) => entry.permissionResponse).permissionResponse.outcome,
     { outcome: "selected", optionId: "2" },
   );
-  assert.equal(untitled.asked[0].answer, "2", "the transcript keeps the answer");
+  assert.deepEqual(untitled.trustPrompts, []);
+  assert.equal(
+    replyBlocks(untitled).find((block) => block.type === "toolCall").providerResult.content,
+    "Response received\n\nQuestion for the person: The agent asked a question without any text.\n1. Run the M0 acceptance route\n2. Run the 8 GiB diagnostic cold load\nThe person answered: 2. Run the 8 GiB diagnostic cold load",
+    "the question's row keeps the answer",
+  );
   assert.equal(untitled.events.at(-1).message.stopReason, "stop");
 
   // An untrusted workspace declines the prompt.
@@ -2667,6 +2830,20 @@ async function questionAuthorityTests() {
     "cancelled",
     "an untrusted workspace is never accepted on the person's behalf",
   );
+  // A declined trust prompt only skips the workspace's hooks: the server goes
+  // on, so Pi does not cancel the turn.
+  assert(!untrusted.log.some((entry) => entry.cancel), "a declined trust prompt does not cancel the turn");
+  assert.deepEqual(
+    untrusted.trustPrompts.map(({ trust, answer }) => ({ trust, answer })),
+    [{ trust: true, answer: undefined }],
+    "a declined trust prompt is reported without an answer",
+  );
+  assert.doesNotMatch(replyText(untrusted), /Unanswered question/u, "nor does it end the reply with a question");
+  assert(
+    untrusted.events.some((event) => event.type === "text_delta" && event.delta === "Continuing without the workspace hooks."),
+    "the server continues the turn",
+  );
+  assert.equal(untrusted.events.at(-1).message.stopReason, "stop");
   await streamModule.closeAcpConversations();
 }
 

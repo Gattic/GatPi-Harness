@@ -84,10 +84,12 @@ export interface AcpStreamDeps {
 	 */
 	askQuestion?: (question: AcpQuestion, signal?: AbortSignal) => Promise<string | undefined>;
 	/**
-	 * Receives every question the server asked instead of a call Pi could judge,
-	 * with its answer when it has one, so the transcript records it.
+	 * Receives the workspace-trust prompt, with its answer when Pi's trust gave one, so the
+	 * transcript records the decision: Pi makes it without a dialog, and nothing else in the turn
+	 * shows it. The turn records every other question itself: the question's row carries the
+	 * person's answer, and the reply ends with a question left unanswered.
 	 */
-	onQuestion?: (question: AcpQuestion, cwd: string) => void;
+	onTrustPrompt?: (question: AcpQuestion, cwd: string) => void;
 	/** Serves the server's file callbacks; without them Pi advertises no fs capability. */
 	fileHandlers?: AcpClientFileHandlers;
 	/**
@@ -159,6 +161,13 @@ class PiEventWriter {
 			delta,
 			partial: this.message,
 		} as never);
+	}
+
+	/** Adds text of Pi's own as a block of its own, after whatever the server said. */
+	textBlock(text: string): void {
+		if (!text || this.terminal) return;
+		this.closeOpen();
+		this.text(text);
 	}
 
 	thinking(delta: string): void {
@@ -263,6 +272,23 @@ class PiEventWriter {
 		const notes = this.toolNotes.get(id) ?? [];
 		notes.push(note);
 		this.toolNotes.set(id, notes);
+		this.applyToolResult(id, index);
+	}
+
+	/**
+	 * Records the person's answer on the row of the call that asked the question. The server keeps
+	 * the answer only in its own session, and its row says no more than that a response came back,
+	 * so the row's result is what tells a rebuilt session, and a compaction summary, what was chosen.
+	 * `call` is the request's tool call, which records the row if the server has not reported it.
+	 */
+	recordAnswer(call: Record<string, unknown>, answer: string): void {
+		if (this.terminal) return;
+		const id = toolCallId(call);
+		if (!id) return;
+		if (!this.toolCalls.has(id)) this.toolCall(call);
+		const index = this.toolCalls.get(id);
+		if (index === undefined) return;
+		this.toolNotes.set(id, [...(this.toolNotes.get(id) ?? []), answer]);
 		this.applyToolResult(id, index);
 	}
 
@@ -859,6 +885,33 @@ function supportsSystemPromptAppend(initialized: AcpInitializeResult): boolean {
 }
 
 /**
+ * A question's options as Pi presents them, numbered: the dialog returns the
+ * chosen label, and two options can share their text.
+ */
+export function questionOptionLabels(question: AcpQuestion): string[] {
+	return question.options.map((option, index) => `${index + 1}. ${option.name || option.id}`);
+}
+
+/** The answer the person chose, with the question and its options, as the question's row records it. */
+export function answeredQuestionText(question: AcpQuestion, optionId: string): string {
+	const labels = questionOptionLabels(question);
+	return [
+		`Question for the person: ${question.text}`,
+		...labels,
+		`The person answered: ${labels[question.options.findIndex((option) => option.id === optionId)]}`,
+	].join("\n");
+}
+
+/** How the reply of a turn Pi cancelled for an unanswered question ends: the question and its options. */
+export function unansweredQuestionText(question: AcpQuestion): string {
+	return [
+		`Unanswered question: ${question.text}`,
+		...questionOptionLabels(question),
+		"Reply with your answer to continue.",
+	].join("\n");
+}
+
+/**
  * One live conversation: the server process and the session it holds for a workspace.
  *
  * The server keeps its own context for a session, so Pi keeps the process and the session alive
@@ -880,8 +933,8 @@ interface AcpConversation {
 	writer?: PiEventWriter;
 	/** The abort signal of the turn in flight, which withdraws a question put to the person. */
 	signal?: AbortSignal;
-	/** Whether this turn asked a question nobody answered. */
-	askedQuestion: boolean;
+	/** The questions this turn left unanswered: Pi cancelled the turn for them, and its reply ends with them. */
+	unanswered: AcpQuestion[];
 	/** Whether this turn had a permission request Pi declined. */
 	refusedCall: boolean;
 	inUse: boolean;
@@ -993,7 +1046,7 @@ async function openConversation(
 		instructions,
 		writer,
 		signal: options.signal,
-		askedQuestion: false,
+		unanswered: [],
 		refusedCall: false,
 		inUse: true,
 	} as unknown as AcpConversation;
@@ -1043,8 +1096,24 @@ async function openConversation(
 			}
 			if (question) {
 				const answer = response.outcome.outcome === "selected" ? response.outcome.optionId : undefined;
-				if (answer === undefined) conversation.askedQuestion = true;
-				deps.onQuestion?.(answer === undefined ? question : { ...question, answer }, cwd);
+				// The server takes a declined question for a cancelled turn: it stops
+				// and waits for `session/cancel` instead of ending the turn, so Pi
+				// cancels the turn before it declines. A declined workspace-trust
+				// prompt only skips the workspace's hooks, and an aborted turn has
+				// already been cancelled.
+				if (answer === undefined && !question.trust && !conversation.signal?.aborted) {
+					conversation.unanswered.push(question);
+					conversation.client.cancel(conversation.sessionId);
+				}
+				// Policy selects only a trust prompt's option, so any other answer is the
+				// person's, and it must outlive the server session that received it.
+				if (answer !== undefined && !question.trust && request.toolCall && typeof request.toolCall === "object") {
+					conversation.writer?.recordAnswer(
+						request.toolCall as Record<string, unknown>,
+						answeredQuestionText(question, answer),
+					);
+				}
+				if (question.trust) deps.onTrustPrompt?.(answer === undefined ? question : { ...question, answer }, cwd);
 			}
 			if (response.outcome.outcome !== "selected") conversation.refusedCall = true;
 			return response;
@@ -1113,6 +1182,7 @@ export function createAcpStream(
 			if (conversation) {
 				conversation.writer = writer;
 				conversation.signal = options.signal;
+				conversation.unanswered = [];
 				if (conversation.idleTimer) clearTimeout(conversation.idleTimer);
 				conversation.idleTimer = undefined;
 				blocks = promptBlocks(
@@ -1143,13 +1213,17 @@ export function createAcpStream(
 			);
 			if (response.stopReason === "cancelled") {
 				writer.setUsage(response.usage);
-				if (!conversation.askedQuestion && !conversation.refusedCall) {
+				if (conversation.unanswered.length === 0 && !conversation.refusedCall) {
 					throw new Error("Antigravity ACP cancelled the prompt");
 				}
-				// A refused call or an unanswered question ends the server's turn
-				// rather than breaking it: the transcript shows why, and the person
-				// answers in their next message. The session stopped mid-turn, so it
-				// is rebuilt next turn instead of being reused.
+				// A refused call, or the cancel Pi sends for an unanswered question,
+				// ends the server's turn rather than breaking it: the transcript shows
+				// why, and the person answers in their next message. The reply ends
+				// with the unanswered question, because the reply is all that print
+				// mode prints, all that a parent agent gets back from a subagent, and
+				// what the model reads on the next turn. The session stopped
+				// mid-turn, so it is rebuilt next turn instead of being reused.
+				for (const question of conversation.unanswered) writer.textBlock(unansweredQuestionText(question));
 				writer.done("stop");
 				closeConversation(conversation);
 				return;

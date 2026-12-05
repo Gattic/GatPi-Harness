@@ -97,8 +97,8 @@ export interface AntigravityAcpProviderDeps {
 	onToolActivity?: (activity: AcpToolActivity, cwd: string) => void;
 	/** Asks the person a question the server asked; resolves to the chosen option id. */
 	askQuestion?: (question: AcpQuestion, signal?: AbortSignal) => Promise<string | undefined>;
-	/** Records a question the server asked instead of a call Pi could judge, with its answer. */
-	onQuestion?: (question: AcpQuestion, cwd: string) => void;
+	/** Records the workspace-trust prompt Pi answered from its own trust, with the answer. */
+	onTrustPrompt?: (question: AcpQuestion, cwd: string) => void;
 }
 
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
@@ -221,8 +221,8 @@ export function antigravityAcpProvider(deps: AntigravityAcpProviderDeps = {}) {
 		const onToolActivity = deps.onToolActivity
 			? (activity: AcpToolActivity) => deps.onToolActivity?.(activity, cwd)
 			: undefined;
-		const onQuestion = deps.onQuestion
-			? (question: AcpQuestion) => deps.onQuestion?.(question, cwd)
+		const onTrustPrompt = deps.onTrustPrompt
+			? (question: AcpQuestion) => deps.onTrustPrompt?.(question, cwd)
 			: undefined;
 		return createAcpStream(model, context, options, {
 			resolveRuntime: runtime,
@@ -235,7 +235,7 @@ export function antigravityAcpProvider(deps: AntigravityAcpProviderDeps = {}) {
 			...(additionalDirectories?.length ? { additionalDirectories } : {}),
 			...(onToolActivity ? { onToolActivity } : {}),
 			...(deps.askQuestion ? { askQuestion: deps.askQuestion } : {}),
-			...(onQuestion ? { onQuestion } : {}),
+			...(onTrustPrompt ? { onTrustPrompt } : {}),
 			...(deps.harnessTools ? { harnessTools: deps.harnessTools } : {}),
 		});
 	};

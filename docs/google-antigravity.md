@@ -203,16 +203,42 @@ them:
   Pi then says so in place of the wording and still shows its options. Pi shows
   the question and the server's options, numbered so two options with the same
   text stay distinct, in a dialog while the server waits, and the chosen option
-  goes back to the server, so the turn continues. Esc, an aborted turn, or a
-  session without a UI (print mode, subagents) leaves it unanswered: Pi
-  declines the request, the server ends its turn, and the person answers in
-  their next message. Either way the transcript keeps the question as an
-  `acp-question` entry, with the chosen option marked when it was answered.
+  goes back to the server, so the turn continues. Only that server session
+  holds the answer: the server's own row for the question reports no more than
+  `Response received`. Pi rebuilds the session from its own transcript after
+  compaction, an idle close, a cancelled turn or a restart, and compaction
+  summarizes that transcript, so Pi adds the answer to the question's row
+  (`Question for the person: …`, the numbered options,
+  `The person answered: 2. …`). The row's result is the tool result Pi's
+  transcript keeps, so a rebuilt session is given it and compaction's
+  summarizer reads it. A question asked before the server reported its call
+  gets its row from the request. Esc, an aborted turn, or a
+  session without a UI (print mode, subagents) leaves it unanswered. The
+  server cannot be told "no answer": it takes a declined question for a
+  cancelled turn, stops, and waits for the client's `session/cancel` without
+  ending the turn (server 1.5.2), which would leave Pi's turn running
+  indefinitely. So Pi sends `session/cancel` for the turn, then declines the
+  request; the server ends the turn as `cancelled`, Pi ends it normally, and the
+  person answers in their next message, which starts a fresh server session.
+  The turn's reply then ends with the question and its numbered options
+  (`Unanswered question: …`, `1. …`, `Reply with your answer to continue.`),
+  because the reply is what reaches everyone who was not at the dialog: print
+  mode prints it, a parent agent gets it back as the subagent's result, and the
+  model reads it in the transcript the fresh session is given, so it knows what
+  the person's next message answers. A question for the person therefore adds
+  no entry of its own to the transcript: the dialog shows it, its row records
+  the answer, and the reply ends with it when it went unanswered, so each
+  appears once.
 - **The workspace-trust prompt is Pi's decision.** Before it runs a
   workspace's agent hooks, the server asks whether to trust the workspace: an
   `interaction_*` question about the workspace that offers exactly the options
   `trust` and `deny`. Pi answers that prompt from its own trust decision,
-  never with a standing grant, and does not put it to the person. Only that
+  never with a standing grant, and does not put it to the person. Declining it
+  does not cancel the turn: the server skips the workspace's hooks for the
+  session and continues. Pi makes this decision without a dialog, and no row or
+  reply records it, so it is the one question the transcript keeps as an
+  `acp-question` entry: the TUI shows the prompt, its options with Pi's answer
+  marked, and whether the server runs or skips the workspace's hooks. Only that
   shape counts: a question that merely mentions trust, or uses those labels for
   something else, goes to the person like any other question, because a
   question mistaken for the trust prompt would be answered on their behalf.

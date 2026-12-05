@@ -270,24 +270,36 @@ async function assertAnthropicHandshake(provider) {
 }
 
 // An ACP server that asks the person a question with the options in
-// ACP_MOCK_OPTIONS, and continues its turn with the answer or ends it when the
-// question is declined.
+// ACP_MOCK_OPTIONS. Like server 1.5.2 it continues its turn with an answer, and
+// takes a declined question for a cancelled turn: it ends the turn only when
+// the client sends session/cancel. With ACP_MOCK_QUESTION=trust it asks its
+// workspace-trust prompt instead, which a decline does not cancel: the server
+// skips the workspace's hooks and goes on.
 const MOCK_ACP_QUESTION_SERVER = String.raw`#!/usr/bin/env node
 const fs = require("node:fs");
 const readline = require("node:readline");
+const trustPrompt = process.env.ACP_MOCK_QUESTION === "trust";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+const log = (entry) => fs.appendFileSync(process.env.ACP_MOCK_LOG, JSON.stringify(entry) + "\n");
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 let promptId;
+const endTurn = (stopReason) => {
+  if (promptId === undefined) return;
+  send({ jsonrpc: "2.0", id: promptId, result: { stopReason, usage } });
+  promptId = undefined;
+};
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   if (message.id !== undefined && message.method === undefined) {
-    fs.appendFileSync(process.env.ACP_MOCK_LOG, JSON.stringify(message.result) + "\n");
-    const selected = message.result.outcome.outcome === "selected";
-    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: selected ? "end_turn" : "cancelled", usage } });
+    log({ response: message.result });
+    if (message.result.outcome.outcome === "selected" || trustPrompt) endTurn("end_turn");
     return;
   }
   const reply = (result) => send({ jsonrpc: "2.0", id: message.id, result });
-  if (message.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: {} });
+  if (message.method === "session/cancel") {
+    log({ cancel: message.params });
+    endTurn("cancelled");
+  } else if (message.method === "initialize") reply({ protocolVersion: 1, agentCapabilities: {} });
   else if (message.method === "session/new") reply({ sessionId: "session-1", configOptions: [] });
   else if (message.method === "session/set_model") reply({});
   else if (message.method === "session/prompt") {
@@ -298,7 +310,13 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       method: "session/request_permission",
       params: {
         sessionId: "session-1",
-        toolCall: { toolCallId: "interaction_0f1e2d3c", title: "Which package manager should I use?", rawInput: {} },
+        toolCall: {
+          toolCallId: "interaction_0f1e2d3c",
+          title: trustPrompt
+            ? "Do you trust the authors of this workspace to execute automated agent hooks?"
+            : "Which package manager should I use?",
+          rawInput: {},
+        },
         options: JSON.parse(process.env.ACP_MOCK_OPTIONS),
       },
     });
@@ -319,7 +337,7 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
   fs.writeFileSync(path.join(root, "gemini", "antigravity-acp", "acp_token.json"), JSON.stringify({ refresh_token: "fixture" }));
   const log = path.join(root, "server.log");
   const saved = Object.fromEntries(
-    ["AGY_ACP_BIN", "GEMINI_HOME", "ACP_MOCK_LOG", "ACP_MOCK_OPTIONS"].map((key) => [key, process.env[key]]),
+    ["AGY_ACP_BIN", "GEMINI_HOME", "ACP_MOCK_LOG", "ACP_MOCK_OPTIONS", "ACP_MOCK_QUESTION"].map((key) => [key, process.env[key]]),
   );
   Object.assign(process.env, { AGY_ACP_BIN: server, GEMINI_HOME: path.join(root, "gemini"), ACP_MOCK_LOG: log });
   const neon = acpProvider.getModels().find((candidate) => candidate.id === "gemini-4-neon");
@@ -327,16 +345,31 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
     { optionId: "npm", name: "npm", kind: "allow_once" },
     { optionId: "pnpm", name: "pnpm", kind: "allow_once" },
   ];
-  async function turn(ctx, options = packageManagers) {
-    // Each turn opens a fresh workspace, so the server it starts reads these options.
+  const trustOptions = [
+    { optionId: "trust", name: "Trust Workspace", kind: "allow_once" },
+    { optionId: "deny", name: "Don't Trust", kind: "reject_once" },
+  ];
+  async function turn(ctx, options = packageManagers, { question = "package", trusted = false } = {}) {
+    // Each turn opens a fresh workspace, so the server it starts reads these settings.
     process.env.ACP_MOCK_OPTIONS = JSON.stringify(options);
+    process.env.ACP_MOCK_QUESTION = question;
     const cwd = tmpFixture("multi-login-acp-cwd-");
-    await extension.handlers.get("session_start")({ reason: "reload" }, { ...ctx, cwd, isProjectTrusted: () => false });
+    fs.rmSync(log, { force: true });
+    const entriesBefore = extension.entries.length;
+    await extension.handlers.get("session_start")({ reason: "reload" }, { ...ctx, cwd, isProjectTrusted: () => trusted });
     const context = { systemPrompt: "Be helpful", messages: [{ role: "user", content: "Set up the repo" }] };
     const events = [];
-    for await (const event of acpProvider.streamSimple(neon, context, { cwd })) events.push(event);
-    const responses = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    return { events, response: responses.at(-1), entry: extension.entries.at(-1) };
+    // A turn the server never ends is aborted, so it fails the test instead of hanging it.
+    const signal = AbortSignal.timeout(10_000);
+    for await (const event of acpProvider.streamSimple(neon, context, { cwd, signal })) events.push(event);
+    const entries = fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    return {
+      events,
+      response: entries.find((item) => item.response)?.response,
+      cancelled: entries.some((item) => item.cancel),
+      // The transcript entries the turn added.
+      entries: extension.entries.slice(entriesBefore),
+    };
   }
   try {
     const selects = [];
@@ -355,11 +388,24 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
     assert.deepEqual(selects[0].labels, ["1. npm", "2. pnpm"], "the person sees the server's options");
     assert.deepEqual(answered.response.outcome, { outcome: "selected", optionId: "pnpm" }, "the chosen option is the answer");
     assert.equal(answered.events.at(-1).type, "done", "the turn continues to its end");
-    assert.equal(answered.entry.type, "acp-question");
-    assert.equal(answered.entry.data.answer, "pnpm", "the transcript keeps the answer");
-    const drawn = questionRenderer({ data: answered.entry.data }, {}, { fg: (_color, text) => text }).render(120).join("\n");
-    assert.match(drawn, /→ pnpm/u);
-    assert.match(drawn, /Answered\./u);
+    assert.equal(answered.cancelled, false, "an answered question does not cancel the turn");
+    // The dialog showed the question and the row below records the answer, so no
+    // entry repeats them in the transcript.
+    assert.deepEqual(answered.entries, [], "an answered question adds no entry");
+    // The question's row carries the answer into the transcript a rebuilt server
+    // session and compaction read. This server asks without reporting the call,
+    // so the row comes from the request.
+    const answerRow = (result) =>
+      result.events.at(-1).message.content.find((block) => block.type === "toolCall" && block.id === "interaction_0f1e2d3c");
+    assert.equal(answerRow(answered)?.providerExecuted, true, "the reply has a row for the question");
+    assert.deepEqual(
+      answerRow(answered).providerResult,
+      {
+        content: "Question for the person: Which package manager should I use?\n1. npm\n2. pnpm\nThe person answered: 2. pnpm",
+        isError: false,
+      },
+      "the question's row records the person's answer",
+    );
 
     // Two options can share their text; the one the person picked is the answer.
     const duplicateLabels = [];
@@ -385,12 +431,75 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
       { outcome: "selected", optionId: "fresh" },
       "the option picked is answered, not the first with the same text",
     );
-    assert.equal(duplicate.entry.data.answer, "fresh");
+    assert.deepEqual(duplicate.entries, []);
+    assert.match(
+      answerRow(duplicate).providerResult.content,
+      /\nThe person answered: 2\. Use the build$/u,
+      "the recorded answer names the option picked, not the first with the same text",
+    );
 
     const headless = await turn({ hasUI: false, ui: { select: () => assert.fail("no UI to ask in") } });
     assert.deepEqual(headless.response.outcome, { outcome: "cancelled" }, "without a UI the question is declined");
-    assert.equal(headless.events.at(-1).message.stopReason, "stop", "and the turn ends instead of failing");
-    assert.equal(headless.entry.data.answer, undefined);
+    assert.equal(headless.events.at(-1).type, "done", "the turn ends by itself, not by the test's abort");
+    assert.equal(headless.cancelled, true, "because Pi cancels the server's turn, which the server waits for");
+    assert.equal(headless.events.at(-1).message.stopReason, "stop", "and it ends instead of failing");
+    // Print mode prints the reply and a parent agent gets it back from a subagent,
+    // so the reply says what was asked and what can be answered.
+    const reply = headless.events.at(-1).message.content.filter((block) => block.type === "text").map((block) => block.text);
+    assert.equal(
+      reply.at(-1),
+      "Unanswered question: Which package manager should I use?\n1. npm\n2. pnpm\nReply with your answer to continue.",
+      "a session without a UI reports the unanswered question in its reply",
+    );
+    assert(
+      !answered.events.at(-1).message.content.some((block) => block.type === "text" && /Unanswered question/u.test(block.text)),
+      "an answered question adds nothing to the reply",
+    );
+    assert.deepEqual(headless.entries, [], "the reply, not an entry, records an unanswered question");
+    assert.equal(answerRow(headless), undefined, "an unanswered question records no answer");
+
+    // Pi answers the workspace-trust prompt from its own trust, without a dialog
+    // and without a row note, so the decision is the one question with an entry.
+    const noDialog = { select: () => assert.fail("a trust prompt is not put to the person") };
+    // Text pads every line to the width it renders at.
+    const draw = (entry) =>
+      questionRenderer(entry, {}, { fg: (_color, text) => text })
+        ?.render(120)
+        .map((line) => line.trimEnd())
+        .join("\n");
+    const trusting = await turn({ hasUI: true, ui: { ...noDialog, notify: () => assert.fail("trust is no refusal") } }, trustOptions, {
+      question: "trust",
+      trusted: true,
+    });
+    assert.deepEqual(trusting.response.outcome, { outcome: "selected", optionId: "trust" });
+    assert.deepEqual(trusting.entries.map((entry) => entry.type), ["acp-question"], "a trust decision adds an entry");
+    assert.equal(trusting.entries[0].data.trust, true);
+    assert.equal(trusting.entries[0].data.answer, "trust");
+    assert.equal(
+      draw(trusting.entries[0]),
+      [
+        "ACP workspace trust: Do you trust the authors of this workspace to execute automated agent hooks?",
+        "  → Trust Workspace",
+        "  Don't Trust",
+        "Answered from Pi's trust in this project: the server runs the workspace's hooks.",
+      ].join("\n"),
+    );
+    const notices = [];
+    const distrusting = await turn({ hasUI: true, ui: { ...noDialog, notify: (notice) => notices.push(notice) } }, trustOptions, {
+      question: "trust",
+    });
+    assert.deepEqual(distrusting.response.outcome, { outcome: "cancelled" });
+    assert.equal(distrusting.cancelled, false, "a declined trust prompt does not cancel the turn");
+    assert.equal(notices.length, 1, "the person is told the workspace was not trusted");
+    assert.equal(distrusting.entries.length, 1);
+    assert.equal(distrusting.entries[0].data.answer, undefined);
+    assert.match(draw(distrusting.entries[0]), /\nDeclined: the server skips the workspace's hooks for this session\.$/u);
+    // The entry type now records a trust decision only; a question for the person
+    // stored by an earlier version is not drawn as one.
+    assert.equal(
+      draw({ data: { text: "Which package manager should I use?", trust: false, options: [{ id: "npm", name: "npm" }] } }),
+      undefined,
+    );
   } finally {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
@@ -475,20 +584,10 @@ globalThis.fetch = async () => { throw new Error("multi-login test attempted an 
   const acpProvider = providers.find((provider) => provider.id === "google-antigravity-acp");
   assert(acpProvider);
   assert.equal(typeof acpProvider.auth.oauth.login, "function");
-  // A question the ACP server asks and Pi cannot answer is a transcript entry,
-  // not a transient toast, so the person still sees it after the turn ends.
-  assert(initial.entryRenderers.has("acp-question"), "the ACP question renderer is registered");
+  // Pi's answer to the ACP workspace-trust prompt is a transcript entry, not a
+  // transient toast (acpQuestionTests draws it).
+  assert(initial.entryRenderers.has("acp-question"), "the ACP trust-decision renderer is registered");
   const questionRenderer = initial.entryRenderers.get("acp-question");
-  const rendered = questionRenderer(
-    { data: { text: "Which package manager should I use?", options: [{ id: "npm", name: "npm" }] } },
-    {},
-    { fg: (_color, text) => text },
-  );
-  assert(rendered, "a question entry renders");
-  const drawn = rendered.render(120).join("\n");
-  assert.match(drawn, /ACP question: Which package manager should I use\?/u);
-  assert.match(drawn, /npm/u);
-  assert.match(drawn, /reply in your next message/u);
   assert.equal(questionRenderer({ data: {} }, {}, { fg: (_color, text) => text }), undefined, "an empty entry draws nothing");
   await acpQuestionTests(initial, acpProvider, questionRenderer);
   const anthropicProviders = providers.filter((provider) => provider.id === "anthropic" || provider.id.startsWith("anthropic-account-"));
