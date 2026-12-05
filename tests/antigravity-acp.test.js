@@ -2365,6 +2365,18 @@ const questions = {
       { optionId: "pnpm", name: "pnpm" },
     ],
   },
+  // A question as long as Pi keeps one, such as a plan put up for approval.
+  long: {
+    toolCall: {
+      toolCallId: "interaction_6d6d6d6d",
+      title: "Approve this plan? " + Array.from({ length: 300 }, (_, i) => "step " + (i + 1) + ": update module " + (i + 1)).join("; "),
+      rawInput: {},
+    },
+    options: [
+      { optionId: "1", name: "Approve", kind: "allow_once" },
+      { optionId: "2", name: "Revise", kind: "allow_once" },
+    ],
+  },
   // A question asked before the server reported its call.
   unreported: {
     unreported: true,
@@ -2412,7 +2424,12 @@ const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 const log = (entry) => fs.appendFileSync(logPath, JSON.stringify(entry) + "\n");
 const update = (payload) =>
   send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "session-1", update: payload } });
+const configOptions = [
+  { id: "model", category: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] },
+  { id: "thinking_level", category: "thought_level", currentValue: "medium", options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
+];
 let promptId;
+let prompts = 0;
 const text = (value) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
 const endTurn = (stopReason) => {
   if (promptId === undefined) return;
@@ -2427,6 +2444,8 @@ rl.on("line", (line) => {
     const outcome = message.result && message.result.outcome;
     const answered = outcome && outcome.outcome === "selected";
     const toolCallId = question.toolCall.toolCallId;
+    // With ACP_MOCK_REREPORT the server reports the question's call again once it is answered.
+    if (process.env.ACP_MOCK_REREPORT) update({ sessionUpdate: "tool_call", ...question.toolCall, status: "in_progress" });
     update({
       sessionUpdate: "tool_call_update",
       toolCallId,
@@ -2435,7 +2454,8 @@ rl.on("line", (line) => {
     });
     if (answered) {
       text("Using " + outcome.optionId + ".");
-      endTurn("end_turn");
+      // With ACP_MOCK_KEEP_WORKING the turn goes on until it is cancelled.
+      if (!process.env.ACP_MOCK_KEEP_WORKING) endTurn("end_turn");
     } else if (process.env.ACP_MOCK_QUESTION === "trust") {
       text("Continuing without the workspace hooks.");
       endTurn("end_turn");
@@ -2466,19 +2486,26 @@ rl.on("line", (line) => {
         result: {
           sessionId: "session-1",
           models: { currentModelId: "gemini-4-neon", availableModels: [{ modelId: "gemini-4-neon", name: "Gemini 4 Neon" }] },
-          configOptions: [
-            { id: "model", category: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Neon" }] },
-            { id: "thinking_level", category: "thought_level", currentValue: "medium", options: [{ value: "medium", name: "Medium" }, { value: "high", name: "High" }] },
-          ],
+          configOptions,
         },
       });
       break;
+    // Like the server, it answers with the session's options, so a later turn still finds them.
     case "session/set_config_option":
-      send({ jsonrpc: "2.0", id: message.id, result: { configOptions: [] } });
+      send({ jsonrpc: "2.0", id: message.id, result: { configOptions } });
       break;
     case "session/prompt":
       promptId = message.id;
+      prompts++;
+      log({ prompt: prompts });
+      // With ACP_MOCK_SECOND_PROMPT=cancelled the server ends its second turn itself.
+      if (prompts === 2 && process.env.ACP_MOCK_SECOND_PROMPT === "cancelled") {
+        endTurn("cancelled");
+        break;
+      }
       text("Let me ask first.");
+      // With ACP_MOCK_EXIT_AFTER_ASK the server exits while the question is open.
+      if (process.env.ACP_MOCK_EXIT_AFTER_ASK) setTimeout(() => process.exit(3), 100);
       if (!question.unreported) update({ sessionUpdate: "tool_call", ...question.toolCall, status: "pending" });
       send({
         jsonrpc: "2.0",
@@ -2531,6 +2558,10 @@ async function questionAuthorityTests() {
             ...process.env,
             ACP_MOCK_LOG: logPath,
             ACP_MOCK_QUESTION: options.question ?? "package",
+            ACP_MOCK_KEEP_WORKING: options.keepWorking ? "1" : "",
+            ACP_MOCK_REREPORT: options.rereport ? "1" : "",
+            ACP_MOCK_EXIT_AFTER_ASK: options.exitAfterAsk ? "1" : "",
+            ACP_MOCK_SECOND_PROMPT: options.secondPrompt ?? "",
           },
           initializeTimeoutMs: 5_000,
           operationTimeoutMs: 5_000,
@@ -2571,6 +2602,25 @@ async function questionAuthorityTests() {
       );
       for await (const event of stream) events.push(event);
     }
+    // The person's next message, which a conversation that ended normally serves
+    // from the same server session.
+    const followUpEvents = [];
+    if (options.followUp) {
+      const followUp = streamModule.createAcpStream(
+        neon,
+        {
+          systemPrompt: "Be helpful",
+          messages: [
+            { role: "user", content: "Set up the repo" },
+            events.at(-1).message,
+            { role: "user", content: "Go on" },
+          ],
+        },
+        { cwd: dir },
+        deps,
+      );
+      for await (const event of followUp) followUpEvents.push(event);
+    }
     // A question withdrawn by an abort settles after the turn's last event, and
     // an aborted turn can stop the server before, or while, it logs what it heard.
     await new Promise((resolve) => setImmediate(resolve));
@@ -2581,7 +2631,7 @@ async function questionAuthorityTests() {
           .filter((line) => line.endsWith("}"))
           .map((line) => JSON.parse(line))
       : [];
-    return { events, transcript, trustPrompts, prompted, log };
+    return { events, followUpEvents, transcript, trustPrompts, prompted, log };
   }
 
   // What the turn's reply says: what print mode prints, what a subagent returns,
@@ -2623,51 +2673,88 @@ async function questionAuthorityTests() {
 
   // Only the server's session holds the answer, and the server's own row for the
   // question says no more than "Response received". Pi rebuilds that session
-  // from its transcript (after compaction, an idle close or a cancelled turn),
-  // and compaction summarizes the transcript, so the answer must be in it: the
-  // question's row carries it into the tool result Pi's agent loop records.
-  const ANSWERED_PACKAGE_QUESTION = [
-    "Question for the person: Which package manager should I use?",
-    "1. npm",
-    "2. pnpm",
-    "The person answered: 2. pnpm",
-  ].join("\n");
+  // from its transcript (after compaction, an idle close, a cancelled or failed
+  // turn), and compaction summarizes the transcript, so the answer must be in it
+  // however the turn ends: the question's row carries it in its arguments, the
+  // part of a call both of them print in full.
+  const PACKAGE_ANSWER = { answer: "2. pnpm", question: "Which package manager should I use?", options: ["1. npm", "2. pnpm"] };
+  // What a rebuilt session is given, and what compaction summarizes, after the transcript.
+  const rebuiltPrompt = (transcript) =>
+    streamModule
+      .buildPrompt({
+        systemPrompt: "Be helpful",
+        messages: piCodingAgent.convertToLlm([
+          ...transcript,
+          { role: "user", content: "Now add a lint script", timestamp: Date.now() },
+        ]),
+      })
+      .map((block) => block.text ?? "")
+      .join("\n");
+  const compactionInput = (transcript) => piCodingAgent.serializeConversation(piCodingAgent.convertToLlm(transcript));
+  const questionRow = (message) => message.content.find((block) => block.type === "toolCall");
+
   const kept = await ask({ answer: async () => "pnpm", throughPi: true });
   assert.deepEqual(
     kept.transcript.map((message) => message.role),
     ["user", "assistant", "toolResult"],
     "Pi's transcript pairs the question's row with its tool result",
   );
-  const keptResult = kept.transcript[2];
-  assert.equal(keptResult.toolCallId, "call-9");
-  assert.equal(keptResult.isError, false);
   assert.deepEqual(
-    keptResult.content,
-    [{ type: "text", text: `Response received\n\n${ANSWERED_PACKAGE_QUESTION}` }],
-    "the tool result records the question, its options and the person's answer",
+    questionRow(kept.transcript[1]).arguments,
+    { ...PACKAGE_ANSWER, title: "Which package manager should I use?" },
+    "the row's arguments carry the answer as well as the server's own",
   );
-  // A rebuilt session is given the transcript, and with it the answer.
-  const rebuiltPrompt = streamModule
-    .buildPrompt({
-      systemPrompt: "Be helpful",
-      messages: piCodingAgent.convertToLlm([
-        ...kept.transcript,
-        { role: "user", content: "Now add a lint script", timestamp: Date.now() },
-      ]),
-    })
-    .map((block) => block.text ?? "")
-    .join("\n");
+  assert.equal(kept.transcript[2].toolCallId, "call-9");
+  assert.deepEqual(
+    kept.transcript[2].content,
+    [{ type: "text", text: "Response received" }],
+    "the result is the server's own, so the row shows the answer once",
+  );
   assert(
-    rebuiltPrompt.includes(`Tool result:\nResponse received\n\n${ANSWERED_PACKAGE_QUESTION}`),
+    rebuiltPrompt(kept.transcript).includes(
+      `[tool acp_ask_user] {"answer":"2. pnpm","question":"Which package manager should I use?","options":["1. npm","2. pnpm"]`,
+    ),
     "a rebuilt session learns what the person answered",
   );
-  // Compaction summarizes exactly this rendering of the transcript.
   assert(
-    piCodingAgent
-      .serializeConversation(piCodingAgent.convertToLlm(kept.transcript))
-      .includes(`[Tool result]: Response received\n\n${ANSWERED_PACKAGE_QUESTION}`),
+    compactionInput(kept.transcript).includes(
+      `acp_ask_user(answer="2. pnpm", question="Which package manager should I use?", options=["1. npm","2. pnpm"]`,
+    ),
     "compaction's summarizer is given the person's answer",
   );
+
+  // A call the server reports again carries its settled arguments, and still the answer.
+  const rereported = await ask({ answer: async () => "pnpm", rereport: true });
+  assert.deepEqual(
+    questionRow(rereported.events.at(-1).message).arguments,
+    { ...PACKAGE_ANSWER, title: "Which package manager should I use?" },
+    "a call reported again keeps the person's answer",
+  );
+
+  // The person answers and then stops the turn while the server works on it. An
+  // aborted turn has no tool results, so only the row's arguments keep the answer.
+  const stopped = await ask({
+    keepWorking: true,
+    throughPi: true,
+    answer: async (_signal, controller) => {
+      setTimeout(() => controller.abort(), 100);
+      return "pnpm";
+    },
+  });
+  assert.deepEqual(stopped.transcript.map((message) => message.role), ["user", "assistant"]);
+  assert.equal(stopped.transcript[1].stopReason, "aborted", "the turn was stopped after the answer");
+  assert.match(rebuiltPrompt(stopped.transcript), /\[tool acp_ask_user\] \{"answer":"2\. pnpm"/u, "a session rebuilt after an aborted turn keeps the answer");
+  assert.match(compactionInput(stopped.transcript), /acp_ask_user\(answer="2\. pnpm"/u, "and so does compaction");
+
+  // Compaction keeps only the start of a long tool result, and a question can be
+  // as long as a plan. The answer comes first, and arguments are kept whole.
+  const long = await ask({ question: "long", answer: async () => "2", throughPi: true });
+  const longRow = questionRow(long.transcript[1]);
+  assert.equal(longRow.arguments.question.length, 4000, "the question is as long as Pi keeps one");
+  const longSummary = compactionInput(long.transcript);
+  assert(longSummary.includes('acp_tool(answer="2. Revise", question="Approve this plan? step 1'), "a long question keeps its answer, first");
+  assert(longSummary.includes('options=["1. Approve","2. Revise"]'), "after the whole question");
+
   // A question the server asks before it reports its call still keeps its answer.
   const early = await ask({ question: "unreported", answer: async () => "jest", throughPi: true });
   assert.deepEqual(
@@ -2675,10 +2762,33 @@ async function questionAuthorityTests() {
     ["user", "assistant", "toolResult"],
   );
   assert.equal(early.transcript[2].toolCallId, "call-10");
-  assert.equal(
-    early.transcript[2].content[0].text,
-    "Response received\n\nQuestion for the person: Which test runner should I use?\n1. Vitest\n2. Jest\nThe person answered: 2. Jest",
-  );
+  assert.deepEqual(questionRow(early.transcript[1]).arguments, {
+    answer: "2. Jest",
+    question: "Which test runner should I use?",
+    options: ["1. Vitest", "2. Jest"],
+    title: "Which test runner should I use?",
+  });
+
+  // The server exits while the person still has the question open: the turn
+  // fails, and its question is withdrawn with it rather than left on screen.
+  let dialogClosed = false;
+  const exited = await ask({
+    exitAfterAsk: true,
+    // Like a dialog, it closes at once for a turn that ended before it opened.
+    answer: (signal) =>
+      new Promise((resolve) => {
+        const close = () => {
+          dialogClosed = true;
+          resolve(undefined);
+        };
+        if (signal.aborted) close();
+        else signal.addEventListener("abort", close, { once: true });
+      }),
+  });
+  assert.equal(exited.events.at(-1).type, "error", "the turn fails with the server");
+  assert.match(exited.events.at(-1).error.errorMessage, /exited with code 3/u);
+  assert.equal(exited.prompted[0].signal.aborted, true, "the question's signal ends with the turn");
+  assert.equal(dialogClosed, true, "so the dialog closes");
 
   // Esc (or no UI) leaves the question unanswered. The server takes the decline
   // for a cancelled turn and waits for session/cancel, so Pi cancels the turn
@@ -2805,9 +2915,13 @@ async function questionAuthorityTests() {
     { outcome: "selected", optionId: "2" },
   );
   assert.deepEqual(untitled.trustPrompts, []);
-  assert.equal(
-    replyBlocks(untitled).find((block) => block.type === "toolCall").providerResult.content,
-    "Response received\n\nQuestion for the person: The agent asked a question without any text.\n1. Run the M0 acceptance route\n2. Run the 8 GiB diagnostic cold load\nThe person answered: 2. Run the 8 GiB diagnostic cold load",
+  assert.deepEqual(
+    questionRow(untitled.events.at(-1).message).arguments,
+    {
+      answer: "2. Run the 8 GiB diagnostic cold load",
+      question: "The agent asked a question without any text.",
+      options: ["1. Run the M0 acceptance route", "2. Run the 8 GiB diagnostic cold load"],
+    },
     "the question's row keeps the answer",
   );
   assert.equal(untitled.events.at(-1).message.stopReason, "stop");
@@ -2833,6 +2947,14 @@ async function questionAuthorityTests() {
     "the server continues the turn",
   );
   assert.equal(untrusted.events.at(-1).message.stopReason, "stop");
+
+  // A refusal belongs to its turn. After a declined trust prompt the session is
+  // reused, and a later turn the server cancels on its own is still a failure.
+  const reused = await ask({ question: "trust", trusted: false, secondPrompt: "cancelled", followUp: true });
+  assert.equal(reused.events.at(-1).message.stopReason, "stop");
+  assert.deepEqual(reused.log.filter((entry) => entry.prompt).map((entry) => entry.prompt), [1, 2], "the next turn reuses the session");
+  assert.equal(reused.followUpEvents.at(-1).type, "error", "a cancel Pi did not ask for fails the next turn");
+  assert.match(reused.followUpEvents.at(-1).error.errorMessage, /cancelled the prompt/u);
   await streamModule.closeAcpConversations();
 }
 

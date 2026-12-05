@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const { execSync, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { mergeEnv } = require("./helpers/env");
 const { ALLOW_MISSING_PI } = require("./helpers/pi-install");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
@@ -17,7 +18,9 @@ const HELPER = path.join(__dirname, "helpers", "pi-install.js");
 const SKIP_PATTERN = /\bskipped \(/;
 const PI_SKIP = `skipped (global pi install not found; allowed by ${ALLOW_MISSING_PI}=1)`;
 // How capabilities.skipFile reports a file skipped for a capability the machine lacks.
-const CAPABILITY_SKIP = /\bskipped \([^()]* unavailable\)$/u;
+const CAPABILITY_SKIP = /^\S.* skipped \([^()]+ unavailable\)$/u;
+// What locates the global Pi, in a test file or in a helper it loads.
+const LOCATES_PI = /npm root -g|globalNpmRoot\(|requirePiPackageRoot\(/u;
 
 /** The environment of a machine whose global npm root is `prefix`'s, with the opt-in only when given. */
 function machine(prefix, optIn) {
@@ -35,6 +38,38 @@ function run(args, env) {
 }
 
 const skipLines = (output) => output.split(/\r?\n/).filter((line) => SKIP_PATTERN.test(line));
+
+/**
+ * Whether a run stopped where capabilities.skipFile stops it: exit 0 with the skip as
+ * its whole output. A file that reports such a skip and then goes on to pass has not
+ * stopped for the capability.
+ */
+const capabilitySkipped = (result) => result.status === 0 && CAPABILITY_SKIP.test(result.stdout.trim());
+
+/** The test helpers that locate the global Pi, themselves or through another helper. */
+function piHelpers(helpersDir) {
+  const sources = new Map(
+    fs
+      .readdirSync(helpersDir)
+      .filter((name) => name.endsWith(".js"))
+      .map((name) => [name.slice(0, -".js".length), fs.readFileSync(path.join(helpersDir, name), "utf8")]),
+  );
+  const found = new Set([...sources].filter(([, source]) => LOCATES_PI.test(source)).map(([name]) => name));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [name, source] of sources) {
+      if (!found.has(name) && [...found].some((helper) => source.includes(`require("./${helper}")`))) {
+        found.add(name);
+        grew = true;
+      }
+    }
+  }
+  return found;
+}
+
+/** Whether a test file locates the global Pi, itself or through a helper it loads. */
+const locatesPiIn = (source, helpers) =>
+  LOCATES_PI.test(source) || [...helpers].some((helper) => source.includes(`require("./helpers/${helper}")`));
 
 // The global npm root of a fresh prefix holds no Pi.
 const noPi = tmpFixture("pi-install-none-");
@@ -60,6 +95,16 @@ for (const value of ["0", "true", ""]) {
   assert.equal(probe(machine(noPi, value)).status, 1, `${ALLOW_MISSING_PI}=${JSON.stringify(value)} is not the opt-in`);
 }
 
+// A machine whose npm cannot report its global root has no Pi to find either.
+const noNpm = mergeEnv(machine(noPi), { PATH: path.join(noPi, "no-npm-here") });
+const noRoot = probe(noNpm);
+assert.equal(noRoot.status, 1, "a failing `npm root -g` fails the test");
+assert.match(noRoot.stderr, /fixture tests need the globally linked Pi coding agent, and `npm root -g` failed \(/u, "and says why");
+assert(noRoot.stderr.includes(`${ALLOW_MISSING_PI}=1`), "and how to skip instead");
+const noRootAllowed = probe({ ...noNpm, [ALLOW_MISSING_PI]: "1" });
+assert.equal(noRootAllowed.status, 0, `the opt-in covers a failing \`npm root -g\`:\n${noRootAllowed.stderr}`);
+assert.deepEqual(noRootAllowed.stdout.trim().split(/\r?\n/), [`fixture tests ${PI_SKIP}`, JSON.stringify({ root: null })]);
+
 const allowed = probe(machine(noPi, "1"));
 assert.equal(allowed.status, 0, "the opt-in allows the skip");
 assert.deepEqual(
@@ -84,20 +129,20 @@ const testFiles = fs
   .readdirSync(__dirname)
   .filter((name) => name.endsWith(".test.js") && name !== thisFile)
   .map((name) => ({ name, source: fs.readFileSync(path.join(__dirname, name), "utf8") }));
-const locatesPi = testFiles.filter(({ source }) => /npm root -g|globalNpmRoot\(|requirePiPackageRoot\(/u.test(source));
+const helpers = piHelpers(path.join(__dirname, "helpers"));
+assert(helpers.has("codemode-runtime"), "a helper that loads Pi through another helper is found");
+const locatesPi = testFiles.filter(({ source }) => locatesPiIn(source, helpers));
 const helperUsers = locatesPi.filter(({ source }) => source.includes("requirePiPackageRoot("));
 assert(helperUsers.length > 0, "the test files that need Pi are found");
+assert(locatesPi.some(({ name }) => name === "codemode.test.js"), "a test file that loads Pi through a helper is found");
 
 for (const { name } of locatesPi) {
   const result = run([path.join("tests", name)], machine(noPi));
   const output = `${result.stdout}\n${result.stderr}`;
   assert(!output.includes(PI_SKIP), `${name} skips without the opt-in`);
-  // A file may stop earlier for a capability the machine lacks; any other
-  // exit 0, including a skip of its own for the missing Pi, is a silent pass.
-  assert(
-    result.status !== 0 || skipLines(output).some((line) => CAPABILITY_SKIP.test(line.trim())),
-    `${name} passed without Pi:\n${output.slice(-2000)}`,
-  );
+  // A file may stop before it needs Pi for a capability the machine lacks; any
+  // other exit 0, including a skip of its own for the missing Pi, is a silent pass.
+  assert(result.status !== 0 || capabilitySkipped(result), `${name} passed without Pi:\n${output.slice(-2000)}`);
   if (result.status !== 0 && helperUsers.some((user) => user.name === name)) {
     assert(result.stderr.includes(`${ALLOW_MISSING_PI}=1`), `${name} fails for the missing Pi:\n${result.stderr.slice(-2000)}`);
   }
@@ -109,5 +154,18 @@ for (const { name } of helperUsers) {
   assert.equal(result.status, 0, `${name} with ${ALLOW_MISSING_PI}=1:\n${output.slice(-2000)}`);
   assert(skipLines(output).length > 0, `${name} reports what it skipped`);
 }
+
+// The sweep's own judgement of a run, on runs it must tell apart.
+const ran = (stdout, status = 0) => ({ status, stdout });
+assert(capabilitySkipped(ran("tests/lsp-fallback.test.js skipped (symlinks unavailable)\n")), "a file that stopped for a capability");
+assert(
+  !capabilitySkipped(ran("part one skipped (symlinks unavailable)\nother tests passed\n")),
+  "a file that reported a capability skip and then passed has not stopped",
+);
+assert(!capabilitySkipped(ran("done (git unavailable)\n")), "a line that only ends like a skip is not one");
+assert(!capabilitySkipped(ran("x skipped (symlinks unavailable)\n", 1)), "a failed run did not skip");
+const sampleHelpers = new Set(["codemode-runtime"]);
+assert(locatesPiIn('const { createRuntime } = require("./helpers/codemode-runtime");', sampleHelpers), "a file that loads Pi through a helper");
+assert(!locatesPiIn('const { tmpFixture } = require("./helpers/tmp-fixture");', sampleHelpers), "a file that loads no Pi helper");
 
 console.log(`pi-install-required tests passed (${locatesPi.length} files locate Pi, ${helperUsers.length} may skip with ${ALLOW_MISSING_PI}=1)`);

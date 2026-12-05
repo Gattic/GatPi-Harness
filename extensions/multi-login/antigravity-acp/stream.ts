@@ -125,6 +125,8 @@ class PiEventWriter {
 	/** What Pi itself did for a call, such as the file it wrote on the server's behalf. */
 	private readonly toolNotes = new Map<string, string[]>();
 	private readonly toolErrors = new Map<string, boolean>();
+	/** The person's answer to the question each call asked, which its arguments carry. */
+	private readonly answers = new Map<string, QuestionAnswer>();
 
 	constructor(model: AntigravityAcpModel) {
 		this.stream = createAssistantMessageEventStream();
@@ -200,7 +202,7 @@ class PiEventWriter {
 			if (existing?.type === "toolCall") {
 				const call = acpToolCall(update);
 				existing.name = call.name;
-				existing.arguments = call.arguments;
+				existing.arguments = this.withAnswer(id, call.arguments);
 				this.toolPaths.set(id, acpToolPaths(update));
 				this.stream.push({
 					type: "toolcall_end",
@@ -276,20 +278,37 @@ class PiEventWriter {
 	}
 
 	/**
-	 * Records the person's answer on the row of the call that asked the question. The server keeps
-	 * the answer only in its own session, and its row says no more than that a response came back,
-	 * so the row's result is what tells a rebuilt session, and a compaction summary, what was chosen.
-	 * `call` is the request's tool call, which records the row if the server has not reported it.
+	 * Records the person's answer in the arguments of the call that asked the question. The server
+	 * keeps the answer only in its own session, and its row reports no more than that a response came
+	 * back. A call's arguments are what Pi keeps of it however the turn ends: a rebuilt session's
+	 * replay and a compaction summary print them in full, while a result exists only for a turn that
+	 * finished, and compaction cuts a long one. `call` is the request's tool call, which records the
+	 * row if the server has not reported it.
 	 */
-	recordAnswer(call: Record<string, unknown>, answer: string): void {
+	recordAnswer(call: Record<string, unknown>, answer: QuestionAnswer): void {
 		if (this.terminal) return;
 		const id = toolCallId(call);
 		if (!id) return;
 		if (!this.toolCalls.has(id)) this.toolCall(call);
 		const index = this.toolCalls.get(id);
-		if (index === undefined) return;
-		this.toolNotes.set(id, [...(this.toolNotes.get(id) ?? []), answer]);
-		this.applyToolResult(id, index);
+		const block = index === undefined ? undefined : this.message.content[index];
+		if (index === undefined || block?.type !== "toolCall") return;
+		this.answers.set(id, answer);
+		block.arguments = this.withAnswer(id, block.arguments);
+		this.stream.push({
+			type: "toolcall_end",
+			contentIndex: index,
+			toolCall: block,
+			partial: this.message,
+		} as never);
+	}
+
+	/** A call's arguments with the person's answer first, so a cut keeps the answer. */
+	private withAnswer(id: string, args: Record<string, unknown>): Record<string, unknown> {
+		const answer = this.answers.get(id);
+		if (!answer) return args;
+		const rest = Object.entries(args).filter(([key]) => !(key in answer));
+		return { ...answer, ...Object.fromEntries(rest) };
 	}
 
 	/**
@@ -892,14 +911,18 @@ export function questionOptionLabels(question: AcpQuestion): string[] {
 	return question.options.map((option, index) => `${index + 1}. ${option.name || option.id}`);
 }
 
-/** The answer the person chose, with the question and its options, as the question's row records it. */
-export function answeredQuestionText(question: AcpQuestion, optionId: string): string {
-	const labels = questionOptionLabels(question);
-	return [
-		`Question for the person: ${question.text}`,
-		...labels,
-		`The person answered: ${labels[question.options.findIndex((option) => option.id === optionId)]}`,
-	].join("\n");
+/** The person's answer as the arguments of the call that asked carry it: the chosen label first. */
+export interface QuestionAnswer {
+	answer: string;
+	question: string;
+	options: string[];
+}
+
+export function questionAnswer(question: AcpQuestion, optionId: string): QuestionAnswer {
+	const options = questionOptionLabels(question);
+	const chosen = question.options.findIndex((option) => option.id === optionId);
+	if (chosen < 0) throw new Error(`ACP question answered with an option it did not offer: ${optionId}`);
+	return { answer: options[chosen], question: question.text, options };
 }
 
 /** How the reply of a turn Pi cancelled for an unanswered question ends: the question and its options. */
@@ -931,8 +954,11 @@ interface AcpConversation {
 	instructions: string;
 	/** The stream events of the turn in flight; the client's callbacks report to it. */
 	writer?: PiEventWriter;
-	/** The abort signal of the turn in flight, which withdraws a question put to the person. */
-	signal?: AbortSignal;
+	/**
+	 * Aborts when the turn in flight is aborted or ends any other way, such as the server exiting,
+	 * which withdraws a question put to the person.
+	 */
+	signal: AbortSignal;
 	/** The questions this turn left unanswered: Pi cancelled the turn for them, and its reply ends with them. */
 	unanswered: AcpQuestion[];
 	/** Whether this turn had a permission request Pi declined. */
@@ -1030,6 +1056,7 @@ async function openConversation(
 	deps: AcpStreamDeps,
 	cwd: string,
 	writer: PiEventWriter,
+	turnSignal: AbortSignal,
 ): Promise<AcpConversation> {
 	const launch = await deps.resolveRuntime();
 	const mcpServers = await deps.mcpServers?.();
@@ -1045,7 +1072,7 @@ async function openConversation(
 		systemPromptAppended: false,
 		instructions,
 		writer,
-		signal: options.signal,
+		signal: turnSignal,
 		unanswered: [],
 		refusedCall: false,
 		inUse: true,
@@ -1088,10 +1115,12 @@ async function openConversation(
 					}));
 			let response = outcome.response;
 			const question = outcome.question;
+			// The turn that asked, which a later turn of a reused conversation replaces.
+			const turnSignal = conversation.signal;
 			// Policy answers a trust prompt; any other question is the person's, and
 			// the server waits for their answer.
 			if (question && !question.trust && response.outcome.outcome !== "selected") {
-				const optionId = await deps.askQuestion?.(question, conversation.signal);
+				const optionId = await deps.askQuestion?.(question, turnSignal);
 				if (optionId !== undefined) response = { outcome: { outcome: "selected", optionId } };
 			}
 			if (question) {
@@ -1099,9 +1128,9 @@ async function openConversation(
 				// The server takes a declined question for a cancelled turn: it stops
 				// and waits for `session/cancel` instead of ending the turn, so Pi
 				// cancels the turn before it declines. A declined workspace-trust
-				// prompt only skips the workspace's hooks, and an aborted turn has
-				// already been cancelled.
-				if (answer === undefined && !question.trust && !conversation.signal?.aborted) {
+				// prompt only skips the workspace's hooks, an aborted turn has
+				// already been cancelled, and a turn that ended has nothing to cancel.
+				if (answer === undefined && !question.trust && !turnSignal.aborted) {
 					conversation.unanswered.push(question);
 					conversation.client.cancel(conversation.sessionId);
 				}
@@ -1110,7 +1139,7 @@ async function openConversation(
 				if (answer !== undefined && !question.trust && request.toolCall && typeof request.toolCall === "object") {
 					conversation.writer?.recordAnswer(
 						request.toolCall as Record<string, unknown>,
-						answeredQuestionText(question, answer),
+						questionAnswer(question, answer),
 					);
 				}
 				if (question.trust) deps.onTrustPrompt?.(answer === undefined ? question : { ...question, answer }, cwd);
@@ -1167,6 +1196,10 @@ export function createAcpStream(
 	const existing = conversations.get(cwd);
 	const acquired = existing && !existing.inUse ? existing : undefined;
 	if (acquired) acquired.inUse = true;
+	// A question put to the person belongs to this turn: its dialog closes when the turn is
+	// aborted, and also when the turn ends any other way, such as the server exiting.
+	const turnEnded = new AbortController();
+	const turnSignal = options.signal ? AbortSignal.any([options.signal, turnEnded.signal]) : turnEnded.signal;
 	(async () => {
 		let conversation = acquired;
 		try {
@@ -1181,8 +1214,9 @@ export function createAcpStream(
 			}
 			if (conversation) {
 				conversation.writer = writer;
-				conversation.signal = options.signal;
+				conversation.signal = turnSignal;
 				conversation.unanswered = [];
+				conversation.refusedCall = false;
 				if (conversation.idleTimer) clearTimeout(conversation.idleTimer);
 				conversation.idleTimer = undefined;
 				blocks = promptBlocks(
@@ -1193,7 +1227,7 @@ export function createAcpStream(
 					conversation.systemPromptAppended ? Buffer.byteLength(conversation.instructions) : 0,
 				);
 			} else {
-				conversation = await openConversation(model, context, options, deps, cwd, writer);
+				conversation = await openConversation(model, context, options, deps, cwd, writer, turnSignal);
 				conversations.set(cwd, conversation);
 				blocks = buildPrompt(context, {
 					omitSystemPrompt: conversation.systemPromptAppended,
@@ -1245,6 +1279,8 @@ export function createAcpStream(
 			writer.fail(error, options.signal?.aborted === true);
 			// A failed or cancelled turn leaves the session's context uncertain.
 			if (conversation) closeConversation(conversation);
+		} finally {
+			turnEnded.abort();
 		}
 	})();
 	return writer.stream;

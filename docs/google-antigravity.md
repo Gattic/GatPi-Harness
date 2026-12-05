@@ -206,14 +206,17 @@ them:
   goes back to the server, so the turn continues. Only that server session
   holds the answer: the server's own row for the question reports no more than
   `Response received`. Pi rebuilds the session from its own transcript after
-  compaction, an idle close, a cancelled turn or a restart, and compaction
-  summarizes that transcript, so Pi adds the answer to the question's row
-  (`Question for the person: …`, the numbered options,
-  `The person answered: 2. …`). The row's result is the tool result Pi's
-  transcript keeps, so a rebuilt session is given it and compaction's
-  summarizer reads it. A question asked before the server reported its call
-  gets its row from the request. Esc, an aborted turn, or a
-  session without a UI (print mode, subagents) leaves it unanswered. The
+  compaction, an idle close, a cancelled or failed turn or a restart, and
+  compaction summarizes that transcript, so Pi records the answer in the
+  arguments of the question's row, answer first:
+  `{"answer":"2. …","question":"…","options":["1. …","2. …"]}`. A row's
+  arguments are kept however its turn ends, while a tool result exists only
+  for a turn that finished; a rebuilt session and compaction's summarizer
+  are given the arguments in full, while compaction cuts a long tool result.
+  A question asked before the server reported its call gets its row from the
+  request. The dialog belongs to its turn: it closes when the turn is aborted
+  or ends any other way, such as the server exiting. Esc, an aborted turn, or
+  a session without a UI (print mode, subagents) leaves it unanswered. The
   server cannot be told "no answer": it takes a declined question for a
   cancelled turn, stops, and waits for the client's `session/cancel` without
   ending the turn (server 1.5.2), which would leave Pi's turn running

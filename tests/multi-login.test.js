@@ -385,18 +385,15 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
     // The dialog showed the question and the row below records the answer, so no
     // entry repeats them in the transcript.
     assert.deepEqual(answered.entries, [], "an answered question adds no entry");
-    // The question's row carries the answer into the transcript a rebuilt server
-    // session and compaction read. This server asks without reporting the call,
-    // so the row comes from the request.
+    // The question's row carries the answer in its arguments, which a rebuilt
+    // server session and compaction read however the turn ends. This server asks
+    // without reporting the call, so the row comes from the request.
     const answerRow = (result) =>
       result.events.at(-1).message.content.find((block) => block.type === "toolCall" && block.id === "interaction_0f1e2d3c");
     assert.equal(answerRow(answered)?.providerExecuted, true, "the reply has a row for the question");
     assert.deepEqual(
-      answerRow(answered).providerResult,
-      {
-        content: "Question for the person: Which package manager should I use?\n1. npm\n2. pnpm\nThe person answered: 2. pnpm",
-        isError: false,
-      },
+      answerRow(answered).arguments,
+      { answer: "2. pnpm", question: "Which package manager should I use?", options: ["1. npm", "2. pnpm"] },
       "the question's row records the person's answer",
     );
 
@@ -425,9 +422,9 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
       "the option picked is answered, not the first with the same text",
     );
     assert.deepEqual(duplicate.entries, []);
-    assert.match(
-      answerRow(duplicate).providerResult.content,
-      /\nThe person answered: 2\. Use the build$/u,
+    assert.equal(
+      answerRow(duplicate).arguments.answer,
+      "2. Use the build",
       "the recorded answer names the option picked, not the first with the same text",
     );
 
