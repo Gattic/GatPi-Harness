@@ -214,9 +214,16 @@ them:
   for a turn that finished; a rebuilt session and compaction's summarizer
   are given the arguments in full, while compaction cuts a long tool result.
   A question asked before the server reported its call gets its row from the
-  request. The dialog belongs to its turn: it closes when the turn is aborted
-  or ends any other way, such as the server exiting. Esc, an aborted turn, or
-  a session without a UI (print mode, subagents) leaves it unanswered. The
+  request. The same question, with the same numbered options, is offered to
+  pi-dash at once through its `question:request` bridge event, so its
+  dashboard shows the session as needing you and its paired phone can answer
+  it; several questions the server asks together are offered together. The
+  first answer from either surface wins: a phone answer closes the dialog, and
+  a desktop answer withdraws the phone's copy (`question:settle`). The dialog
+  belongs to its turn: it closes, and the phone's copy is withdrawn, when the
+  turn is aborted or ends any other way, such as the server exiting. Esc,
+  declining it on the phone, an aborted turn, or a session without a UI (print
+  mode, subagents) leaves it unanswered. The
   server cannot be told "no answer": it takes a declined question for a
   cancelled turn, stops, and waits for the client's `session/cancel` without
   ending the turn (server 1.5.2), which would leave Pi's turn running
