@@ -385,6 +385,7 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
     // The dialog showed the question and the row below records the answer, so no
     // entry repeats them in the transcript.
     assert.deepEqual(answered.entries, [], "an answered question adds no entry");
+
     // The question's row carries the answer in its arguments, which a rebuilt
     // server session and compaction read however the turn ends. This server asks
     // without reporting the call, so the row comes from the request.
@@ -396,6 +397,44 @@ async function acpQuestionTests(extension, acpProvider, questionRenderer) {
       { answer: "2. pnpm", question: "Which package manager should I use?", options: ["1. npm", "2. pnpm"] },
       "the question's row records the person's answer",
     );
+
+    // pi-dash's dashboard and phone are offered the question beside the dialog; the
+    // first answer wins and closes the dialog.
+    const offered = [];
+    extension.onEvent = (channel, data) => {
+      offered.push({ channel, data });
+      if (channel !== "question:request") return;
+      data.handled = true;
+      setTimeout(() => data.respond(0), 0);
+    };
+    const dialogs = [];
+    const remotely = await turn({
+      hasUI: true,
+      ui: {
+        notify: () => assert.fail("a question is not a refusal"),
+        select: (_title, _labels, options) =>
+          new Promise((resolve) => {
+            dialogs.push(options.signal);
+            options.signal.addEventListener("abort", () => resolve(undefined), { once: true });
+          }),
+      },
+    });
+    extension.onEvent = undefined;
+    const request = offered.find((row) => row.channel === "question:request").data.request;
+    assert.deepEqual(
+      { text: request.text, options: request.options },
+      { text: "Which package manager should I use?", options: ["1. npm", "2. pnpm"] },
+      "pi-dash shows the question and the options the dialog shows",
+    );
+    assert.deepEqual(remotely.response.outcome, { outcome: "selected", optionId: "npm" }, "the remote choice is the answer");
+    assert.equal(dialogs.length, 1, "the desktop dialog is offered at the same time");
+    assert.equal(dialogs[0].aborted, true, "and closed once the question is answered remotely");
+    assert.deepEqual(
+      offered.filter((row) => row.channel === "question:settle").map((row) => row.data.id),
+      [request.id],
+      "the answered question is withdrawn from pi-dash",
+    );
+    assert.equal(answerRow(remotely).arguments.answer, "1. npm", "a remote answer is recorded like a desktop one");
 
     // Two options can share their text; the one the person picked is the answer.
     const duplicateLabels = [];
@@ -541,8 +580,11 @@ globalThis.fetch = async () => { throw new Error("multi-login test attempted an 
       selected: [],
       entryRenderers: new Map(),
       entries: [],
+      // What pi-dash's bridge does with an event the extension emits; nothing by default.
+      onEvent: undefined,
     };
     (mod.default || mod)({
+      events: { emit: (channel, data) => instance.onEvent?.(channel, data), on: () => {} },
       registerProvider: (provider) => instance.providers.push(provider),
       registerEntryRenderer: (type, renderer) => instance.entryRenderers.set(type, renderer),
       appendEntry: (type, data) => instance.entries.push({ type, data }),

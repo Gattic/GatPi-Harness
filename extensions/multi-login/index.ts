@@ -30,6 +30,7 @@ const { createAcpPermissionGate } = require(join(LIB_ROOT, "src", "acp-permissio
 const { createAcpClientFileHandlers } = require(join(LIB_ROOT, "src", "acp-client-tools.js"));
 const { createAcpHarnessTools } = require(join(LIB_ROOT, "src", "acp-harness-tools.js"));
 const { projectScope } = require(join(LIB_ROOT, "src", "project-scope.js"));
+const { askPerson } = require(join(LIB_ROOT, "src", "person-question.js"));
 
 const EXTENSION_VERSION = "multi-login-2026-10-12.1";
 const AGENT_DIR = process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
@@ -131,16 +132,24 @@ export default function multiLogin(pi: ExtensionAPI) {
       ui.setStatus("acp-tools", label ? `ACP ${label}` : "ACP tool running");
     },
     // A question is the person's to answer, so Pi asks it while the server waits
-    // inside the turn. Esc, an aborted turn or a session without a UI leave it
-    // unanswered: Pi cancels the server's turn, its reply ends with the question,
-    // and the person answers in their next message.
+    // inside the turn: in the desktop dialog and, through pi-dash, on the
+    // dashboard and phone, where the first answer wins. Declining it, an aborted
+    // turn or no surface to answer leave it unanswered: Pi cancels the server's
+    // turn, its reply ends with the question, and the person answers in their
+    // next message.
     askQuestion: async (question: any, signal?: AbortSignal) => {
-      const ui = activeContext?.hasUI ? activeContext.ui : undefined;
-      if (!ui?.select || question.options.length === 0) return undefined;
+      if (question.options.length === 0) return undefined;
       const labels = questionOptionLabels(question);
-      const choice = await ui.select(`${question.text}\n(Esc: answer in your next message instead)`, labels, { signal });
-      const index = choice === undefined ? -1 : labels.indexOf(choice);
-      return index < 0 ? undefined : question.options[index].id;
+      const ui = activeContext?.hasUI ? activeContext.ui : undefined;
+      const desktop = ui?.select
+        ? async (dialogSignal: AbortSignal) => {
+            const choice = await ui.select(`${question.text}\n(Esc: answer in your next message instead)`, labels, { signal: dialogSignal });
+            const index = choice === undefined ? -1 : labels.indexOf(choice);
+            return index < 0 ? undefined : index;
+          }
+        : undefined;
+      const index = await askPerson(pi, { text: question.text, options: labels }, desktop, signal);
+      return index === undefined ? undefined : question.options[index].id;
     },
     // Pi answers the workspace-trust prompt from its own trust, without a dialog,
     // so the transcript shows the decision. Questions for the person need no

@@ -23,6 +23,7 @@ const FILES = [
 	"src/project-scope.js",
 	"src/policy-mode.js",
 	"src/policy-approval.js",
+	"src/person-question.js",
 	"src/acp-permission-policy.js",
 	"src/acp-permission-gate.js",
 	"src/acp-client-tools.js",
