@@ -74,8 +74,9 @@ const alias = {
   ];
   const pending = [];
   const suggestionModel = { provider: "fixture", id: "suggestion" };
+  const models = [suggestionModel, { provider: "fixture", id: "other" }];
   const registry = {
-    find: (provider, modelId) => provider === suggestionModel.provider && modelId === suggestionModel.id ? suggestionModel : undefined,
+    find: (provider, modelId) => models.find((model) => model.provider === provider && model.id === modelId),
     hasConfiguredAuth: () => true,
     complete: (_model, context, options) => new Promise((resolve) => pending.push({ signal: options.signal, context, resolve })),
   };
@@ -294,10 +295,39 @@ const alias = {
     await new Promise(setImmediate);
     assert.equal(published.at(-1), "Keep the change small and verify it");
 
+    // Status clients read the suggestion model, and save another machine-wide as /prompt-suggestions-model does.
+    const modelRequest = (...set) => {
+      let reply;
+      events.emit("prompt-suggestion:model", { ...(set.length ? { set: set[0] } : {}), respond: (value) => { reply = value; } });
+      assert.ok(reply, "model requests must receive an explicit response");
+      return reply;
+    };
+    const savedModel = () => JSON.parse(fs.readFileSync(process.env.PI_PROMPT_SUGGESTIONS_CONFIG, "utf8"));
+    assert.deepEqual(modelRequest(), { ok: true, model: "fixture/suggestion" });
+    assert.deepEqual(modelRequest("fixture/missing"), { ok: false, error: "Model not found: fixture/missing" });
+    for (const invalid of ["no-provider", 42, null]) assert.deepEqual(modelRequest(invalid), { ok: false, error: "A prompt suggestion model is named provider/modelId" });
+    assert.equal(savedModel().modelId, "suggestion", "refused choices save nothing");
+    assert.deepEqual(modelRequest("fixture/other"), { ok: true, model: "fixture/other" });
+    assert.deepEqual([savedModel().provider, savedModel().modelId], ["fixture", "other"], "the choice is saved machine-wide");
+    await commands.get("prompt-suggestions-model").handler("fixture/suggestion", ctx);
+    assert.deepEqual(modelRequest(), { ok: true, model: "fixture/suggestion" }, "the desktop command saves the same model");
+    process.env.PI_PROMPT_SUGGESTIONS_MODEL = "fixture/other";
+    assert.deepEqual(modelRequest(), { ok: true, model: "fixture/other" }, "the environment's model is the one in effect");
+    assert.match(modelRequest("fixture/suggestion").error, /PI_PROMPT_SUGGESTIONS_MODEL/, "a saved model would not apply under the environment's");
+    delete process.env.PI_PROMPT_SUGGESTIONS_MODEL;
+    assert.equal(savedModel().modelId, "suggestion");
+    const configured = fs.readFileSync(process.env.PI_PROMPT_SUGGESTIONS_CONFIG, "utf8");
+    fs.writeFileSync(process.env.PI_PROMPT_SUGGESTIONS_CONFIG, "{");
+    assert.deepEqual(modelRequest(), { ok: false, error: "prompt suggestion model config is not valid JSON" });
+    fs.rmSync(process.env.PI_PROMPT_SUGGESTIONS_CONFIG);
+    assert.deepEqual(modelRequest(), { ok: true, model: null }, "no configured model is no model, not an error");
+    fs.writeFileSync(process.env.PI_PROMPT_SUGGESTIONS_CONFIG, configured);
+
     const beforeShutdown = pending.length;
     emit("session_shutdown");
     assert.match(requestSuggestion(), /unavailable/);
     assert.equal(pending.length, beforeShutdown, "busy, empty, and ended sessions make no request");
+    assert.deepEqual(modelRequest("fixture/other"), { ok: false, error: "Pi's model registry is unavailable" }, "an ended session saves no model");
   } finally {
     releasePreflight?.();
     await submission;

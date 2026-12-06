@@ -50,12 +50,35 @@ const EXTENSION_VERSION = "prompt-suggestions-2026-10-18.1";
 // status consumers such as the pi-dash session dashboard.
 const SUGGESTION_CHANGED_EVENT = "prompt-suggestion:changed";
 const SUGGESTION_REQUEST_EVENT = "prompt-suggestion:request";
+// Status clients read the machine-wide suggestion model, or save another, through this event.
+const SUGGESTION_MODEL_EVENT = "prompt-suggestion:model";
 
 type PromptTelemetry = (source: "local" | "model" | "none", action: "generated" | "refined" | "skipped" | "shown" | "accepted" | "dismissed" | "retried" | "timed-out" | "failed", outcome: string, latencyMs?: number, reasonCode?: string) => void;
 type PromptSuggestionOutcome = "succeeded" | "blocked" | "not-applicable" | "cancelled" | "timed-out" | "infrastructure-failed";
 type PromptSuggestionResult = { ok: true; suggestion: string; outcome: "succeeded"; reasonCode: "ready" } | { ok: false; suggestion: null; outcome: Exclude<PromptSuggestionOutcome, "succeeded">; reasonCode: string };
 type ModelRegistryLike = { find(provider: string, modelId: string): unknown; complete(model: unknown, context: unknown, options?: unknown): Promise<{ stopReason?: string; errorMessage?: string; content?: unknown }>; hasConfiguredAuth?(model: unknown): boolean; getAvailable?(): unknown[] };
 type PromptSuggestionRequestOptions = { signal?: AbortSignal; registry?: ModelRegistryLike; config?: { provider: string; modelId: string }; direction?: string | null };
+type SuggestionModelReply = { ok: true; model: string | null } | { ok: false; error: string };
+
+/** Saves `ref` (provider/modelId) as the machine-wide prompt suggestion model: where it was saved, or why it was refused. */
+function saveSuggestionModel(registry: ModelRegistryLike, ref: string): { ok: true; model: string; file: string } | { ok: false; error: string } {
+  const parsed = parseModelRef(ref);
+  if (!parsed) return { ok: false, error: "A prompt suggestion model is named provider/modelId" };
+  if (!registry.find(parsed.provider, parsed.modelId)) return { ok: false, error: `Model not found: ${ref}` };
+  try {
+    const saved = writeModelConfig(parsed);
+    return { ok: true, model: formatModelRef(saved.config), file: saved.file };
+  } catch (error) {
+    return { ok: false, error: `Could not save prompt suggestion model: ${(error as Error).message}` };
+  }
+}
+
+/** The model this process suggests with: the saved one, or PI_PROMPT_SUGGESTIONS_MODEL's; null when none is configured. */
+function currentSuggestionModel(): SuggestionModelReply {
+  const loaded = readModelConfig();
+  if (loaded.ok) return { ok: true, model: formatModelRef(loaded.config) };
+  return loaded.reasonCode === "model-not-configured" ? { ok: true, model: null } : { ok: false, error: loaded.error };
+}
 
 const ADVISORY_FAILURE_REASONS = new Set(["disabled", "privacy", "authentication", "authentication-proof-missing", "provider-model", "transport", "timeout", "cancelled", "missing-binary", "unavailable", "unexpected-response", "backoff-active", "invalid-suggestion", "invalid-config", "invalid-packet", "model-not-configured", "model-unavailable", "unknown"]);
 function advisoryFailureReason(error: unknown): string {
@@ -693,9 +716,12 @@ class PromptSuggestionEditor extends CustomEditor {
 
 export default function promptSuggestionsExtension(pi: ExtensionAPI) {
   let editor: PromptSuggestionEditor | null = null;
+  // The running session's models, against which a remotely chosen suggestion model is checked.
+  let modelRegistry: ModelRegistryLike | undefined;
   pi = instrumentExtensionCommands(pi, { extension: "prompt-suggestions", version: EXTENSION_VERSION }) as ExtensionAPI;
 
   pi.on("session_start", (_event, ctx) => {
+    modelRegistry = ctx.modelRegistry as ModelRegistryLike | undefined;
     ctx.ui.setEditorComponent((tui, theme, keybindings) => {
       editor?.dispose();
       const telemetry = createExtensionTelemetry({ cwd: ctx.cwd, extension: "prompt-suggestions", version: EXTENSION_VERSION });
@@ -727,6 +753,7 @@ export default function promptSuggestionsExtension(pi: ExtensionAPI) {
   pi.on("session_shutdown", () => {
     editor?.dispose();
     editor = null;
+    modelRegistry = undefined;
   });
 
   // Remote clients request the same retry as Ctrl+R, optionally shaped by a direction;
@@ -739,6 +766,22 @@ export default function promptSuggestionsExtension(pi: ExtensionAPI) {
       return;
     }
     request.respond(editor.requestSuggestion(request.direction));
+  });
+
+  // Remote clients read the model this session suggests with, or `set` another (provider/modelId) machine-wide,
+  // like /prompt-suggestions-model. The reply names the model in effect afterwards.
+  pi.events.on(SUGGESTION_MODEL_EVENT, (data) => {
+    const request = data as { set?: unknown; respond?: (reply: SuggestionModelReply) => void } | null;
+    if (typeof request?.respond !== "function") return;
+    if (request.set !== undefined) {
+      if (!modelRegistry?.find) { request.respond({ ok: false, error: "Pi's model registry is unavailable" }); return; }
+      if (typeof request.set !== "string") { request.respond({ ok: false, error: "A prompt suggestion model is named provider/modelId" }); return; }
+      // A saved model would not apply to this session, so saving it would only look like it did.
+      if (readModelConfig().source === "environment") { request.respond({ ok: false, error: "PI_PROMPT_SUGGESTIONS_MODEL sets this session's prompt suggestion model; change it there" }); return; }
+      const saved = saveSuggestionModel(modelRegistry, request.set);
+      if ("error" in saved) { request.respond(saved); return; }
+    }
+    request.respond(currentSuggestionModel());
   });
 
   pi.registerCommand("prompt-suggestions", {
@@ -767,15 +810,10 @@ export default function promptSuggestionsExtension(pi: ExtensionAPI) {
         ref = (await ctx.ui.select("Prompt suggestion model", options)) || "";
         if (!ref) return;
       }
-      const parsed = parseModelRef(ref);
-      if (!parsed) { ctx.ui.notify("Usage: /prompt-suggestions-model <provider/modelId>", "error"); return; }
-      if (!registry.find(parsed.provider, parsed.modelId)) { ctx.ui.notify(`Model not found: ${ref}`, "error"); return; }
-      try {
-        const saved = writeModelConfig(parsed);
-        ctx.ui.notify(`Prompt suggestion model saved machine-wide: ${formatModelRef(saved.config)} (${saved.file})`, "info");
-      } catch (error) {
-        ctx.ui.notify(`Could not save prompt suggestion model: ${(error as Error).message}`, "error");
-      }
+      if (!parseModelRef(ref)) { ctx.ui.notify("Usage: /prompt-suggestions-model <provider/modelId>", "error"); return; }
+      const saved = saveSuggestionModel(registry, ref);
+      if ("error" in saved) ctx.ui.notify(saved.error, "error");
+      else ctx.ui.notify(`Prompt suggestion model saved machine-wide: ${saved.model} (${saved.file})`, "info");
     },
   });
 
