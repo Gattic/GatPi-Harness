@@ -181,6 +181,7 @@ for (const [args, fleetHosts, why] of [
   [["--hosts", "host-a host-b"], undefined, "--hosts alone names the hosts"],
   [["--preflight-only", "--hosts", "host-a"], undefined, "--hosts is read after other options"],
   [[], "host-a", "PI_FLEET_HOSTS alone names the hosts"],
+  [["--hosts", "host-b"], "host-a", "--hosts and PI_FLEET_HOSTS may be given together"],
 ]) {
   const run = runDriver(args, fleetHosts);
   assert.deepEqual([run.status, run.stderr], [1, pastHostSelection], `${why}:\n${run.stdout}\n${run.stderr}`);
@@ -198,9 +199,18 @@ for (const [args, fleetHosts, why] of [
     `${why} is a usage error:\n${run.stdout}\n${run.stderr}`,
   );
 }
-const help = runDriver(["--help"]);
-assert.equal(help.status, 0, `--help must not need PI_FLEET_HOSTS:\n${help.stderr}`);
-assert.match(help.stdout, /^Usage: scripts\/update-fleet\.sh \[options\]$/m);
+const emptyHosts = runDriver(["--hosts", ""], "host-a");
+assert.deepEqual(
+  [emptyHosts.status, emptyHosts.stderr],
+  [1, "ERROR: --hosts needs a value\n"],
+  "an empty --hosts must not fall back to PI_FLEET_HOSTS",
+);
+for (const flag of ["--help", "-h"]) {
+  const help = runDriver([flag]);
+  assert.equal(help.status, 0, `${flag} must not need PI_FLEET_HOSTS:\n${help.stderr}`);
+  assert.match(help.stdout, /^Usage: scripts\/update-fleet\.sh \[options\]$/m);
+  assert.match(help.stdout, /^ {2}--hosts "a b c" +Hosts to update \(default: \$PI_FLEET_HOSTS;/m, `${flag} must say how to name the hosts`);
+}
 assert.deepEqual(fs.readdirSync(driverCopy).sort(), ["config", "scripts"], "host selection must not write evidence");
 
 console.log("fleet-update-script tests passed");
