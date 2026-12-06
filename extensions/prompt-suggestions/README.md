@@ -89,6 +89,8 @@ Run `/prompt-suggestions` to show whether the extension is active, the refinemen
 
 Run `/prompt-suggestions-model` with no argument to choose the machine-wide model, or pass `provider/modelId` directly.
 
+Status clients such as Android pi-dash read and choose the same model through `pi.events.emit("prompt-suggestion:model", { set, respond })`. Without `set`, the callback runs synchronously with `{ ok: true, model }`: the `provider/modelId` this session suggests with, or `null` when none is configured. With `set: "provider/modelId"`, the model must be one of the session's registry; it is saved machine-wide exactly as the command saves it, and the reply names the model in effect afterwards. A refused choice, an unreadable configuration, or a session whose model `PI_PROMPT_SUGGESTIONS_MODEL` sets (a saved model would not apply to it) replies `{ ok: false, error }` with a user-facing reason, and nothing is saved.
+
 ## Limits
 
 This extension cannot render true inline ghost text inside Pi's built-in editor without core support. It uses Pi's supported custom editor API and renders the suggestion as adjacent hint line(s) below the editor.
