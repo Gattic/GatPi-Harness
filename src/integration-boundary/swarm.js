@@ -80,7 +80,7 @@ class SwarmAdapter {
       parentSessionId: input.parentSessionId || context.parentSessionId || null,
       parentBranchId: input.parentBranchId ?? context.parentBranchId ?? null,
     }, options);
-    this.bindContext(projection.run.runId, {
+    this.bindContext(projection.runId, {
       parentSessionId: input.parentSessionId || context.parentSessionId,
       parentBranchId: input.parentBranchId ?? context.parentBranchId,
       launchContext: context.launchContext,

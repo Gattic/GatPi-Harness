@@ -16,14 +16,19 @@ const { SwarmAdapter, MUTATING_CONTROL_OPERATIONS } = require("../src/integratio
 function fakeSubagents() {
   let counter = 0;
   const records = new Map();
+  const created = [];
+  const launches = [];
   return {
+    created,
+    launches,
     createSubagent(args) {
       counter += 1;
       const id = `sub_adapter_${counter}`;
+      created.push({ id, parentSessionId: args.parentSessionId, role: args.role });
       records.set(id, { id, status: "created", metadata: args.metadata || {}, launchDigest: `digest_${counter}` });
       return { id, launchDigest: `digest_${counter}` };
     },
-    launchSubagent() { return { launched: true }; },
+    launchSubagent({ subagentId, context }) { launches.push({ subagentId, context }); return { launched: true }; },
     async waitSubagent({ subagentId }) {
       const record = records.get(subagentId);
       record.status = "succeeded";
@@ -56,11 +61,12 @@ function fakeSubagents() {
 
   const cwd = tmpFixture("pi-swarm-adapter-");
   const published = [];
+  const subagents = fakeSubagents();
   const adapter = new SwarmAdapter({
     enabled: true,
     cwd,
     config: { enabled: true, mutation: "read-only", limits: { maxConcurrentAttempts: 1, wallClockMs: 60_000 } },
-    subagents: fakeSubagents(),
+    subagents,
     roleRegistry: roleRegistry(),
     publish: (runId) => published.push(runId),
   });
@@ -82,6 +88,10 @@ function fakeSubagents() {
   }, context);
   const runId = projection.runId;
   assert.equal(projection.run.parentSessionId, "sess_adapter");
+  // Create schedules the first pump itself, so the run's context must already be
+  // bound under its run id; an unbound launch reaches the subagent runner without
+  // executionMode and is rejected as SUBAGENT_EXECUTION_MODE_INVALID.
+  assert.equal(adapter.contexts.has(runId), true, "create binds the per-run context under the run id");
 
   // A partial limits config must still produce complete scheduler arithmetic:
   // before the merge fix, a missing maxActivations yielded NaN and no activation.
@@ -96,6 +106,14 @@ function fakeSubagents() {
   assert.equal(final.counts.artifacts, 1);
   assert.ok(published.includes(runId), "create and settlement publish the run");
   assert.ok(published.length >= 2);
+
+  // The launched child carries the parent session and the canonical tool-rpc
+  // execution mode the runner requires, not the executor's unbound fallback.
+  assert.equal(subagents.created.length, 1);
+  assert.equal(subagents.created[0].parentSessionId, "sess_adapter");
+  assert.equal(subagents.launches.length, 1);
+  assert.equal(subagents.launches[0].context.executionMode, "tool-rpc");
+  assert.equal(subagents.launches[0].context.cwd, cwd);
 
   // The per-run context is what the executor used; binding fills in the parent
   // session from durable state when a caller only supplies launch context.
