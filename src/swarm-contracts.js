@@ -49,7 +49,9 @@ const TERMINAL_MEMBER_STATES = Object.freeze(["retired", "failed"]);
 /** States in which the member occupies no inference slot. */
 const IDLE_MEMBER_STATES = Object.freeze(["registered", "runnable", "waiting", "blocked_dependency", "blocked_quota", "blocked_approval", "paused"]);
 
-const TASK_STATES = Object.freeze(["pending", "assigned", "in_progress", "blocked", "settled", "superseded"]);
+const TASK_STATES = Object.freeze(["pending", "assigned", "in_progress", "blocked", "settled", "superseded", "failed"]);
+/** Task states in which the task can no longer change and holds no dependency open. */
+const TERMINAL_TASK_STATES = Object.freeze(["settled", "superseded", "failed"]);
 
 const POST_KINDS = Object.freeze([
   "assignment",
@@ -488,6 +490,7 @@ module.exports = {
   TERMINAL_MEMBER_STATES,
   IDLE_MEMBER_STATES,
   TASK_STATES,
+  TERMINAL_TASK_STATES,
   POST_KINDS,
   DISPOSITIONS,
   ATTEMPT_STATUSES,

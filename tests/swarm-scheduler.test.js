@@ -170,4 +170,44 @@ assert.equal(runOutcomeCandidate(unfinished), null, "unfinished tasks never prod
 assert.equal(projectedMemberStatus(dependent, dependent.members.member_b), "waiting", "a member whose only task is blocked projects as waiting");
 assert.equal(projectedMemberStatus(dependent, dependent.members.member_a), "runnable");
 
+// A failed task and the dependents blocked behind it are terminal: the run
+// settles failed instead of reporting a dependency deadlock until its deadline.
+const failedPrerequisite = stateFor([collectTask, reviewTask]);
+failedPrerequisite.tasks.task_collect.status = "failed";
+failedPrerequisite.tasks.task_collect.failureReason = "SUBAGENT_BUDGET_MODEL_CALLS";
+failedPrerequisite.tasks.task_review.status = "blocked";
+failedPrerequisite.tasks.task_review.blockedReason = "prerequisite-failed";
+failedPrerequisite.members.member_a.status = "failed";
+assert.deepEqual(dependencyBlockers(failedPrerequisite), [], "a failed prerequisite is not an open dependency");
+assert.equal(nextActivations(failedPrerequisite, { now: NOW, limits }).reason, "task-failed");
+assert.deepEqual(watchdogFindings(failedPrerequisite, { now: NOW, limits }).filter((entry) => entry.code === "dependency-deadlock"), [], "no deadlock is reported once the failed prerequisite is terminal");
+assert.deepEqual(watchdogFindings(failedPrerequisite, { now: NOW, limits }).filter((entry) => entry.code === "task-failed").map((entry) => entry.detail.map((task) => task.taskId)), [["task_collect"]]);
+const failedOutcome = runOutcomeCandidate(failedPrerequisite);
+assert.equal(failedOutcome.state, "failed");
+assert.equal(failedOutcome.reason, "task-failed");
+assert.deepEqual(failedOutcome.tasks.map((entry) => entry.taskId), ["task_collect"]);
+assert.deepEqual(failedOutcome.blocked, ["task_review"]);
+
+// The terminal cascade covers dependents of dependents.
+const publishTask = { taskId: "task_publish", revision: 1, ownerMemberId: "member_b", scope: "publish", acceptanceCriteria: ["p"], dependencies: ["task_review"], expectedArtifacts: [], priority: 1, ownedPaths: [] };
+const cascadedFailure = stateFor([collectTask, reviewTask, publishTask]);
+cascadedFailure.tasks.task_collect.status = "failed";
+cascadedFailure.tasks.task_review.status = "blocked";
+cascadedFailure.tasks.task_review.blockedReason = "prerequisite-failed";
+cascadedFailure.tasks.task_publish.status = "blocked";
+cascadedFailure.tasks.task_publish.blockedReason = "prerequisite-failed";
+cascadedFailure.members.member_a.status = "failed";
+assert.deepEqual(dependencyBlockers(cascadedFailure), []);
+assert.equal(runOutcomeCandidate(cascadedFailure).reason, "task-failed");
+
+// A failed leaf task blocks nothing: the run stays open for operator correction
+// and the failure is reported instead of being settled as the run outcome.
+const failedLeaf = stateFor([collectTask]);
+failedLeaf.tasks.task_collect.status = "failed";
+failedLeaf.tasks.task_collect.failureReason = "SUBAGENT_PREFLIGHT_BLOCKED";
+failedLeaf.members.member_a.status = "failed";
+assert.equal(runOutcomeCandidate(failedLeaf), null, "a failed task without dependents does not settle the run");
+assert.ok(watchdogFindings(failedLeaf, { now: NOW, limits }).some((entry) => entry.code === "task-failed"));
+assert.deepEqual(watchdogFindings(failedLeaf, { now: NOW, limits }).filter((entry) => entry.code === "dependency-deadlock"), []);
+
 console.log("swarm-scheduler tests passed");

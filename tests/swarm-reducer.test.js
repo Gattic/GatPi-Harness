@@ -168,4 +168,47 @@ assert.equal(empty.run.state, "created");
 assert.equal(empty.seq, 0);
 assert.equal(stateDigest(empty), stateDigest(reduceSwarmEvents([], RUN)));
 
+// A terminally failed attempt fails its task and blocks its dependents: the task
+// can never settle, so leaving it open would deadlock the run.
+const failedAttempt = reduceSwarmEvents([
+  ...baseEvents().slice(0, 10),
+  ev(11, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a", receiptId: "rcpt_a", continuityMode: "context-packet" }, { actor: SYSTEM }),
+  ev(12, "attempt.settled", { attemptId: "attempt_a1", resultStatus: "failed", disposition: null, reason: { code: "SUBAGENT_BUDGET_MODEL_CALLS", message: "budget_model_calls limit exceeded" }, subagentId: "sub_a", receiptId: "rcpt_a" }, { actor: SYSTEM }),
+], RUN);
+assert.equal(failedAttempt.members.member_a.status, "failed");
+assert.equal(failedAttempt.tasks.task_collect.status, "failed", "a task owned by a terminal member cannot stay open");
+assert.equal(failedAttempt.tasks.task_collect.failureReason, "SUBAGENT_BUDGET_MODEL_CALLS");
+assert.equal(failedAttempt.tasks.task_review.status, "blocked");
+assert.equal(failedAttempt.tasks.task_review.blockedReason, "prerequisite-failed");
+
+// The cascade reaches dependents of dependents.
+const cascaded = reduceSwarmEvents([
+  ...baseEvents().slice(0, 10),
+  ev(11, "task.assigned", { taskId: "task_publish", revision: 1, ownerMemberId: "member_b", scope: "publish", acceptanceCriteria: ["publish"], dependencies: ["task_review"], expectedArtifacts: [], priority: 1, ownedPaths: [] }),
+  ev(12, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a", receiptId: "rcpt_a", continuityMode: "context-packet" }, { actor: SYSTEM }),
+  ev(13, "attempt.settled", { attemptId: "attempt_a1", resultStatus: "failed", disposition: null, reason: { code: "SUBAGENT_PREFLIGHT_BLOCKED" }, subagentId: "sub_a", receiptId: "rcpt_a" }, { actor: SYSTEM }),
+], RUN);
+assert.equal(cascaded.tasks.task_review.status, "blocked");
+assert.equal(cascaded.tasks.task_publish.status, "blocked");
+assert.equal(cascaded.tasks.task_publish.blockedReason, "prerequisite-failed");
+
+// A child that ended asking for input or approval is waiting on an operator, not
+// dead: the member stays non-terminal and its task stays retryable.
+const waitingInput = reduceSwarmEvents([
+  ...baseEvents().slice(0, 10),
+  ev(11, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a", receiptId: "rcpt_a", continuityMode: "context-packet" }, { actor: SYSTEM }),
+  ev(12, "attempt.settled", { attemptId: "attempt_a1", resultStatus: "failed", disposition: "needs_input", reason: null }, { actor: SYSTEM }),
+], RUN);
+assert.equal(waitingInput.members.member_a.status, "waiting");
+assert.equal(waitingInput.tasks.task_collect.status, "assigned", "a waiting member keeps its task retryable");
+assert.equal(waitingInput.tasks.task_review.status, "assigned");
+
+const waitingApproval = reduceSwarmEvents([
+  ...baseEvents().slice(0, 10),
+  ev(11, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a", receiptId: "rcpt_a", continuityMode: "context-packet" }, { actor: SYSTEM }),
+  ev(12, "attempt.settled", { attemptId: "attempt_a1", resultStatus: "failed", disposition: "blocked_approval", reason: null }, { actor: SYSTEM }),
+], RUN);
+assert.equal(waitingApproval.members.member_a.status, "blocked_approval");
+assert.equal(waitingApproval.tasks.task_collect.status, "assigned");
+
 console.log("swarm-reducer tests passed");

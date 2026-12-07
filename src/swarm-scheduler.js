@@ -14,6 +14,7 @@
 const {
   IDLE_MEMBER_STATES,
   TERMINAL_MEMBER_STATES,
+  TERMINAL_TASK_STATES,
   DEFAULT_SWARM_LIMITS,
   clone,
 } = require("./swarm-contracts");
@@ -146,6 +147,8 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
     if (blockers.length) {
       result.blockedTasks = blockers;
       result.reason = "dependency-deadlock";
+    } else if (Object.values(state.tasks).some((task) => task.status === "failed")) {
+      result.reason = "task-failed";
     } else if (unfinishedTasks(state).length) {
       result.reason = "no-eligible-activation";
     } else {
@@ -155,8 +158,17 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
   return result;
 }
 
+/**
+ * A failed task, and a task blocked because a prerequisite failed, can never
+ * settle. Treating them as unfinished would report a dependency deadlock on
+ * every pump until the run deadline instead of settling the run.
+ */
+function isTerminalTask(task) {
+  return TERMINAL_TASK_STATES.includes(task.status) || (task.status === "blocked" && task.blockedReason === "prerequisite-failed");
+}
+
 function unfinishedTasks(state) {
-  return Object.values(state.tasks).filter((task) => !["settled", "superseded"].includes(task.status));
+  return Object.values(state.tasks).filter((task) => !isTerminalTask(task));
 }
 
 /** Tasks that cannot progress because their prerequisites are not settled. */
@@ -187,6 +199,14 @@ function runOutcomeCandidate(state) {
   if (!tasks.length) return { state: "failed", reason: "no-tasks-assigned" };
   const failedMembers = Object.values(state.members).filter((member) => member.status === "failed");
   const applied = Boolean(state.run.applyReceipt?.applied);
+  // A failed prerequisite blocks every dependent, so the run cannot make
+  // progress: settle it failed instead of reporting a deadlock until the
+  // deadline. A failed task with no dependents blocks nothing and stays open
+  // for operator correction; the watchdog reports it as task-failed.
+  const failedTasks = tasks.filter((task) => task.status === "failed");
+  const blockedByFailure = tasks.filter((task) => task.status === "blocked" && task.blockedReason === "prerequisite-failed");
+  if (blockedByFailure.length) return { state: "failed", reason: "task-failed", applied, tasks: failedTasks.map((task) => ({ taskId: task.taskId, ownerHandle: task.ownerHandle, failureReason: task.failureReason || null })), blocked: blockedByFailure.map((task) => task.taskId) };
+  if (failedTasks.length) return null;
   if (state.run.mutation === "isolated") {
     if (!state.candidate) return { state: "failed", reason: "candidate-missing", applied };
     if (state.candidate.invalidatedSeq) return { state: "failed", reason: "candidate-invalidated", applied };
@@ -230,6 +250,10 @@ function watchdogFindings(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMI
   }
   if (!active.length && !blockers.length && waiting.length && !unfinishedTasks(state).length) {
     findings.push({ code: "settlement-pending", dedupeKey: `settlement:${state.seq}`, detail: { waiting: waiting.length } });
+  }
+  const failedTasks = Object.values(state.tasks).filter((task) => task.status === "failed");
+  if (failedTasks.length) {
+    findings.push({ code: "task-failed", dedupeKey: `failed:${failedTasks.map((task) => task.taskId).sort().join(",")}`, detail: failedTasks.map((task) => ({ taskId: task.taskId, ownerHandle: task.ownerHandle, failureReason: task.failureReason || null })) });
   }
   if (runDeadlineExceeded(state, now)) {
     findings.push({ code: "deadline-exceeded", dedupeKey: `deadline:${state.run.deadlineAt}`, detail: { deadlineAt: state.run.deadlineAt } });

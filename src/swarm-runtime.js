@@ -706,6 +706,16 @@ class SwarmService {
     const attempt = normalized.attemptId ? state.attempts[normalized.attemptId] : null;
     if (!attempt) return null;
     if (!["reserved", "launched"].includes(attempt.status)) return null;
+    // An admission block is recorded before the attempt outcome so the reducer
+    // classifies the member as retryable rather than terminally failed.
+    if (normalized.blockedKind) {
+      journal.append({
+        type: "budget.blocked",
+        actor: { kind: "system", id: "swarm-runtime" },
+        payload: { memberId: attempt.memberId, kind: normalized.blockedKind, reason: normalized.reason || "quota", dedupeKey: `quota:${attempt.memberId}:${normalized.reason || "quota"}` },
+        idempotencyKey: `${runId}:quota:${attempt.attemptId}`,
+      });
+    }
     journal.append({
       type: "attempt.settled",
       actor: { kind: "system", id: "swarm-runtime" },
@@ -721,14 +731,6 @@ class SwarmService {
       },
       idempotencyKey: `${runId}:settled:${attempt.attemptId}`,
     });
-    if (normalized.blockedKind) {
-      journal.append({
-        type: "budget.blocked",
-        actor: { kind: "system", id: "swarm-runtime" },
-        payload: { memberId: attempt.memberId, kind: normalized.blockedKind, reason: normalized.reason || "quota", dedupeKey: `quota:${attempt.memberId}:${normalized.reason || "quota"}` },
-        idempotencyKey: `${runId}:quota:${attempt.attemptId}`,
-      });
-    }
     for (const artifact of normalized.artifacts) this.registerArtifact(runId, { ...artifact, producerAttemptId: attempt.attemptId, taskId: artifact.taskId || attempt.taskId }, journal);
     if (normalized.verification) {
       const settledState = journal.state();

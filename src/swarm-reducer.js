@@ -13,6 +13,8 @@
 const {
   SWARM_SCHEMA_VERSION,
   TERMINAL_RUN_STATES,
+  TERMINAL_MEMBER_STATES,
+  TERMINAL_TASK_STATES,
   IDLE_MEMBER_STATES,
   clone,
   sha256,
@@ -285,6 +287,10 @@ function applyAttemptLaunched(state, event) {
 }
 
 function deriveMemberStatus(state, member, attempt) {
+  // A quota or approval block is an admission decision, not an execution
+  // outcome: it supersedes the attempt's classification so the member stays
+  // retryable once the block clears.
+  if (member.status === "blocked_quota" || member.status === "blocked_approval") return member.status;
   if (attempt.resultStatus === "succeeded") {
     const disposition = attempt.disposition;
     if (disposition === "blocked_dependency") return "blocked_dependency";
@@ -294,7 +300,37 @@ function deriveMemberStatus(state, member, attempt) {
   }
   if (attempt.resultStatus === "timed_out") return "blocked_dependency";
   if (attempt.resultStatus === "cancelled") return "waiting";
+  // A child that ended asking for input or approval is waiting on an operator,
+  // not dead. Treating it as terminally failed would strand its task and
+  // deadlock every dependent behind it.
+  if (attempt.disposition === "blocked_approval") return "blocked_approval";
+  if (attempt.disposition === "needs_input") return "waiting";
   return "failed";
+}
+
+/**
+ * A task whose owning member is terminally failed can never settle. Fail it and
+ * block its dependents transitively so the run settles on a declared failure
+ * instead of reporting a dependency deadlock until its deadline.
+ */
+function failTask(state, task, event, reason) {
+  if (TERMINAL_TASK_STATES.includes(task.status)) return;
+  task.status = "failed";
+  task.failedSeq = event.seq;
+  task.failureReason = reason || "member-failed";
+  const queue = [task.taskId];
+  while (queue.length) {
+    const failedId = queue.shift();
+    for (const dependent of Object.values(state.tasks)) {
+      if (!(dependent.dependencies || []).includes(failedId)) continue;
+      if (dependent.status === "blocked" && dependent.blockedReason === "prerequisite-failed") continue;
+      if (TERMINAL_TASK_STATES.includes(dependent.status)) continue;
+      dependent.status = "blocked";
+      dependent.blockedReason = "prerequisite-failed";
+      dependent.blockedSeq = event.seq;
+      queue.push(dependent.taskId);
+    }
+  }
 }
 
 function applyAttemptSettled(state, event) {
@@ -323,9 +359,16 @@ function applyAttemptSettled(state, event) {
   }
   if (attempt.taskId) {
     const task = taskOf(state, attempt.taskId);
-    if (task && task.status === "in_progress") {
-      task.status = attempt.resultStatus === "succeeded" ? "settled" : "assigned";
-      if (attempt.resultStatus === "succeeded") task.settledSeq = event.seq;
+    if (task) {
+      if (attempt.resultStatus === "succeeded") {
+        if (task.status === "in_progress") task.status = "settled";
+        task.settledSeq = event.seq;
+      } else if (member && TERMINAL_MEMBER_STATES.includes(member.status)) {
+        failTask(state, task, event, typeof payload.reason === "string" ? payload.reason : payload.reason?.code || attempt.resultStatus);
+      } else if (task.status === "in_progress") {
+        // A waiting or retryable outcome releases the task for another activation.
+        task.status = "assigned";
+      }
     }
   }
 }
@@ -618,6 +661,9 @@ function applyEvent(state, event) {
       member.retiredAt = event.recordedAt;
       member.statusReason = event.payload.reason || "retired";
       member.attemptId = null;
+      for (const task of Object.values(state.tasks)) {
+        if (task.ownerMemberId === member.memberId && ["pending", "assigned", "in_progress"].includes(task.status)) failTask(state, task, event, "member-retired");
+      }
       return;
     }
     case "member.profile_changed": {
