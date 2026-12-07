@@ -261,7 +261,23 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   const retired = control.retireMember({ runId: controlRun.runId, memberId: controlCritic, reason: "operator-retired" });
   assert.equal(retired.members.find((member) => member.memberId === controlCritic).status, "retired");
 
-  await Promise.all([posts.close(), ingest.close(), correction.close(), cancel.service.close(), deadline.service.close(), quota.service.close(), recovery.service.close(), mutation.close(), terminal.service.close(), control.close()]);
+  // ---- Operator controls are stale-target and confirmation bound ----------------
+  const staleCwd = tmpFixture("pi-swarm-stale-");
+  const stale = makeService(staleCwd).service;
+  const staleRun = stale.create({ ...baseInput(), defer: true });
+  const staleId = staleRun.runId;
+  const current = stale.projection(staleId);
+  assert.throws(() => stale.pause({ runId: staleId, expectedSeq: current.seq + 10 }), /changed since it was reviewed/);
+  assert.equal(stale.projection(staleId).run.state, "running", "a stale pause changes nothing");
+  assert.throws(() => stale.cancel({ runId: staleId, confirmation: "swarm_other" }), /confirmation does not name run/);
+  assert.throws(() => stale.post({ runId: staleId, recipients: ["@scout"], kind: "operator_instruction", text: "go", expectedSeq: current.seq + 1 }), /changed since it was reviewed/);
+  const paused = stale.pause({ runId: staleId, expectedSeq: current.seq, expectedState: "running", confirmation: staleId });
+  assert.equal(paused.run.state, "paused");
+  assert.throws(() => stale.resume({ runId: staleId, expectedSeq: current.seq }), /changed since it was reviewed/);
+  const resumedControl = stale.resume({ runId: staleId, expectedSeq: paused.seq, expectedState: "paused", confirmation: staleId });
+  assert.equal(resumedControl.run.state, "running");
+
+  await Promise.all([posts.close(), ingest.close(), correction.close(), cancel.service.close(), deadline.service.close(), quota.service.close(), recovery.service.close(), mutation.close(), terminal.service.close(), control.close(), stale.close()]);
   console.log("swarm-runtime control tests passed");
 })().catch((error) => {
   console.error(error);

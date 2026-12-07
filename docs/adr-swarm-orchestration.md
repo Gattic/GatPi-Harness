@@ -145,3 +145,36 @@ Two outcomes remain intentionally deferred rather than completed:
 Roadmap items 6.1.1–6.1.3 and 7.1.1 are therefore shelved as deferred, not marked done. The first
 release remains the read-only swarm plus the governed isolated mutation path; Fleet control and
 remote placement are future work requiring explicit scope and authorization.
+
+## M5 authenticated operator control
+
+M5 adds a narrow control path from Fleet to the owning Harness. It reuses the existing authenticated
+device/session channel rather than creating a second command server:
+
+- Fleet sends a typed `swarm` command with a stable `commandId`, an explicit `runId`, the run
+  `expectedSeq` and optional `expectedState`, and an operator confirmation. Pause, resume and cancel
+  must name the exact run id again; message names one member handle and bounded operator text.
+- The Fleet server enforces device authentication, the selected session revision, the exact run
+  target and the run's current sequence/state before it reaches the bridge. A missing publisher,
+  disabled runtime or missing control capability is a refusal, never an empty success.
+- The bridge forwards only that typed request on `swarm:control`. The owning Harness extension
+  validates the command id, operation, confirmation, bounds and capability, then calls the existing
+  `SwarmAdapter` service. The bridge has no generic shell, path or journal API.
+- The runtime rechecks `expectedSeq`/`expectedState` and the confirmation before changing state, so a
+  stale operator action cannot pause, resume, cancel or post to a replacement run revision. A refused
+  stale target changes nothing.
+- A successful command returns a bounded receipt bound to the command id and resulting run revision
+  (`schemaVersion`, `operation`, `runId`, `state`, `seq`, `digest`, `ownerEpoch`, and post id/seq for
+  a message). The Harness deduplicates repeated command ids with identical content; reuse with
+  different content is refused. The gateway stores the typed result with its existing per-device
+  receipt and returns `unknown` after transport uncertainty or restart, never replaying the action.
+- The TUI swarm page offers pause, resume, cancel and message with confirmation and shows the
+  operator-control capability. Android remains a read-only swarm consumer in this release: no
+  Android swarm control surface is claimed until its own confirmation, receipt persistence,
+  stale-target tests and physical-device acceptance are recorded.
+
+Verification: Harness `tests/swarm-runtime-controls.test.js` covers stale sequence, state and
+confirmation refusal plus pause/resume; Fleet `test/swarm-control.test.ts` covers typed validation,
+revision and run stale guards, terminal/capability refusal and the returned receipt;
+`test/bridge-events.test.ts` covers bridge forwarding and typed receipts; dashboard tests cover the
+confirmed cancel and message path. Physical Android acceptance is explicitly unrun.

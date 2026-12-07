@@ -158,6 +158,7 @@ type TypesafeTurn = {
 
 let runtime: Runtime | undefined;
 const swarmRunViews = new Map<string, any>();
+const swarmControlReceipts = new Map<string, { fingerprint: string; receipt: any }>();
 let askSeq = 0;
 // Session provenance for project-memory decisions. The boundary is cached per
 // checkout, so the store reads this through a provider instead of a snapshot.
@@ -616,6 +617,97 @@ function subagentRequestForContext(ctx: any, args: any) {
 }
 function preflightSubagentForContext(ctx: any, args: any) { if (!runtime) throw new Error("Reasoning runtime is not initialized"); return runtime.boundary.subagents.preflight(subagentRequestForContext(ctx, args)); }
 function swarmAdapter() { if (!runtime) throw new Error("Reasoning runtime is not initialized"); return runtime.boundary.swarms; }
+const SWARM_CONTROL_EVENT = "swarm:control";
+const SWARM_CONTROL_OPERATIONS = new Set(["pause", "resume", "cancel", "message"]);
+function swarmControlError(code: string, message: string) {
+  const error: any = new Error(message);
+  error.code = code;
+  return error;
+}
+/** A stable, body-free receipt for one accepted operator control. */
+function swarmControlReceipt(request: any, projection: any, extra: any = {}) {
+  const run = projection?.run || {};
+  return {
+    schemaVersion: 1,
+    commandId: request.commandId,
+    operation: request.operation,
+    runId: request.runId,
+    accepted: true,
+    state: run.state || null,
+    seq: projection?.seq ?? null,
+    digest: projection?.digest || null,
+    ownerEpoch: projection?.ownership?.epoch ?? null,
+    at: new Date().toISOString(),
+    ...extra,
+  };
+}
+function validateSwarmControlRequest(value: any) {
+  if (!value || typeof value !== "object") throw swarmControlError("SWARM_CONTROL_INVALID", "swarm control request is missing");
+  const { commandId, operation, runId } = value;
+  if (typeof commandId !== "string" || !/^[a-f0-9-]{36}$/.test(commandId)) throw swarmControlError("SWARM_CONTROL_INVALID", "commandId must be a UUID");
+  if (typeof operation !== "string" || !SWARM_CONTROL_OPERATIONS.has(operation)) throw swarmControlError("SWARM_CONTROL_UNKNOWN_OPERATION", `unknown swarm control operation: ${String(operation)}`);
+  if (typeof runId !== "string" || !runId.trim() || runId.length > 120) throw swarmControlError("SWARM_CONTROL_INVALID", "runId must be an explicit run id");
+  if (value.expectedSeq !== undefined && (!Number.isInteger(value.expectedSeq) || value.expectedSeq < 0)) throw swarmControlError("SWARM_CONTROL_INVALID", "expectedSeq must be a non-negative integer");
+  if (value.expectedState !== undefined && (typeof value.expectedState !== "string" || value.expectedState.length > 80)) throw swarmControlError("SWARM_CONTROL_INVALID", "expectedState is invalid");
+  if (operation !== "message" && value.confirmation !== runId) throw swarmControlError("SWARM_CONFIRMATION_REQUIRED", `confirm the exact run ${runId} before ${operation}`);
+  if (value.confirmation !== undefined && value.confirmation !== runId) throw swarmControlError("SWARM_CONFIRMATION_MISMATCH", `confirmation does not name run ${runId}`);
+  if (operation === "message") {
+    if (typeof value.recipient !== "string" || !value.recipient.trim() || value.recipient.length > 80) throw swarmControlError("SWARM_CONTROL_INVALID", "recipient must be one member handle");
+    if (typeof value.text !== "string" || !value.text.trim() || value.text.length > 4000) throw swarmControlError("SWARM_CONTROL_INVALID", "text must be 1-4000 characters");
+  }
+  return value;
+}
+/** Fleet control reaches the owning Harness only through this typed event; the bridge supplies the callback. */
+function handleSwarmControl(data: any) {
+  const request = data?.request;
+  const respond = data?.respond;
+  if (typeof respond !== "function") return;
+  let validated: any;
+  try {
+    validated = validateSwarmControlRequest(request);
+  } catch (error: any) {
+    respond({ ok: false, error: error?.message || String(error), code: error?.code || "SWARM_CONTROL_INVALID" });
+    return;
+  }
+  const fingerprint = JSON.stringify([validated.commandId, validated.operation, validated.runId, validated.expectedSeq ?? null, validated.expectedState ?? null, validated.confirmation ?? null, validated.recipient ?? null, validated.text ?? null]);
+  const prior = swarmControlReceipts.get(validated.commandId);
+  if (prior) {
+    if (prior.fingerprint !== fingerprint) respond({ ok: false, error: "commandId was already used for different content", code: "SWARM_COMMAND_ID_REUSED" });
+    else respond({ ok: true, receipt: prior.receipt, deduped: true });
+    return;
+  }
+  try {
+    const swarms = runtime?.boundary.swarms;
+    if (!swarms?.enabled) throw swarmControlError("SWARM_DISABLED", "swarm runtime is disabled in this session");
+    const common = {
+      runId: validated.runId,
+      expectedSeq: validated.expectedSeq,
+      expectedState: validated.expectedState,
+      confirmation: validated.confirmation,
+    };
+    let projection: any;
+    let extra: any = {};
+    if (validated.operation === "message") {
+      const result = swarms.post({
+        ...common,
+        author: { kind: "operator", id: "pi-dash" },
+        recipients: [validated.recipient],
+        kind: "operator_instruction",
+        text: validated.text,
+      });
+      projection = swarms.projection(validated.runId);
+      extra = { postId: result?.postId || null, postSeq: result?.seq ?? null, deduped: result?.deduped === true };
+    } else {
+      projection = swarms.control(validated.operation, { ...common, actor: { kind: "operator", id: "pi-dash" } });
+    }
+    const receipt = swarmControlReceipt(validated, projection, extra);
+    swarmControlReceipts.set(validated.commandId, { fingerprint, receipt });
+    while (swarmControlReceipts.size > 100) swarmControlReceipts.delete(swarmControlReceipts.keys().next().value as string);
+    respond({ ok: true, receipt });
+  } catch (error: any) {
+    respond({ ok: false, error: error?.message || String(error), code: error?.code || "SWARM_CONTROL_FAILED" });
+  }
+}
 function swarmContextFor(ctx: any) {
   if (!runtime) throw new Error("Reasoning runtime is not initialized");
   const parentBranch = latestParentBranch(runtime);
@@ -665,8 +757,8 @@ function swarmServiceDescriptor() {
     service: "swarm",
     enabled: true,
     autoRouter: "off",
-    capabilities: { create: "operator-command", drive: true, post: true, assign: true, plan: true, pause: true, resume: true, cancel: true, reconcile: true, export: true, mutationApply: false, remotePlacement: false },
-    note: "Swarm runs are read-only; mutating members and proposed-patch application are refused until isolated candidate verification and explicit apply exist.",
+    capabilities: { create: "operator-command", drive: true, post: true, assign: true, plan: true, pause: "operator-confirmed", resume: "operator-confirmed", cancel: "operator-confirmed", message: "operator-command", control: "operator-confirmed", controlVersion: "1", receipts: true, reconcile: true, export: true, mutationApply: "operator-command", remotePlacement: false },
+    note: "Swarm control is operator-only, confirmation-bound and receipt-backed; mutation apply remains an explicit operator command and remote placement is out of scope.",
   };
 }
 function swarmRunIdFor(swarms: any, requested?: string) {
@@ -1862,6 +1954,7 @@ async function scheduleVerify(rt: Runtime) {
 }
 
 export default function cognitiveAutomation(pi: ExtensionAPI) {
+  pi.events.on(SWARM_CONTROL_EVENT, (data: any) => handleSwarmControl(data));
   if (!ENABLED) return;
   pi = instrumentExtensionCommands(pi, { extension: "reasoning-runtime", version: EXTENSION_VERSION }) as ExtensionAPI;
   projectMemoryTelemetryEmitter = (event: any) => { try { pi.events?.emit?.("project-memory:telemetry", event); } catch {} };
@@ -2456,12 +2549,17 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
           const recipient = parts[1];
           const text = parts.slice(2).join(" ");
           if (!runId || !recipient || !text) return ctx.ui.notify("Usage: /swarm message <run-id> <recipient> <text>", "warning");
-          return ctx.ui.notify(JSON.stringify(swarms.post({ runId, author: { kind: "operator", id: "operator" }, recipients: [recipient], kind: "operator_instruction", text }), null, 2), "info");
+          const current = swarms.projection(runId);
+          return ctx.ui.notify(JSON.stringify(swarms.post({ runId, expectedSeq: current.seq, expectedState: current.run.state, author: { kind: "operator", id: "operator" }, recipients: [recipient], kind: "operator_instruction", text }), null, 2), "info");
         }
         if (["pause", "resume", "cancel"].includes(operation)) {
           const runId = swarmRunIdFor(swarms, remainder.split(/\s+/).filter(Boolean)[0]);
           if (!runId) return ctx.ui.notify(`No swarm run to ${operation}.`, "warning");
-          return ctx.ui.notify(swarmSummaryLine(swarms.control(operation, { runId, actor: { kind: "operator", id: "operator" } })), operation === "cancel" ? "warning" : "info");
+          const current = swarms.projection(runId);
+          const confirmed = await ctx.ui.confirm(`${operation[0].toUpperCase()}${operation.slice(1)} swarm run?`, `Run ${runId}\nState ${current.run.state} · seq ${current.seq}\nThis ${operation === "cancel" ? "cancels the run and interrupts owned attempts" : operation === "pause" ? "stops new admissions until resumed" : "allows admissions again"}.`);
+          if (!confirmed) return ctx.ui.notify(`Swarm ${operation} cancelled.`, "info");
+          const projection = swarms.control(operation, { runId, expectedSeq: current.seq, expectedState: current.run.state, confirmation: runId, actor: { kind: "operator", id: "operator" } });
+          return ctx.ui.notify(swarmSummaryLine(projection), operation === "cancel" ? "warning" : "info");
         }
         const runId = swarmRunIdFor(swarms, remainder.split(/\s+/).filter(Boolean)[0]);
         if (!runId) return ctx.ui.notify("No swarm runs yet. Start one with /swarm <task>.", "info");

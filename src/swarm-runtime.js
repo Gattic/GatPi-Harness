@@ -58,6 +58,24 @@ function runtimeError(code, message, details) {
   return new SwarmRuntimeError(code, message, details);
 }
 
+/**
+ * Refuse an operator control aimed at a run revision the client no longer holds.
+ * Fleet sends the sequence and state it showed the person; a changed target must
+ * be inspected again rather than acted on.
+ */
+function assertControlTarget(runId, state, { expectedSeq = null, expectedState = null, confirmation = null } = {}) {
+  if (confirmation !== null && confirmation !== undefined && confirmation !== runId) {
+    throw runtimeError("SWARM_CONFIRMATION_MISMATCH", `confirmation does not name run ${runId}`);
+  }
+  if (expectedSeq !== null && expectedSeq !== undefined) {
+    if (!Number.isInteger(expectedSeq) || expectedSeq < 0) throw runtimeError("SWARM_STALE_TARGET", "expected sequence must be a non-negative integer", { currentSeq: state.seq });
+    if (expectedSeq !== state.seq) throw runtimeError("SWARM_STALE_TARGET", `run ${runId} changed since it was reviewed (seq ${state.seq}, expected ${expectedSeq}); refresh before acting`, { currentSeq: state.seq, expectedSeq });
+  }
+  if (expectedState !== null && expectedState !== undefined && expectedState !== state.run.state) {
+    throw runtimeError("SWARM_STALE_TARGET", `run ${runId} is ${state.run.state}, not ${expectedState}; refresh before acting`, { currentState: state.run.state, expectedState });
+  }
+}
+
 class SwarmService {
   constructor({
     cwd = process.cwd(),
@@ -365,9 +383,10 @@ class SwarmService {
   }
 
   /** Accept one board post. Content is stored privately; only metadata is public. */
-  post({ runId, author = { kind: "operator", id: "operator" }, recipients, kind, text, taskId = null, correlationId = null, causationId = null, idempotencyKey = null } = {}) {
+  post({ runId, author = { kind: "operator", id: "operator" }, recipients, kind, text, taskId = null, correlationId = null, causationId = null, idempotencyKey = null, expectedSeq = null, expectedState = null, confirmation = null } = {}) {
     const journal = this.ownedJournal(runId);
     const state = journal.state();
+    assertControlTarget(runId, state, { expectedSeq, expectedState, confirmation });
     if (!["planning", "running", "paused", "blocked"].includes(state.run.state)) throw runtimeError("SWARM_RUN_NOT_POSTABLE", `run ${runId} is ${state.run.state}; the board is closed`);
     const actor = validateActor(author);
     if (actor.kind === "member" && !state.members[actor.id]) throw runtimeError("SWARM_POST_AUTHOR_UNKNOWN", `post author is not a run member: ${actor.id}`);
@@ -1194,9 +1213,10 @@ class SwarmService {
     throw runtimeError("SWARM_STEP_LIMIT", `swarm run ${runId} exceeded ${maxSteps} scheduling steps`);
   }
 
-  pause({ runId, actor = { kind: "operator", id: "operator" }, reason = "operator-pause" } = {}) {
+  pause({ runId, actor = { kind: "operator", id: "operator" }, reason = "operator-pause", expectedSeq = null, expectedState = null, confirmation = null } = {}) {
     const journal = this.ownedJournal(runId);
     const state = journal.state();
+    assertControlTarget(runId, state, { expectedSeq, expectedState, confirmation });
     if (isTerminalRunState(state.run.state)) throw runtimeError("SWARM_RUN_TERMINAL", `run ${runId} is ${state.run.state}`);
     if (state.run.state === "paused") return this.projection(runId);
     journal.append({ type: "run.paused", actor: validateActor(actor), payload: { reason }, idempotencyKey: `${runId}:pause:${state.seq}` });
@@ -1205,9 +1225,10 @@ class SwarmService {
     return this.projection(runId);
   }
 
-  resume({ runId, actor = { kind: "operator", id: "operator" }, reason = "operator-resume" } = {}) {
+  resume({ runId, actor = { kind: "operator", id: "operator" }, reason = "operator-resume", expectedSeq = null, expectedState = null, confirmation = null } = {}) {
     const journal = this.ownedJournal(runId);
     const state = journal.state();
+    assertControlTarget(runId, state, { expectedSeq, expectedState, confirmation });
     if (isTerminalRunState(state.run.state)) throw runtimeError("SWARM_RUN_TERMINAL", `run ${runId} is ${state.run.state}`);
     if (!state.run.planApproved) throw runtimeError("SWARM_PLAN_NOT_APPROVED", `run ${runId} has no approved plan; approve it before resuming`);
     journal.append({ type: "run.resumed", actor: validateActor(actor), payload: { reason }, idempotencyKey: `${runId}:resume:${state.seq}` });
@@ -1217,9 +1238,10 @@ class SwarmService {
     return this.projection(runId);
   }
 
-  cancel({ runId, actor = { kind: "operator", id: "operator" }, reason = "operator-cancel" } = {}) {
+  cancel({ runId, actor = { kind: "operator", id: "operator" }, reason = "operator-cancel", expectedSeq = null, expectedState = null, confirmation = null } = {}) {
     const journal = this.ownedJournal(runId);
     const state = journal.state();
+    assertControlTarget(runId, state, { expectedSeq, expectedState, confirmation });
     if (isTerminalRunState(state.run.state)) throw runtimeError("SWARM_RUN_TERMINAL", `run ${runId} is ${state.run.state}`);
     if (state.run.state !== "cancelling") {
       journal.append({ type: "run.cancel_requested", actor: validateActor(actor), payload: { reason }, idempotencyKey: `${runId}:cancel:${state.seq}` });
