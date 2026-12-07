@@ -6,6 +6,8 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { SpecialistToolsAdapter } = require("../../src/integration-boundary.js");
+const { swarmBindingFromEnv, writeSwarmPost, writeSwarmYield, readSwarmInbox } = require("../../src/swarm-child-channel.js");
+const { POST_KINDS: SWARM_POST_KINDS, DISPOSITIONS: SWARM_DISPOSITIONS } = require("../../src/swarm-contracts.js");
 const specialistTools = new SpecialistToolsAdapter();
 
 const MAX_DIAGNOSTIC_CHARS = 4000;
@@ -286,6 +288,50 @@ export default function roleSidecar(pi: ExtensionAPI) {
       return { content: [{ type: "text", text: `${params.commandId} passed` }], details };
     },
   });
+
+  const swarmBinding = swarmBindingFromEnv(process.env);
+  if (swarmBinding) {
+    pi.registerTool({
+      name: "swarm_inbox",
+      label: "Swarm inbox",
+      description: "Read the bounded activation packet the runtime delivered for this attempt: assigned task, brief, and queued peer posts. Call it at the start of every activation.",
+      parameters: Type.Object({}),
+      async execute() {
+        const packet = readSwarmInbox({ binding: swarmBinding });
+        const text = JSON.stringify(packet);
+        return { content: [{ type: "text", text }], details: { present: packet.present, postCount: Array.isArray(packet.posts) ? packet.posts.length : 0 } };
+      },
+    });
+    pi.registerTool({
+      name: "swarm_post",
+      label: "Swarm post",
+      description: "Propose one board post to named member handles. The runtime resolves recipients, enforces run policy, and validates the record; this call never mutates the journal directly.",
+      parameters: Type.Object({
+        kind: Type.Unsafe<string>({ type: "string", enum: SWARM_POST_KINDS }),
+        recipients: Type.Array(Type.String(), { minItems: 1, maxItems: 32 }),
+        text: Type.String(),
+        taskId: Type.Optional(Type.String()),
+        correlationId: Type.Optional(Type.String()),
+      }),
+      async execute(_id: string, params: any) {
+        const result = writeSwarmPost({ binding: swarmBinding, kind: params.kind, recipients: params.recipients, text: params.text, taskId: params.taskId || null, correlationId: params.correlationId || null });
+        return { content: [{ type: "text", text: `queued swarm post (${result.bytes} bytes)` }], details: { bytes: result.bytes } };
+      },
+    });
+    pi.registerTool({
+      name: "swarm_yield",
+      label: "Swarm yield",
+      description: "Declare how this activation ended. The runtime treats the yield as advisory and still requires the role result submission.",
+      parameters: Type.Object({
+        disposition: Type.Unsafe<string>({ type: "string", enum: SWARM_DISPOSITIONS }),
+        note: Type.Optional(Type.String()),
+      }),
+      async execute(_id: string, params: any) {
+        const result = writeSwarmYield({ binding: swarmBinding, disposition: params.disposition, note: params.note || "" });
+        return { content: [{ type: "text", text: `yield recorded: ${result.disposition}` }], details: { disposition: result.disposition } };
+      },
+    });
+  }
 
   pi.registerTool({
     name: "submit_role_result",

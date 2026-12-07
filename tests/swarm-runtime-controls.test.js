@@ -1,0 +1,269 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { tmpFixture } = require("./helpers/tmp-fixture");
+const { makeService, baseInput, roadmapStub } = require("./helpers/swarm-fixture");
+const channel = require("../src/swarm-child-channel");
+const { sha256 } = require("../src/swarm-contracts");
+
+const TOKEN = "b".repeat(64);
+
+function controlDirFor(cwd, runId) {
+  return channel.ensureSwarmControlDirs(path.join(cwd, ".pi", "swarm", "runs", runId, "control"));
+}
+
+function bindingFor(runId, memberId, attemptId, controlDir) {
+  return { schemaVersion: channel.CHANNEL_SCHEMA_VERSION, runId, memberId, attemptId, token: TOKEN, controlDir, maxPostChars: 4096 };
+}
+
+function evidenceHandler({ task }) {
+  if (!task) return { resultStatus: "succeeded", disposition: "completed" };
+  const artifactId = `artifact_${task.taskId}_${task.revision}`;
+  return {
+    resultStatus: "succeeded",
+    disposition: "completed",
+    artifacts: [{ artifactId, type: "evidence_packet", taskId: task.taskId, digest: `sha256:${task.taskId}:${task.revision}`, artifact: {} }],
+    verification: { artifactId, taskId: task.taskId, candidateDigest: `sha256:${task.taskId}:${task.revision}`, checks: [], outcome: "passed" },
+  };
+}
+
+function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
+  const journal = service.journal(runId);
+  journal.append({
+    type: "attempt.reserved",
+    actor: { kind: "system", id: "swarm-runtime" },
+    payload: { attemptId, memberId, taskId, taskRevision: 1, leaseEpoch: journal.ownerEpoch, continuityMode: "context-packet", predecessorAttemptId: null, deliveredSeqs: [], deliveredPostIds: [], tokenSha256: sha256(TOKEN) },
+    idempotencyKey: `${runId}:reserve:${attemptId}`,
+  });
+}
+
+(async () => {
+  // ---- Posts, dedupe and negative controls -----------------------------------
+  const postCwd = tmpFixture("pi-swarm-posts-");
+  const posts = makeService(postCwd).service;
+  const deferred = posts.create({ ...baseInput(), defer: true });
+  const runId = deferred.runId;
+  const scoutId = deferred.members.find((member) => member.handle === "scout").memberId;
+  const criticId = deferred.members.find((member) => member.handle === "critic").memberId;
+
+  const first = posts.post({ runId, recipients: ["@critic"], kind: "operator_instruction", text: "check the recovery evidence" });
+  assert.deepEqual(first.recipientIds, [criticId]);
+  posts.post({ runId, recipients: ["@critic"], kind: "operator_instruction", text: "check the recovery evidence", idempotencyKey: `${runId}:post:${first.postId}` });
+  assert.equal(posts.detail(runId).posts.length, 1, "a repeated post idempotency key is deduplicated");
+
+  assert.throws(() => posts.post({ runId, recipients: ["@ghost"], kind: "question", text: "anyone?" }), /unknown swarm recipient/);
+  assert.throws(() => posts.post({ runId, recipients: ["@critic"], kind: "question", text: "sk-Q7fL2mZ9xR4tY8nB3vC6kD1sH5jG0pWa" }), /credential pattern/);
+  assert.throws(() => posts.post({ runId, recipients: ["@scout"], kind: "chat", text: "hello" }), /invalid swarm post kind/);
+  assert.throws(() => posts.post({ runId, author: { kind: "member", id: scoutId }, recipients: ["@critic"], kind: "question", text: "hello" }), /has no active activation/);
+  assert.throws(() => posts.post({ runId, author: { kind: "member", id: "member_ghost" }, recipients: ["@critic"], kind: "question", text: "hello" }), /not a run member/);
+  assert.throws(() => posts.post({ runId, author: { kind: "member", id: scoutId }, recipients: ["@scout"], kind: "question", text: "self" }), /has no active activation/);
+
+  // ---- Child mailbox ingest ---------------------------------------------------
+  const ingestCwd = tmpFixture("pi-swarm-ingest-");
+  const ingest = makeService(ingestCwd).service;
+  const ingestRun = ingest.create({ ...baseInput(), defer: true });
+  const ingestRunId = ingestRun.runId;
+  const ingestScout = ingestRun.members.find((member) => member.handle === "scout").memberId;
+  const ingestCritic = ingestRun.members.find((member) => member.handle === "critic").memberId;
+  const controlDir = controlDirFor(ingestCwd, ingestRunId);
+  const attemptA = "attempt_00000000000000a1";
+  const attemptB = "attempt_00000000000000b1";
+  reserveAttempt(ingest, ingestRunId, { memberId: ingestScout, attemptId: attemptA, taskId: "task_collect" });
+  reserveAttempt(ingest, ingestRunId, { memberId: ingestCritic, attemptId: attemptB, taskId: "task_review" });
+
+  channel.writeSwarmPost({ binding: bindingFor(ingestRunId, ingestScout, attemptA, controlDir), kind: "progress_summary", recipients: ["@critic"], text: "half way", taskId: "task_collect" });
+  const wrongToken = channel.writeSwarmPost({ binding: bindingFor(ingestRunId, ingestScout, attemptA, controlDir), kind: "question", recipients: ["@critic"], text: "wrong token record" });
+  const wrongRecord = JSON.parse(fs.readFileSync(wrongToken.file, "utf8"));
+  wrongRecord.token = "c".repeat(64);
+  fs.writeFileSync(wrongToken.file, JSON.stringify(wrongRecord), { mode: 0o600 });
+  const siblingPost = channel.writeSwarmPost({ binding: bindingFor(ingestRunId, ingestCritic, attemptB, controlDir), kind: "review_finding", recipients: ["@scout"], text: "sibling record" });
+  const unknownAttempt = channel.writeSwarmPost({ binding: bindingFor(ingestRunId, ingestScout, attemptA, controlDir), kind: "question", recipients: ["@critic"], text: "stale record" });
+  const staleRecord = JSON.parse(fs.readFileSync(unknownAttempt.file, "utf8"));
+  staleRecord.attemptId = "attempt_00000000000000ff";
+  fs.writeFileSync(unknownAttempt.file, JSON.stringify(staleRecord), { mode: 0o600 });
+
+  const ingested = ingest.ingestInbound(ingestRunId, attemptA);
+  assert.equal(ingested.accepted, 1, "the correctly bound record is accepted");
+  assert.equal(ingested.rejected + ingested.quarantined, 2, "a wrong token and an unknown attempt are refused");
+  assert.deepEqual(channel.listInbound(controlDir), [siblingPost.file], "a concurrent sibling's record is left for its own ingest");
+  assert.ok(fs.readdirSync(path.join(controlDir, "quarantine")).length >= 2, "rejected records are quarantined, not deleted");
+
+  const siblingIngest = ingest.ingestInbound(ingestRunId, attemptB);
+  assert.equal(siblingIngest.accepted, 1, "the sibling record is accepted by its own attempt");
+  assert.equal(channel.listInbound(controlDir).length, 0);
+
+  const acceptedPost = ingest.detail(ingestRunId, { includeBodies: true }).posts[0];
+  assert.equal(acceptedPost.kind, "progress_summary");
+  assert.equal(acceptedPost.body, "half way");
+  assert.equal(acceptedPost.causationId, attemptA);
+
+  // ---- Correction rounds and the correction cap -------------------------------
+  const correctionCwd = tmpFixture("pi-swarm-correction-");
+  const correction = makeService(correctionCwd, {
+    config: { limits: { maxCorrections: 2, maxConcurrentAttempts: 2 } },
+    handler: ({ task, binding }) => {
+      if (task?.taskId === "task_review") return { resultStatus: "failed", disposition: null, reason: "reviewer-unavailable" };
+      const artifactId = `artifact_${task.taskId}_${task.revision}`;
+      channel.writeSwarmPost({ binding, kind: "artifact_ready", recipients: ["@critic"], text: `${task.taskId} r${task.revision}`, taskId: task.taskId });
+      return {
+        resultStatus: "succeeded",
+        disposition: "completed",
+        artifacts: [{ artifactId, type: "evidence_packet", taskId: task.taskId, digest: `sha256:${task.taskId}:${task.revision}`, artifact: {} }],
+        verification: { artifactId, taskId: task.taskId, candidateDigest: `sha256:${task.taskId}:${task.revision}`, checks: [], outcome: "passed" },
+      };
+    },
+  }).service;
+  const correctionRun = correction.create({ ...baseInput(), defer: true });
+  const correctionRunId = correctionRun.runId;
+  await correction.drive(correctionRunId);
+  const afterFirst = correction.projection(correctionRunId);
+  assert.equal(afterFirst.run.state, "running", "a failed review keeps the run open");
+  assert.equal(afterFirst.tasks.find((task) => task.taskId === "task_collect").verificationOutcome, "passed");
+
+  const firstCorrection = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", artifactId: "artifact_task_collect_1", note: "the packet misses the second check" });
+  assert.equal(firstCorrection.blocked, false);
+  assert.equal(firstCorrection.revision, 2);
+  assert.equal(firstCorrection.invalidatedVerifications.length, 1);
+  await correction.drive(correctionRunId);
+  const afterCorrection = correction.projection(correctionRunId);
+  const collectTask = afterCorrection.tasks.find((task) => task.taskId === "task_collect");
+  assert.equal(collectTask.revision, 2);
+  assert.equal(collectTask.correctionRounds, 1);
+  assert.equal(collectTask.verificationOutcome, "passed", "the corrected revision is verified again");
+  assert.equal(afterCorrection.artifacts.filter((artifact) => artifact.taskId === "task_collect").length, 2, "the obsolete artifact stays historical");
+  assert.equal(afterCorrection.verifications.filter((verification) => verification.taskId === "task_collect" && verification.invalidated).length, 1);
+
+  correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", note: "second correction" });
+  await correction.drive(correctionRunId);
+  const capped = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", note: "third correction" });
+  assert.equal(capped.blocked, true);
+  assert.equal(capped.reason, "correction-cap-exceeded");
+  assert.equal(correction.projection(correctionRunId).run.state, "blocked");
+  const cappedAgain = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", note: "again" });
+  assert.equal(cappedAgain.blocked, true, "the cap stays closed without creating another revision");
+  assert.equal(correction.projection(correctionRunId).run.state, "blocked");
+
+  // ---- Cancellation -----------------------------------------------------------
+  const cancelCwd = tmpFixture("pi-swarm-cancel-");
+  const cancelRoadmap = roadmapStub();
+  const cancel = makeService(cancelCwd, {
+    roadmap: cancelRoadmap,
+    handler: ({ signal }) => new Promise((resolve) => {
+      signal.addEventListener("abort", () => resolve({ resultStatus: "cancelled", disposition: null, reason: "aborted" }));
+    }),
+  });
+  const cancelRun = cancel.service.create({ ...baseInput(), defer: true, bindRoadmap: true });
+  const pumping = cancel.service.step(cancelRun.runId);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(cancel.service.cancel({ runId: cancelRun.runId }).run.state, "cancelling");
+  const cancelResult = await pumping;
+  assert.equal(cancelResult.terminal, true);
+  const cancelled = cancel.service.projection(cancelRun.runId);
+  assert.equal(cancelled.run.state, "cancelled");
+  assert.equal(cancelled.run.terminalReason, "operator-cancel");
+  assert.equal(cancel.executor.interrupts.length, 1);
+  assert.equal(cancelRoadmap.reconciled.length, 1);
+  assert.equal(cancelRoadmap.reconciled[0].status, "failed", "a cancelled run shelves its bound roadmap");
+  assert.equal(cancelled.counts.activeAttempts, 0);
+  assert.equal(cancelled.attempts[cancelled.attempts.length - 1].resultStatus, "cancelled");
+
+  // ---- Run deadline -----------------------------------------------------------
+  const deadlineCwd = tmpFixture("pi-swarm-deadline-");
+  let now = Date.parse("2026-02-01T00:00:00.000Z");
+  const deadline = makeService(deadlineCwd, { clock: () => now, config: { limits: { wallClockMs: 60000 } } });
+  const deadlineRun = deadline.service.create({ ...baseInput(), defer: true });
+  now += 120000;
+  const expired = await deadline.service.drive(deadlineRun.runId);
+  assert.equal(expired.terminal, true);
+  assert.equal(expired.reason, "run-deadline-exceeded");
+  const timedOut = deadline.service.projection(deadlineRun.runId);
+  assert.equal(timedOut.run.state, "timed_out");
+  assert.equal(deadline.executor.calls.length, 0, "an expired run launches nothing");
+
+  // ---- Provider quota is a blocked member, not a failed run -------------------
+  const quotaCwd = tmpFixture("pi-swarm-quota-");
+  const quota = makeService(quotaCwd, {
+    handler: () => {
+      const error = new Error("provider quota exhausted");
+      error.code = "PROVIDER_QUOTA_EXCEEDED";
+      throw error;
+    },
+  });
+  const quotaRun = quota.service.create({ ...baseInput(), defer: true });
+  const quotaResult = await quota.service.drive(quotaRun.runId);
+  assert.equal(quotaResult.terminal, false);
+  assert.equal(quotaResult.quiescent, true);
+  const quotaState = quota.service.projection(quotaRun.runId);
+  assert.equal(quotaState.run.state, "running", "a quota block does not settle the run");
+  assert.ok(quotaState.alerts.some((alert) => alert.code === "quota"));
+  assert.ok(quotaState.members.some((member) => member.status === "blocked_quota"));
+  assert.equal(quota.executor.calls.length, 1);
+
+  // ---- Recovery: ambiguous attempts block, then an explicit resume continues --
+  const recoveryCwd = tmpFixture("pi-swarm-recovery-");
+  const recovery = makeService(recoveryCwd, { handler: evidenceHandler });
+  const recoveryRun = recovery.service.create({ ...baseInput(), defer: true });
+  const recoveryRunId = recoveryRun.runId;
+  const recoveryScout = recoveryRun.members.find((member) => member.handle === "scout").memberId;
+  reserveAttempt(recovery.service, recoveryRunId, { memberId: recoveryScout, attemptId: "attempt_00000000000000c1", taskId: "task_collect" });
+  const ambiguous = await recovery.service.reconcile({ runId: recoveryRunId });
+  assert.equal(ambiguous.ambiguous.length, 1);
+  assert.equal(ambiguous.resolved[0].outcome, "ambiguous");
+  assert.equal(ambiguous.projection.run.state, "blocked");
+  assert.equal(recovery.executor.calls.length, 0, "reconcile never re-executes an ambiguous attempt");
+  assert.equal(ambiguous.projection.ownership.live, true);
+
+  const resumed = await recovery.service.reconcile({ runId: recoveryRunId, resume: true });
+  assert.equal(resumed.ambiguous.length, 0, "the reconciled attempt is no longer in flight");
+  assert.equal(resumed.projection.run.state, "running");
+  const recoveryResult = await recovery.service.drive(recoveryRunId);
+  assert.equal(recoveryResult.terminal, true);
+  assert.equal(recovery.service.projection(recoveryRunId).run.state, "succeeded");
+  assert.equal(recovery.executor.calls.length, 2, "the explicit resume re-runs the interrupted task and its dependent");
+
+  // ---- Mutation artifacts are refused ----------------------------------------
+  const mutationCwd = tmpFixture("pi-swarm-artifact-");
+  const mutation = makeService(mutationCwd).service;
+  const mutationRun = mutation.create({ ...baseInput(), defer: true });
+  assert.throws(() => mutation.registerArtifact(mutationRun.runId, { type: "proposed_patch", taskId: "task_collect", artifact: {} }), /isolated candidate pipeline is not released/);
+  assert.throws(() => mutation.registerArtifact(mutationRun.runId, { type: "mystery" }), /unsupported swarm artifact type/);
+  assert.throws(() => mutation.recordVerification(mutationRun.runId, { outcome: "probably" }), /typed outcome/);
+
+  // ---- Terminal runs refuse further control ----------------------------------
+  const terminalCwd = tmpFixture("pi-swarm-terminal-");
+  const terminal = makeService(terminalCwd);
+  const terminalRun = terminal.service.create({ ...baseInput(), defer: true });
+  terminal.service.journal(terminalRun.runId).append({ type: "run.settled", actor: { kind: "system", id: "swarm-runtime" }, payload: { state: "failed", reason: "test" }, idempotencyKey: `${terminalRun.runId}:settled` });
+  for (const operation of [
+    () => terminal.service.pause({ runId: terminalRun.runId }),
+    () => terminal.service.resume({ runId: terminalRun.runId }),
+    () => terminal.service.cancel({ runId: terminalRun.runId }),
+    () => terminal.service.retireMember({ runId: terminalRun.runId, memberId: terminalRun.members[0].memberId }),
+    () => terminal.service.changeProfile({ runId: terminalRun.runId, memberId: terminalRun.members[0].memberId, requestedModel: "x/y" }),
+    () => terminal.service.requestCorrection({ runId: terminalRun.runId, taskId: "task_collect" }),
+    () => terminal.service.proposePlan({ runId: terminalRun.runId, plan: { title: "again", milestones: [{ title: "M", goals: ["g"] }] } }),
+  ]) {
+    assert.throws(operation, /is failed|settled run/);
+  }
+
+  // ---- Retire and profile changes apply only to idle members ------------------
+  const controlCwd = tmpFixture("pi-swarm-control-");
+  const control = makeService(controlCwd).service;
+  const controlRun = control.create({ ...baseInput(), defer: true });
+  const controlCritic = controlRun.members.find((member) => member.handle === "critic").memberId;
+  const profiled = control.changeProfile({ runId: controlRun.runId, memberId: controlCritic, requestedModel: "openai/gpt-5", requestedThinkingLevel: "high" });
+  assert.equal(profiled.members.find((member) => member.memberId === controlCritic).requestedModel, "openai/gpt-5");
+  assert.throws(() => control.changeProfile({ runId: controlRun.runId, memberId: controlCritic, requestedModel: "not a model!" }), /provider\/model pattern/);
+  reserveAttempt(control, controlRun.runId, { memberId: controlCritic, attemptId: "attempt_00000000000000d1", taskId: "task_review" });
+  assert.throws(() => control.changeProfile({ runId: controlRun.runId, memberId: controlCritic, requestedModel: "openai/gpt-5" }), /keeps its pinned profile/);
+  const retired = control.retireMember({ runId: controlRun.runId, memberId: controlCritic, reason: "operator-retired" });
+  assert.equal(retired.members.find((member) => member.memberId === controlCritic).status, "retired");
+
+  await Promise.all([posts.close(), ingest.close(), correction.close(), cancel.service.close(), deadline.service.close(), quota.service.close(), recovery.service.close(), mutation.close(), terminal.service.close(), control.close()]);
+  console.log("swarm-runtime control tests passed");
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

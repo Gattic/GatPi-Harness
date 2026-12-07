@@ -1,0 +1,123 @@
+"use strict";
+
+/**
+ * Boundary adapter for the swarm runtime.
+ *
+ * Extensions may only import allowlisted boundary surfaces, so this adapter is
+ * the single public entry point for swarm operations. It binds one durable
+ * SwarmService to the existing SubagentService and role registry, and keeps the
+ * parent session/launch context for each run so an executor callback can launch
+ * member attempts through the same subagent lifecycle the session already uses.
+ */
+
+const { noopResult } = require("./common.js");
+const { SwarmService } = require("../swarm-runtime");
+const { SwarmSubagentExecutor } = require("../swarm-subagent-executor");
+
+const MUTATING_CONTROL_OPERATIONS = Object.freeze(["pause", "resume", "cancel"]);
+
+class SwarmAdapter {
+  constructor({
+    enabled = false,
+    cwd = process.cwd(),
+    config = null,
+    subagents = null,
+    roleRegistry = null,
+    publish = () => {},
+    journalFactory = null,
+  } = {}) {
+    this.enabled = enabled === true;
+    this.cwd = cwd;
+    this.contexts = new Map();
+    this.service = null;
+    this.executor = null;
+    if (!this.enabled) return;
+    if (!subagents || typeof subagents.createSubagent !== "function") throw new Error("SwarmAdapter requires the subagent service");
+    if (!roleRegistry || typeof roleRegistry.resolve !== "function") throw new Error("SwarmAdapter requires the role registry");
+    this.executor = new SwarmSubagentExecutor({
+      subagents,
+      roleRegistry,
+      parentSessionId: "unbound-parent",
+      resolveContext: ({ runId }) => this.contexts.get(runId) || null,
+    });
+    this.service = new SwarmService({
+      cwd,
+      config,
+      roleRegistry,
+      executor: this.executor,
+      publish: (projection) => publish(projection?.runId ?? null, projection),
+      journalFactory,
+      resolveAttempt: (args) => this.executor.resolveAttempt(args),
+    });
+  }
+
+  /** Remember the parent session and launch context for one run. */
+  bindContext(runId, { parentSessionId = null, parentBranchId = null, launchContext = {} } = {}) {
+    if (!this.enabled) return null;
+    let run = null;
+    try { run = this.service.projection(runId)?.run || null; } catch { run = null; }
+    const context = {
+      parentSessionId: parentSessionId || run?.parentSessionId || null,
+      parentBranchId: parentBranchId ?? run?.parentBranchId ?? null,
+      launchContext,
+    };
+    this.contexts.set(runId, context);
+    return context;
+  }
+
+  create(input = {}, context = {}, options = {}) {
+    if (!this.enabled) return noopResult("swarms.create");
+    const projection = this.service.create({
+      ...input,
+      parentSessionId: input.parentSessionId || context.parentSessionId || null,
+      parentBranchId: input.parentBranchId ?? context.parentBranchId ?? null,
+    }, options);
+    this.bindContext(projection.run.runId, {
+      parentSessionId: input.parentSessionId || context.parentSessionId,
+      parentBranchId: input.parentBranchId ?? context.parentBranchId,
+      launchContext: context.launchContext,
+    });
+    return projection;
+  }
+
+  drive(runId, options = {}, context = {}) {
+    if (!this.enabled) return Promise.resolve(noopResult("swarms.drive"));
+    this.bindContext(runId, context);
+    return this.service.drive(runId, options);
+  }
+
+  step(runId, context = {}) {
+    if (!this.enabled) return Promise.resolve(noopResult("swarms.step"));
+    this.bindContext(runId, context);
+    return this.service.step(runId);
+  }
+
+  reconcile(input = {}, context = {}) {
+    if (!this.enabled) return Promise.resolve(noopResult("swarms.reconcile"));
+    if (input.runId) this.bindContext(input.runId, context);
+    return this.service.reconcile(input);
+  }
+
+  projection(runId) { return this.enabled ? this.service.projection(runId) : null; }
+  detail(runId, options) { return this.enabled ? this.service.detail(runId, options) : null; }
+  status(runId) { return this.enabled ? this.service.status(runId) : null; }
+  list(options) { return this.enabled ? this.service.list(options) : []; }
+  artifacts(runId) { return this.enabled ? this.service.artifacts({ runId }) : []; }
+  graph(runId) { return this.enabled ? this.service.graph({ runId }) : null; }
+  post(input) { return this.enabled ? this.service.post(input) : noopResult("swarms.post"); }
+  assign(input) { return this.enabled ? this.service.assign(input) : noopResult("swarms.assign"); }
+  proposePlan(input) { return this.enabled ? this.service.proposePlan(input) : noopResult("swarms.proposePlan"); }
+  approvePlan(input) { return this.enabled ? this.service.approvePlan(input) : noopResult("swarms.approvePlan"); }
+
+  control(operation, input = {}) {
+    if (!this.enabled) return noopResult(`swarms.${operation}`);
+    if (!MUTATING_CONTROL_OPERATIONS.includes(operation)) throw new Error(`unknown swarm control operation: ${operation}`);
+    return this.service[operation](input);
+  }
+
+  export(input) { return this.enabled ? this.service.export(input) : noopResult("swarms.export"); }
+  close(options) { return this.enabled ? this.service.close(options) : Promise.resolve(noopResult("swarms.close")); }
+  subscribe(listener) { return this.enabled ? this.service.subscribe(listener) : () => {}; }
+}
+
+module.exports = { SwarmAdapter, MUTATING_CONTROL_OPERATIONS };

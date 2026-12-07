@@ -1,0 +1,138 @@
+"use strict";
+
+/**
+ * Boundary adapter tests: extensions only reach swarm internals through this
+ * surface, so the adapter must keep one durable service per boundary, bind the
+ * parent session/launch context per run, and refuse disabled operation cleanly.
+ */
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { tmpFixture } = require("./helpers/tmp-fixture");
+const { roleRegistry } = require("./helpers/swarm-fixture");
+const { SwarmAdapter, MUTATING_CONTROL_OPERATIONS } = require("../src/integration-boundary/swarm");
+
+function fakeSubagents() {
+  let counter = 0;
+  const records = new Map();
+  return {
+    createSubagent(args) {
+      counter += 1;
+      const id = `sub_adapter_${counter}`;
+      records.set(id, { id, status: "created", metadata: args.metadata || {}, launchDigest: `digest_${counter}` });
+      return { id, launchDigest: `digest_${counter}` };
+    },
+    launchSubagent() { return { launched: true }; },
+    async waitSubagent({ subagentId }) {
+      const record = records.get(subagentId);
+      record.status = "succeeded";
+      return {
+        status: "succeeded",
+        subagent_id: subagentId,
+        receiptId: `receipt_${subagentId}`,
+        submission: { summary: "adapter evidence packet", evidence: [{ kind: "trace", ref: "adapter-fixture" }] },
+        diagnostics: { token_usage: { totalTokens: 11, cost: { total: 0 } } },
+      };
+    },
+    interruptSubagent() { return { acknowledged: true }; },
+    listSubagents() { return [...records.values()]; },
+    getSubagent({ subagentId }) { return records.get(subagentId) || null; },
+  };
+}
+
+(async () => {
+  // Disabled adapters stay inert and never construct a service.
+  const disabledCwd = tmpFixture("pi-swarm-adapter-disabled-");
+  const disabled = new SwarmAdapter({ enabled: false, cwd: disabledCwd });
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.service, null);
+  assert.equal(disabled.create({ task: "x" }).enabled, false);
+  assert.equal(disabled.list().length, 0);
+  assert.equal(fs.existsSync(path.join(disabledCwd, ".pi", "swarm")), false);
+
+  assert.throws(() => new SwarmAdapter({ enabled: true, cwd: disabledCwd, roleRegistry: roleRegistry() }), /requires the subagent service/);
+  assert.throws(() => new SwarmAdapter({ enabled: true, cwd: disabledCwd, subagents: fakeSubagents() }), /requires the role registry/);
+
+  const cwd = tmpFixture("pi-swarm-adapter-");
+  const published = [];
+  const adapter = new SwarmAdapter({
+    enabled: true,
+    cwd,
+    config: { enabled: true, mutation: "read-only", limits: { maxConcurrentAttempts: 1, wallClockMs: 60_000 } },
+    subagents: fakeSubagents(),
+    roleRegistry: roleRegistry(),
+    publish: (runId) => published.push(runId),
+  });
+  assert.ok(adapter.service);
+  assert.ok(adapter.executor);
+
+  const context = {
+    parentSessionId: "sess_adapter",
+    parentBranchId: "branch_adapter",
+    launchContext: { cwd, model: { provider: "anthropic", id: "claude-test" }, thinkingLevel: "high", executionMode: "tool-rpc" },
+  };
+  const projection = adapter.create({
+    task: "Produce a bounded evidence packet for the adapter fixture.",
+    members: [
+      { handle: "scout", roleId: "researcher", brief: "collect evidence" },
+      { handle: "critic", roleId: "reviewer", brief: "review evidence" },
+    ],
+    tasks: [{ taskId: "task_collect", ownerHandle: "scout", scope: "collect bounded evidence", acceptanceCriteria: ["evidence registered"] }],
+  }, context);
+  const runId = projection.runId;
+  assert.equal(projection.run.parentSessionId, "sess_adapter");
+
+  // A partial limits config must still produce complete scheduler arithmetic:
+  // before the merge fix, a missing maxActivations yielded NaN and no activation.
+  const driven = await adapter.drive(runId, { maxSteps: 8 }, context);
+  assert.equal(driven.terminal, true, `expected a terminal run, got ${driven.reason}`);
+  assert.equal(driven.reason, "succeeded");
+
+  const final = adapter.projection(runId);
+  assert.equal(final.run.state, "succeeded");
+  assert.equal(final.attempts.length, 1);
+  assert.equal(final.attempts[0].subagentId, "sub_adapter_1");
+  assert.equal(final.counts.artifacts, 1);
+  assert.ok(published.includes(runId), "create and settlement publish the run");
+  assert.ok(published.length >= 2);
+
+  // The per-run context is what the executor used; binding fills in the parent
+  // session from durable state when a caller only supplies launch context.
+  assert.equal(adapter.contexts.get(runId).parentSessionId, "sess_adapter");
+  assert.equal(adapter.bindContext(runId, { launchContext: {} }).parentSessionId, "sess_adapter");
+  assert.equal(adapter.bindContext(runId, { launchContext: {} }).parentBranchId, "branch_adapter");
+
+  assert.deepEqual(MUTATING_CONTROL_OPERATIONS, ["pause", "resume", "cancel"]);
+  assert.throws(() => adapter.control("apply", { runId }), /unknown swarm control operation/);
+
+  // Operator pause/resume/cancel are the only mutating controls on the surface.
+  const controlled = adapter.create({
+    task: "Deferred control fixture.",
+    members: [{ handle: "scout", roleId: "researcher", brief: "collect evidence" }],
+    tasks: [{ taskId: "task_control", ownerHandle: "scout", scope: "collect evidence", acceptanceCriteria: ["evidence registered"] }],
+  }, context, { defer: true });
+  const controlledId = controlled.runId;
+  assert.equal(controlled.run.state, "running");
+  const paused = adapter.control("pause", { runId: controlledId, actor: { kind: "operator", id: "operator" } });
+  assert.equal(paused.run.state, "paused");
+  const resumed = adapter.control("resume", { runId: controlledId, actor: { kind: "operator", id: "operator" } });
+  assert.equal(resumed.run.state, "running");
+  const cancelled = adapter.control("cancel", { runId: controlledId, actor: { kind: "operator", id: "operator" } });
+  assert.equal(cancelled.run.state, "cancelling");
+  const drained = await adapter.drive(controlledId, { maxSteps: 4 }, context);
+  assert.equal(drained.terminal, true);
+  assert.equal(adapter.projection(controlledId).run.state, "cancelled");
+
+  const exported = adapter.export({ runId });
+  assert.equal(exported.runId, runId);
+  assert.ok(exported.events.length > 0);
+  assert.equal(adapter.graph(runId).runId, runId);
+  assert.equal(adapter.artifacts(runId).length, 1);
+  assert.equal(adapter.list({ limit: 5 }).length, 2);
+  const unsubscribe = adapter.subscribe(() => {});
+  assert.equal(typeof unsubscribe, "function");
+  unsubscribe();
+
+  console.log("swarm-adapter tests passed");
+})();

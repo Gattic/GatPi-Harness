@@ -1,0 +1,138 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { tmpFixture } = require("./helpers/tmp-fixture");
+const { makeService, baseInput, fakeExecutor, roadmapStub } = require("./helpers/swarm-fixture");
+const channel = require("../src/swarm-child-channel");
+const { SwarmService } = require("../src/swarm-runtime");
+
+(async () => {
+
+function evidenceHandler({ task, binding, member }) {
+  if (!task) return { resultStatus: "succeeded", disposition: "completed" };
+  const artifactId = `artifact_${task.taskId}_${task.revision}`;
+  channel.writeSwarmPost({
+    binding,
+    kind: "artifact_ready",
+    recipients: member.handle === "scout" ? ["@critic"] : ["@scout"],
+    text: `${task.taskId} revision ${task.revision} evidence from ${member.handle}`,
+    taskId: task.taskId,
+  });
+  channel.writeSwarmYield({ binding, disposition: "completed", note: `${task.taskId} settled` });
+  return {
+    resultStatus: "succeeded",
+    disposition: "completed",
+    usage: { totalTokens: 42 },
+    artifacts: [{ artifactId, type: "evidence_packet", taskId: task.taskId, digest: `sha256:${task.taskId}:${task.revision}`, artifact: { summary: `${task.taskId} r${task.revision}` } }],
+    verification: { artifactId, taskId: task.taskId, candidateDigest: `sha256:${task.taskId}:${task.revision}`, checks: [{ name: "packet", outcome: "passed" }], outcome: "passed" },
+  };
+}
+
+// Admission is explicit: a disabled service refuses before touching storage.
+const disabledCwd = tmpFixture("pi-swarm-disabled-");
+const disabled = new SwarmService({ cwd: disabledCwd, config: { enabled: false, mutation: "read-only" }, roleRegistry: makeService(disabledCwd).service.roleRegistry, executor: fakeExecutor() });
+assert.equal(disabled.enabled, false);
+assert.throws(() => disabled.create(baseInput()), /swarm orchestration is disabled/);
+assert.equal(fs.existsSync(path.join(disabledCwd, ".pi", "swarm")), false, "a refused run creates no state");
+
+// Mutation-capable and handler-only roles are refused before any run starts.
+const mutationCwd = tmpFixture("pi-swarm-mutation-");
+const mutation = makeService(mutationCwd, { roles: ["coder"] }).service;
+assert.throws(() => mutation.create(baseInput({ members: [{ handle: "coder", roleId: "coder", brief: "edit" }] })), /mutating swarm members are not released/);
+const handlerOnly = makeService(mutationCwd, { roles: ["coordinator"] }).service;
+assert.throws(() => handlerOnly.create(baseInput({ members: [{ handle: "coord", roleId: "coordinator", brief: "aggregate" }] })), /handler-only/);
+assert.equal(fs.existsSync(path.join(mutationCwd, ".pi", "swarm")), false);
+
+// A run without an executor is refused rather than left unrunnable.
+const noExecutorCwd = tmpFixture("pi-swarm-noexec-");
+const noExecutor = new SwarmService({ cwd: noExecutorCwd, config: { enabled: true, mutation: "read-only" }, roleRegistry: makeService(noExecutorCwd).service.roleRegistry });
+assert.equal(noExecutor.executor, null);
+assert.throws(() => noExecutor.create(baseInput()), /requires a subagent executor/);
+
+// Task graph validation happens before the run is created.
+const invalidCwd = tmpFixture("pi-swarm-invalid-");
+const invalid = makeService(invalidCwd).service;
+assert.throws(() => invalid.create(baseInput({ tasks: [{ taskId: "task_a", ownerHandle: "scout", scope: "s", acceptanceCriteria: ["a"], dependencies: ["task_b"] }, { taskId: "task_b", ownerHandle: "critic", scope: "s", acceptanceCriteria: ["a"], dependencies: ["task_a"] }] })), /dependencies contain a cycle/);
+assert.throws(() => invalid.create(baseInput({ members: [{ handle: "scout", roleId: "researcher", brief: "a" }, { handle: "scout", roleId: "reviewer", brief: "b" }] })), /duplicate swarm member handle/);
+assert.throws(() => invalid.create(baseInput({ members: [{ handle: "ghost", roleId: "nobody", brief: "a" }] })), /unregistered role/);
+
+// Happy path: dependency ordering, typed settlement, roadmap binding and replay.
+const cwd = tmpFixture("pi-swarm-runtime-");
+const stub = roadmapStub();
+const { service, executor } = makeService(cwd, { handler: evidenceHandler, roadmap: stub, config: { limits: { maxConcurrentAttempts: 1 } } });
+const created = service.create({ ...baseInput(), bindRoadmap: true, roadmapParentId: "1" });
+assert.equal(created.run.state, "running");
+assert.equal(created.run.planApproved, true);
+assert.equal(created.run.mutation, "read-only");
+assert.equal(created.run.applied, false);
+assert.equal(created.run.roadmapBinding.applied, true);
+assert.equal(created.run.roadmapBinding.parentItemId, "1");
+assert.equal(stub.applied.length, 1);
+
+const runId = created.runId;
+const driven = await service.drive(runId);
+assert.equal(driven.terminal, true);
+assert.equal(driven.reason, "succeeded");
+assert.equal(executor.calls.length, 2, "exactly two activations for two tasks");
+assert.deepEqual(executor.calls.map((call) => call.taskId), ["task_collect", "task_review"], "the dependency is delivered before its dependent");
+assert.deepEqual(executor.calls.map((call) => call.memberHandle), ["scout", "critic"]);
+assert.equal(executor.calls[1].deliveredPosts, 1, "the second attempt receives the first member's post");
+assert.equal(stub.reconciled.length, 1);
+assert.equal(stub.reconciled[0].status, "succeeded");
+assert.equal(stub.reconciled[0].roadmapId, created.run.roadmapBinding.roadmapId);
+
+const settled = service.projection(runId);
+assert.equal(settled.run.state, "succeeded");
+assert.equal(settled.run.terminal, true);
+assert.equal(settled.run.applied, false, "a read-only run never claims an applied patch");
+assert.equal(settled.counts.attempts, 2);
+assert.equal(settled.counts.activeAttempts, 0);
+assert.equal(settled.budgets.activationsUsed, 2);
+assert.ok(settled.tasks.every((task) => task.status === "settled"));
+assert.ok(settled.tasks.every((task) => task.verificationOutcome === "passed"), "every declared artifact carries a passing verification");
+assert.ok(settled.artifacts.every((artifact) => artifact.validation === "verified"));
+assert.equal(settled.artifacts.length, 2);
+assert.equal(settled.posts, undefined, "the run projection carries no posts or bodies");
+assert.equal(settled.diagnostics.anomalyCount, 0);
+
+// The board is paginated and only exposes bodies on explicit request.
+const metadataOnly = service.detail(runId, { limit: 1 });
+assert.equal(metadataOnly.posts.length, 1);
+assert.equal(metadataOnly.posts[0].body, null);
+assert.equal(metadataOnly.posts[0].bodyChars > 0, true);
+assert.equal(metadataOnly.hasMore, true);
+const withBodies = service.detail(runId, { limit: 10, includeBodies: true });
+assert.equal(withBodies.posts.length, 2);
+assert.ok(withBodies.posts.every((post) => typeof post.body === "string" && post.body.length > 0));
+assert.ok(withBodies.posts.every((post) => post.authorHandle === "scout" || post.authorHandle === "critic"));
+assert.deepEqual(withBodies.posts.map((post) => post.seq), [...withBodies.posts.map((post) => post.seq)].sort((left, right) => left - right));
+
+// Export is replayable and reproduces the same digest without side effects.
+const packet = service.export({ runId });
+assert.equal(packet.digest, settled.digest);
+assert.ok(packet.events.some((event) => event.type === "post.delivered"), "delivery is acknowledged at launch");
+assert.ok(packet.events.some((event) => event.type === "verification.recorded"));
+const replay = service.replayExport(packet);
+assert.equal(replay.matches, true);
+assert.equal(replay.projection.run.state, "succeeded");
+assert.equal(replay.projection.digest, packet.digest);
+assert.deepEqual(packet.events.map((event) => event.seq), packet.events.map((_, index) => index + 1));
+
+// Replayed state has no owner, so an export cannot be used to resume a run.
+assert.equal(replay.projection.ownership.present, false);
+
+// Listing is bounded and reports the same digest.
+assert.equal(service.list().length, 1);
+assert.equal(service.list()[0].runId, runId);
+
+await service.close();
+assert.equal(service.closed, true);
+assert.equal(service.runs.size, 0);
+
+console.log("swarm-runtime happy-path tests passed");
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

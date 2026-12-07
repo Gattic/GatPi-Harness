@@ -157,6 +157,7 @@ type TypesafeTurn = {
 };
 
 let runtime: Runtime | undefined;
+const swarmRunViews = new Map<string, any>();
 let askSeq = 0;
 // Session provenance for project-memory decisions. The boundary is cached per
 // checkout, so the store reads this through a provider instead of a snapshot.
@@ -614,6 +615,70 @@ function subagentRequestForContext(ctx: any, args: any) {
   return { parentSessionId: parent, parentBranchId: parentBranch?.id, parentTrajectoryId: parentBranch?.id, branchFrom: { branchId: parentBranch?.id, snapshotId: parentBranch?.headSnapshotId, entryId: leafId, messageId: leafId }, ...subagentInferenceContext(ctx), ...resolved, metadata: { ...(resolved.metadata || {}), parentSessionFileHash: sessionFile ? sha256(String(sessionFile)) : null } };
 }
 function preflightSubagentForContext(ctx: any, args: any) { if (!runtime) throw new Error("Reasoning runtime is not initialized"); return runtime.boundary.subagents.preflight(subagentRequestForContext(ctx, args)); }
+function swarmAdapter() { if (!runtime) throw new Error("Reasoning runtime is not initialized"); return runtime.boundary.swarms; }
+function swarmContextFor(ctx: any) {
+  if (!runtime) throw new Error("Reasoning runtime is not initialized");
+  const parentBranch = latestParentBranch(runtime);
+  return {
+    parentSessionId: getParentSessionId(ctx),
+    parentBranchId: parentBranch?.id || null,
+    launchContext: { cwd: runtime.cwd, model: ctx.model, thinkingLevel: ctx.thinkingLevel, availableModels: availableModelEntries(ctx), executionMode: "tool-rpc" },
+  };
+}
+/** Body-free run view for the Fleet publisher: bounded by the projection and capped per snapshot. */
+function swarmRunView(swarms: any, runId: string) {
+  const detail = swarms.detail(runId, { includeBodies: false, limit: 20 });
+  const run = detail.run || {};
+  return {
+    runId: detail.runId,
+    seq: detail.seq,
+    digest: detail.digest || null,
+    state: run.state || null,
+    task: run.task || "",
+    title: run.title || "",
+    terminal: run.terminal === true,
+    terminalReason: run.terminalReason || null,
+    mutation: run.mutation || "read-only",
+    createdAt: run.createdAt || null,
+    settledAt: run.settledAt || null,
+    deadlineAt: run.deadlineAt || null,
+    updatedAt: new Date().toISOString(),
+    counts: detail.counts || {},
+    budgets: detail.budgets || null,
+    ownership: detail.ownership || null,
+    members: (detail.members || []).map((member: any) => ({ memberId: member.memberId, handle: member.handle, roleId: member.roleId, status: member.status, statusReason: member.statusReason || null, attemptCount: member.attemptCount || 0, lastDisposition: member.lastDisposition || null, currentAttemptId: member.currentAttemptId || null })),
+    tasks: (detail.tasks || []).map((task: any) => ({ taskId: task.taskId, revision: task.revision, ownerHandle: task.ownerHandle, status: task.status, scope: task.scope, dependencies: task.dependencies || [], expectedArtifacts: task.expectedArtifacts || [], artifactId: task.artifactId || null, verificationOutcome: task.verificationOutcome || null })),
+    attempts: (detail.attempts || []).map((attempt: any) => ({ attemptId: attempt.attemptId, memberHandle: attempt.memberHandle, taskId: attempt.taskId || null, status: attempt.status, resultStatus: attempt.resultStatus || null, disposition: attempt.disposition || null, subagentId: attempt.subagentId || null, startedAt: attempt.startedAt || null, settledAt: attempt.settledAt || null })),
+    artifacts: (detail.artifacts || []).map((artifact: any) => ({ artifactId: artifact.artifactId, taskId: artifact.taskId || null, type: artifact.type, revision: artifact.revision, digest: artifact.digest, validation: artifact.validation })),
+    verifications: (detail.verifications || []).map((verification: any) => ({ verificationId: verification.verificationId, artifactId: verification.artifactId || null, taskId: verification.taskId || null, outcome: verification.outcome, invalidated: verification.invalidated === true })),
+    alerts: (detail.alerts || []).map((alert: any) => ({ code: alert.code, seq: alert.seq, reason: alert.reason, memberHandle: alert.memberHandle || null })),
+    posts: (detail.posts || []).map((post: any) => ({ postId: post.postId, seq: post.seq, authorHandle: post.authorHandle, recipientHandles: post.recipientHandles || [], kind: post.kind, taskId: post.taskId || null, bodyChars: post.bodyChars || 0, bodyOmitted: true })),
+    postsHasMore: detail.hasMore === true,
+  };
+}
+function swarmSnapshot(runs: any[], service: any) {
+  return { schemaVersion: 1, updatedAt: new Date().toISOString(), service, runs };
+}
+function swarmServiceDescriptor() {
+  return {
+    schemaVersion: 1,
+    service: "swarm",
+    enabled: true,
+    autoRouter: "off",
+    capabilities: { create: "operator-command", drive: true, post: true, assign: true, plan: true, pause: true, resume: true, cancel: true, reconcile: true, export: true, mutationApply: false, remotePlacement: false },
+    note: "Swarm runs are read-only; mutating members and proposed-patch application are refused until isolated candidate verification and explicit apply exist.",
+  };
+}
+function swarmRunIdFor(swarms: any, requested?: string) {
+  if (requested) return requested;
+  const rows = swarms.list({ limit: 1 });
+  return rows[0]?.run?.runId || null;
+}
+function swarmSummaryLine(projection: any) {
+  const run = projection?.run || {};
+  const counts = projection?.counts || {};
+  return `swarm ${projection?.runId || "?"}: state=${run.state || "?"} terminal=${run.terminal === true} members=${counts.members || 0} tasks=${counts.tasks || 0} attempts=${counts.attempts || 0} active=${counts.activeAttempts || 0} posts=${counts.posts || 0} reason=${run.terminalReason || "none"}`;
+}
 function createSubagentForContext(ctx: any, args: any) { if (!runtime) throw new Error("Reasoning runtime is not initialized"); return runtime.boundary.subagents.createSubagent(subagentRequestForContext(ctx, args)); }
 function appendRoleRunEntry(pi: any, record: any, result: any, source: string, extra: any = {}) {
   if (!record && !result) return;
@@ -1832,6 +1897,25 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
     // A dashboard changes the project's memory through the session that holds it, so the change is merged into the store like any other.
     const memoryService = boundary.memory.service();
     if (memoryService) pi.events.emit("cognitive-memory:service", memoryService);
+    try {
+      const swarms = boundary.swarms;
+      if (swarms?.enabled) {
+        const publishRun = (runId: string) => {
+          try {
+            swarmRunViews.set(runId, swarmRunView(swarms, runId));
+            const runs = [...swarmRunViews.values()].sort((left: any, right: any) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt)).slice(0, 10);
+            swarmRunViews.clear();
+            for (const run of runs) swarmRunViews.set(run.runId, run);
+            pi.events.emit("swarm:changed", swarmSnapshot(runs, swarmServiceDescriptor()));
+          } catch {}
+        };
+        swarms.subscribe((event: any) => { if (event?.runId) publishRun(event.runId); });
+        for (const projection of swarms.list({ limit: 10 })) publishRun(projection.runId);
+        pi.events.emit("swarm:service", swarmServiceDescriptor());
+      }
+    } catch (error: any) {
+      boundary.trace.emit({ category: "swarm", name: "swarm.publisher_failed", severity: "warn", error: error?.message || String(error) });
+    }
     ctx.ui.setStatus("reasoning", COGNITIVE_TIMING ? "reasoning-runtime timing" : "reasoning-runtime");
     updateAutoRouteWidget(ctx);
   });
@@ -2107,6 +2191,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
     if (runtime.reasoningAutoPruneTimer) { clearTimeout(runtime.reasoningAutoPruneTimer); runtime.reasoningAutoPruneTimer = undefined; }
     if (runtime.reasoningPersistTimer && ["new", "resume", "fork", "reload"].includes(event?.reason)) { clearTimeout(runtime.reasoningPersistTimer); runtime.reasoningPersistTimer = undefined; }
     cancelAutoRouteRuns(runtime);
+    try { await runtime.boundary.swarms?.close?.({ cancelActive: true, reason: `session_shutdown:${event?.reason || "unknown"}` }); } catch (error: any) { runtime.boundary.trace.emit({ category: "swarm", name: "swarm.close_failed", severity: "warn", error: error?.message || String(error) }); }
     for (const controller of runtime.subagentRuns?.values?.() || []) { try { controller.abort(); } catch {} }
     runtime.subagentRuns?.clear?.();
     finishTypesafeTurn(runtime);
@@ -2274,6 +2359,154 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
         const record = runtime.boundary.subagents.getSubagent({ subagentId: id }); appendRoleRunEntry(pi, record, result, "subagent-tool"); updateSubagentWidget(ctx, `finished ${id}`); return reply(compactRoleToolOutcome(result));
       }
       throw new Error(`Unknown subagent operation: ${operation}`);
+    },
+  });
+  pi.registerCommand("swarm", {
+    description: "Start or inspect a durable read-only swarm run: /swarm <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export [run-id]",
+    handler: async (args: any, ctx: any) => {
+      if (!runtime) return ctx.ui.notify("Reasoning runtime is not initialized", "warning");
+      const swarms = swarmAdapter();
+      if (!swarms?.enabled) return ctx.ui.notify("Swarm runtime is disabled: set integration config swarm.enabled (PI_SWARM_ENABLED=1).", "warning");
+      const tokens = String(args || "").trim().split(/\s+/).filter(Boolean);
+      const verb = (tokens[0] || "").toLowerCase();
+      const operations = new Set(["status", "board", "members", "graph", "message", "pause", "resume", "cancel", "artifacts", "recover", "export", "doctor", "create"]);
+      const operation = operations.has(verb) ? verb : "create";
+      const rest = String(args || "").trim();
+      const remainder = operation === "create" ? rest.replace(/^create\s+/i, "").trim() : tokens.slice(1).join(" ").trim();
+      try {
+        if (operation === "create") {
+          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates a read-only researcher+worker run and starts orchestration through the subagent runtime.", "warning");
+          const context = swarmContextFor(ctx);
+          const projection = swarms.create({
+            task: remainder,
+            title: remainder.slice(0, 120),
+            parentSessionId: context.parentSessionId,
+            parentBranchId: context.parentBranchId,
+            members: [
+              { handle: "lead", roleId: "researcher", brief: "Analyze the run scope, publish a bounded plan to @worker, and register evidence." },
+              { handle: "worker", roleId: "worker", brief: "Execute the assigned scope from the lead's published plan and register evidence." },
+            ],
+            tasks: [
+              { taskId: "task_plan", ownerHandle: "lead", scope: `Analyze this run scope and publish an execution plan to @worker: ${remainder}`, acceptanceCriteria: ["A bounded plan is posted for @worker", "Evidence is registered in the role submission"] },
+              { taskId: "task_execute", ownerHandle: "worker", dependencies: ["task_plan"], scope: `Execute the declared scope using the lead's published plan: ${remainder}`, acceptanceCriteria: ["The declared scope is addressed", "Evidence is registered in the role submission"] },
+            ],
+          }, context);
+          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted; inspect with /swarm status ${projection.runId} or /swarm board ${projection.runId}.`, "info");
+        }
+        if (operation === "doctor") return ctx.ui.notify(JSON.stringify({ ...swarmServiceDescriptor(), enabled: swarms.enabled, runs: swarms.list({ limit: 5 }).map((projection: any) => swarmRunView(swarms, projection.runId)) }, null, 2), "info");
+        if (operation === "recover") {
+          const requested = remainder.split(/\s+/).filter(Boolean)[0];
+          const runIds = requested ? [requested] : swarms.list({ limit: 20 }).map((projection: any) => projection.runId);
+          if (!runIds.length) return ctx.ui.notify("No swarm runs to reconcile.", "info");
+          const results = [];
+          for (const runId of runIds) results.push({ runId, ...(await swarms.reconcile({ runId, resume: true }, swarmContextFor(ctx))) });
+          return ctx.ui.notify(JSON.stringify(results, null, 2), "info");
+        }
+        if (operation === "export") {
+          const runId = swarmRunIdFor(swarms, remainder.split(/\s+/).filter(Boolean)[0]);
+          if (!runId) return ctx.ui.notify("No swarm run to export.", "warning");
+          const file = `${runtime.cwd}/.pi/swarm/exports/${runId}.json`;
+          const packet = swarms.export({ runId, file });
+          return ctx.ui.notify(`Exported ${runId} to ${file} (digest=${packet.digest}, events=${packet.events.length}).`, "info");
+        }
+        if (operation === "message") {
+          const parts = remainder.split(/\s+/).filter(Boolean);
+          const runId = parts[0];
+          const recipient = parts[1];
+          const text = parts.slice(2).join(" ");
+          if (!runId || !recipient || !text) return ctx.ui.notify("Usage: /swarm message <run-id> <recipient> <text>", "warning");
+          return ctx.ui.notify(JSON.stringify(swarms.post({ runId, author: { kind: "operator", id: "operator" }, recipients: [recipient], kind: "operator_instruction", text }), null, 2), "info");
+        }
+        if (["pause", "resume", "cancel"].includes(operation)) {
+          const runId = swarmRunIdFor(swarms, remainder.split(/\s+/).filter(Boolean)[0]);
+          if (!runId) return ctx.ui.notify(`No swarm run to ${operation}.`, "warning");
+          return ctx.ui.notify(swarmSummaryLine(swarms.control(operation, { runId, actor: { kind: "operator", id: "operator" } })), operation === "cancel" ? "warning" : "info");
+        }
+        const runId = swarmRunIdFor(swarms, remainder.split(/\s+/).filter(Boolean)[0]);
+        if (!runId) return ctx.ui.notify("No swarm runs yet. Start one with /swarm <task>.", "info");
+        if (operation === "status") return ctx.ui.notify(JSON.stringify(swarms.projection(runId), null, 2), "info");
+        if (operation === "members") return ctx.ui.notify(JSON.stringify(swarms.projection(runId).members, null, 2), "info");
+        if (operation === "graph") return ctx.ui.notify(JSON.stringify(swarms.graph(runId), null, 2), "info");
+        if (operation === "artifacts") return ctx.ui.notify(JSON.stringify(swarms.artifacts(runId), null, 2), "info");
+        if (operation === "board") return ctx.ui.notify(JSON.stringify(swarms.detail(runId, { includeBodies: true, limit: 40 }), null, 2), "info");
+        return ctx.ui.notify("Usage: /swarm <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|doctor [run-id]", "warning");
+      } catch (error: any) { ctx.ui.notify(error?.message || String(error), "warning"); }
+    },
+  });
+  pi.registerCommand("doctor-swarm", {
+    description: "Show swarm runtime availability, publisher capabilities and recent run summaries",
+    handler: async (_args: any, ctx: any) => {
+      if (!runtime) return ctx.ui.notify("Reasoning runtime is not initialized", "warning");
+      const swarms = swarmAdapter();
+      try {
+        const descriptor = swarms?.enabled ? swarmServiceDescriptor() : { ...swarmServiceDescriptor(), enabled: false, reason: "integration config swarm.enabled is false" };
+        const runs = swarms?.enabled ? swarms.list({ limit: 5 }).map((projection: any) => swarmRunView(swarms, projection.runId)) : [];
+        return ctx.ui.notify(JSON.stringify({ ...descriptor, runs }, null, 2), swarms?.enabled ? "info" : "warning");
+      } catch (error: any) { ctx.ui.notify(error?.message || String(error), "warning"); }
+    },
+  });
+  pi.registerTool({
+    name: "swarm_orchestrate",
+    label: "Swarm",
+    description: "Coordinate a durable read-only swarm run through typed operations: inspect state, post to the board, assign tasks, propose or approve plans, drive, reconcile, or export. Creating a run is operator-only via /swarm; pause, resume and cancel are operator commands. Mutating members and proposed-patch application are refused in this release.",
+    executionMode: "parallel",
+    parameters: Type.Object({
+      operation: Type.String({ description: "Operation: list, status, detail, board, graph, artifacts, post, assign, propose_plan, approve_plan, drive, reconcile, or export." }),
+      runId: Type.Optional(Type.String({ description: "Explicit swarm run id. Required for every operation except list." })),
+      task: Type.Optional(Type.Object({
+        taskId: Type.Optional(Type.String()),
+        ownerHandle: Type.String(),
+        scope: Type.String(),
+        acceptanceCriteria: Type.Optional(Type.Array(Type.String())),
+        dependencies: Type.Optional(Type.Array(Type.String())),
+        expectedArtifacts: Type.Optional(Type.Array(Type.String())),
+        priority: Type.Optional(Type.String()),
+      })),
+      plan: Type.Optional(Type.Object({
+        title: Type.String(),
+        milestones: Type.Array(Type.Object({ title: Type.String(), goals: Type.Array(Type.String()) })),
+      })),
+      parentRoadmapId: Type.Optional(Type.String()),
+      recipients: Type.Optional(Type.Array(Type.String())),
+      kind: Type.Optional(Type.String()),
+      text: Type.Optional(Type.String()),
+      taskId: Type.Optional(Type.String()),
+      includeBodies: Type.Optional(Type.Boolean()),
+      afterSeq: Type.Optional(Type.Number()),
+      limit: Type.Optional(Type.Number()),
+      maxSteps: Type.Optional(Type.Number()),
+    }),
+    async execute(_toolCallId: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
+      if (!runtime) throw new Error("Reasoning runtime is not initialized");
+      const swarms = swarmAdapter();
+      if (!swarms?.enabled) throw new Error("Swarm runtime is disabled: set integration config swarm.enabled (PI_SWARM_ENABLED=1).");
+      const operation = String(params.operation || "").trim().toLowerCase().replace(/-/g, "_");
+      const reply = (details: any) => ({ content: [{ type: "text" as const, text: JSON.stringify(details, null, 2) }], details });
+      if (operation === "list") return reply({ runs: swarms.list({ limit: Math.max(1, Math.min(50, Number(params.limit || 10))) }).map((projection: any) => swarmRunView(swarms, projection.runId)) });
+      const runId = params.runId || swarmRunIdFor(swarms);
+      if (!runId) throw new Error("swarm_orchestrate requires runId (no swarm runs exist yet; start one with /swarm <task>)");
+      if (operation === "status") return reply(swarms.projection(runId));
+      if (operation === "detail") return reply(swarms.detail(runId, { includeBodies: false, afterSeq: Number(params.afterSeq || 0), limit: Math.max(1, Math.min(200, Number(params.limit || 50))) }));
+      if (operation === "board") return reply(swarms.detail(runId, { includeBodies: params.includeBodies === true, afterSeq: Number(params.afterSeq || 0), limit: Math.max(1, Math.min(200, Number(params.limit || 50))) }));
+      if (operation === "graph") return reply(swarms.graph(runId));
+      if (operation === "artifacts") return reply({ artifacts: swarms.artifacts(runId) });
+      if (operation === "post") {
+        if (!params.text || !Array.isArray(params.recipients) || !params.recipients.length) throw new Error("post requires text and at least one recipient");
+        return reply(swarms.post({ runId, author: { kind: "operator", id: "swarm-coordinator-tool" }, recipients: params.recipients, kind: params.kind || "system_notice", text: params.text, taskId: params.taskId || null }));
+      }
+      if (operation === "assign") {
+        if (!params.task?.ownerHandle || !params.task?.scope) throw new Error("assign requires task.ownerHandle and task.scope");
+        return reply(swarms.assign({ runId, task: params.task, actor: { kind: "operator", id: "swarm-coordinator-tool" } }));
+      }
+      if (operation === "propose_plan") {
+        if (!params.plan?.title || !Array.isArray(params.plan?.milestones)) throw new Error("propose_plan requires plan.title and plan.milestones");
+        return reply(swarms.proposePlan({ runId, plan: params.plan, actor: { kind: "operator", id: "swarm-coordinator-tool" } }));
+      }
+      if (operation === "approve_plan") return reply(swarms.approvePlan({ runId, actor: { kind: "operator", id: "swarm-coordinator-tool" }, bindRoadmap: Boolean(params.parentRoadmapId), parentRoadmapId: params.parentRoadmapId || null }));
+      if (operation === "drive") return reply(await swarms.drive(runId, { maxSteps: Math.max(1, Math.min(64, Number(params.maxSteps || 16))) }, swarmContextFor(ctx)));
+      if (operation === "reconcile") return reply(await swarms.reconcile({ runId, resume: true }, swarmContextFor(ctx)));
+      if (operation === "export") { const packet = swarms.export({ runId }); return reply({ runId, digest: packet.digest, events: packet.events.length, manifest: packet.manifest }); }
+      throw new Error(`Unknown swarm operation: ${params.operation}`);
     },
   });
   pi.registerCommand("auto-roles", { description: "Inspect or control role routing: /auto-roles off|suggest|shadow|delegate|status|route <task>|once <task>|cancel", handler: async (args, ctx: any) => {

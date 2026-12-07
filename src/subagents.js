@@ -241,6 +241,7 @@ const SUBAGENT_BRANCH_METADATA_FIELDS = Object.freeze([
   "createdAt", "status", "roleContractVersion", "workspacePolicy", "mutationPolicy", "seedPatchHashes", "budget",
   "mergePolicy", "depth", "topologyRunId", "topologyId", "nodeId", "roleResolution", "contractVersion",
   "requestedRole", "parentSessionFileHash", "allowParallelWorkspace", "mergeOrder", "previousAttemptId", "rootAttemptId", "attempt", "continuationMode", "childKey",
+  "swarmRunId", "swarmMemberId", "swarmAttemptId", "swarmTaskId", "swarmTaskRevision", "swarmContinuityMode",
 ]);
 function compactSubagentBranchMetadata(metadata = {}, task = null) {
   const compact = Object.fromEntries(SUBAGENT_BRANCH_METADATA_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(metadata, field)).map((field) => [field, clone(metadata[field])]));
@@ -617,11 +618,16 @@ class SubagentRunner {
     if (roleContract) resolveRequiredTools(roleContract, rpc.availableTools || ACTUAL_CHILD_TOOLS, { throwOnMissing: true });
     const tools = rpc.tools ?? toolAllowlistFromPolicy(record.toolPolicy);
     if (tools != null) args.push("--tools", tools);
+    // A swarm member child receives only its own PI_SWARM_* capability binding.
+    // Anything else in the launch context is ignored so a caller cannot smuggle
+    // arbitrary environment into a sidecar.
+    const swarmEnv = Object.fromEntries(Object.entries(context.swarmEnv || {}).filter(([key, value]) => /^PI_SWARM_[A-Z_]+$/.test(key) && typeof value === "string"));
     const env = roleContract ? {
       PI_ROLE_SIDECAR: "1",
       PI_ROLE_CONTRACT_B64: Buffer.from(JSON.stringify(roleContract)).toString("base64url"),
       PI_ROLE_EXPECTED_MODEL: resolvedModel.model,
       PI_ROLE_EXPECTED_THINKING_LEVEL: selectedThinkingLevel,
+      ...swarmEnv,
     } : {};
     return {
       command: rpc.command || process.env.PI_SUBAGENT_RPC_COMMAND || "pi",

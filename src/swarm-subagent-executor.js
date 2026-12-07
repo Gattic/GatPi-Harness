@@ -1,0 +1,207 @@
+"use strict";
+
+/**
+ * Subagent-backed swarm executor.
+ *
+ * The swarm runtime never launches a child itself: this adapter maps one swarm
+ * attempt onto the existing SubagentService lifecycle, so branch lineage,
+ * preflight, provider admission, receipts, interruption and recovery all stay in
+ * the one runtime that already owns them. The child receives the attempt's
+ * capability binding through `PI_SWARM_*` environment variables, which the RPC
+ * launcher forwards only for that prefix.
+ */
+
+const channel = require("./swarm-child-channel");
+const { sanitizePostText, clone } = require("./swarm-contracts");
+
+const MAX_TASK_TEXT = 12000;
+
+function clip(value, max) {
+  const text = String(value ?? "");
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** Deterministic task text: run scope, member brief, one task revision, bounded inbox. */
+function composeAttemptTask({ runId, state, member, task, packet, limits }) {
+  const lines = [
+    `Swarm run ${runId} — you are @${member.handle} (role ${member.roleId}).`,
+    `Run task: ${clip(state.run.task, 1200)}`,
+    `Member brief: ${clip(member.brief, 1200)}`,
+  ];
+  if (task) {
+    lines.push(`Task ${task.taskId} revision ${task.revision}: ${clip(task.scope, 1600)}`);
+    lines.push(`Acceptance criteria: ${task.acceptanceCriteria.map((item) => clip(item, 200)).join("; ")}`);
+    lines.push(`Expected artifacts: ${task.expectedArtifacts.length ? task.expectedArtifacts.join(", ") : "none declared"}`);
+    lines.push(`Dependencies: ${task.dependencies.length ? task.dependencies.join(", ") : "none"}`);
+  } else {
+    lines.push("No open task is assigned to you for this activation; respond to your inbox only.");
+  }
+  if (packet.posts.length) {
+    lines.push("Inbox (oldest first):");
+    for (const post of packet.posts) {
+      lines.push(`- @${post.authorHandle} [${post.kind}]${post.taskId ? ` (${post.taskId})` : ""}: ${clip(post.body, 1500)}`);
+    }
+    if (packet.postsTruncated) lines.push("- (additional posts were withheld to keep this activation bounded)");
+  } else {
+    lines.push("Inbox: empty.");
+  }
+  lines.push(
+    "Collaboration: use swarm_post to message another member, swarm_inbox to read this activation's bounded delivery packet, and swarm_yield to declare how the activation ended.",
+    `Limits: at most ${limits.maxPostChars} characters per post; ${packet.correctionsRemaining} correction round(s) remain for this task.`,
+    "You may not modify the repository in this run: this is a read-only swarm. Register evidence through your typed role submission instead of editing files.",
+  );
+  return clip(lines.join("\n"), MAX_TASK_TEXT);
+}
+
+class SwarmSubagentExecutor {
+  constructor({
+    subagents,
+    roleRegistry,
+    parentSessionId,
+    parentBranchId = null,
+    launchContext = {},
+    resolveContext = null,
+    maxTaskText = MAX_TASK_TEXT,
+  } = {}) {
+    if (!subagents || typeof subagents.createSubagent !== "function" || typeof subagents.launchSubagent !== "function") {
+      throw new Error("SwarmSubagentExecutor requires a SubagentService");
+    }
+    if (!roleRegistry || typeof roleRegistry.resolve !== "function") throw new Error("SwarmSubagentExecutor requires the role registry");
+    if (!parentSessionId) throw new Error("SwarmSubagentExecutor requires the parent session id");
+    this.subagents = subagents;
+    this.roleRegistry = roleRegistry;
+    this.parentSessionId = parentSessionId;
+    this.parentBranchId = parentBranchId;
+    this.launchContext = launchContext;
+    this.resolveContext = resolveContext;
+    this.maxTaskText = maxTaskText;
+    this.attemptSubagents = new Map();
+    this.subagentAttempts = new Map();
+  }
+
+  /** Map a subagent result envelope onto a swarm settlement. */
+  static mapResult(result, { attempt, task, created }) {
+    const status = String(result?.status || "");
+    const resultStatus = status === "succeeded" ? "succeeded" : status === "cancelled" ? "cancelled" : status === "timed_out" ? "timed_out" : "failed";
+    const submission = result?.submission && typeof result.submission === "object" ? result.submission : null;
+    const artifacts = [];
+    if (submission) {
+      artifacts.push({
+        artifactId: `artifact_${attempt.attemptId}`,
+        type: "evidence_packet",
+        taskId: task?.taskId || null,
+        artifact: {
+          summary: clip(submission.summary || result.final_response || "", 4000),
+          dossier: clone(submission.dossier || null),
+          evidence: clone(submission.evidence || []),
+        },
+      });
+    }
+    const verification = submission?.verification && typeof submission.verification === "object"
+      ? {
+          artifactId: `artifact_${attempt.attemptId}`,
+          taskId: task?.taskId || null,
+          checks: clone(submission.verification.checks || []),
+          outcome: submission.verification.outcome || "not-run",
+        }
+      : null;
+    const usage = result?.diagnostics?.token_usage
+      ? { totalTokens: Number(result.diagnostics.token_usage.totalTokens || 0) || null, costUsd: Number(result.diagnostics.token_usage.cost?.total || 0) || null }
+      : null;
+    return {
+      resultStatus,
+      disposition: submission?.disposition && ["completed", "needs_input", "blocked_dependency", "blocked_approval", "handoff"].includes(submission.disposition) ? submission.disposition : null,
+      reason: result?.reasonCode || result?.diagnostics?.errors?.[0] || null,
+      subagentId: created?.id || result?.subagent_id || null,
+      receiptId: result?.receiptId || created?.launchDigest || null,
+      usage,
+      artifacts,
+      verification,
+    };
+  }
+
+  /** Per-run session/launch context, falling back to the constructor binding. */
+  contextFor(runId, state = null) {
+    const bound = this.resolveContext?.({ runId, state }) || null;
+    return {
+      parentSessionId: bound?.parentSessionId || this.parentSessionId,
+      parentBranchId: bound?.parentBranchId ?? this.parentBranchId,
+      launchContext: bound?.launchContext || this.launchContext,
+    };
+  }
+
+  async executeAttempt({ runId, state, member, attempt, task, packet, limits, signal, token, controlDir, onLaunched }) {
+    const contract = this.roleRegistry.resolve(member.roleId);
+    const context = this.contextFor(runId, state);
+    const taskText = composeAttemptTask({ runId, state, member, task, packet, limits });
+    if (taskText.length > this.maxTaskText) throw new Error("swarm attempt task text exceeds its bound");
+    const created = this.subagents.createSubagent({
+      parentSessionId: context.parentSessionId,
+      parentBranchId: context.parentBranchId,
+      role: member.roleId,
+      roleContract: contract,
+      task: taskText,
+      modelPreference: member.requestedModel || undefined,
+      toolPolicy: contract.toolPolicy,
+      mergePolicy: "none",
+      metadata: {
+        swarmRunId: runId,
+        swarmMemberId: member.memberId,
+        swarmAttemptId: attempt.attemptId,
+        swarmTaskId: task?.taskId || null,
+        swarmTaskRevision: task?.revision || null,
+        swarmContinuityMode: attempt.continuityMode || null,
+      },
+      budget: { wallClockMs: Number(limits.wallClockMs), maxQueueWaitMs: Number(limits.wallClockMs) },
+    });
+    this.attemptSubagents.set(attempt.attemptId, created.id);
+    this.subagentAttempts.set(created.id, attempt.attemptId);
+    onLaunched?.({ subagentId: created.id, receiptId: created.launchDigest || null });
+    const launch = this.subagents.launchSubagent({
+      subagentId: created.id,
+      context: {
+        ...context.launchContext,
+        signal,
+        swarmEnv: channel.swarmEnvForAttempt({
+          runId,
+          memberId: member.memberId,
+          attemptId: attempt.attemptId,
+          token,
+          controlDir,
+          maxPostChars: packet.limits.maxPostChars,
+        }),
+      },
+    });
+    if (!launch.launched && launch.alreadyActive !== true) throw new Error(`swarm subagent launch was refused: ${launch.reasonCode || "unknown"}`);
+    const result = await this.subagents.waitSubagent({ subagentId: created.id, timeoutMs: Number(limits.wallClockMs) });
+    return SwarmSubagentExecutor.mapResult(result, { attempt, task, created });
+  }
+
+  /** Interrupt the subagent that owns a swarm attempt, if it is still active. */
+  async interrupt({ attemptId, reason = "swarm-interrupt" }) {
+    const subagentId = this.attemptSubagents.get(attemptId);
+    if (!subagentId) return { interrupted: false, reason: "attempt-not-launched" };
+    const result = this.subagents.interruptSubagent({ subagentId, reasonCode: reason });
+    return { interrupted: result?.acknowledged === true, subagentId, reason: result?.reasonCode || reason };
+  }
+
+  /**
+   * Resolve an in-flight attempt from durable subagent state after a restart.
+   * Only a terminal record with a stored result counts as settled; anything else
+   * stays ambiguous so the runtime surfaces it instead of retrying blindly.
+   */
+  resolveAttempt({ runId, attempt }) {
+    const context = this.contextFor(runId);
+    const records = this.subagents.listSubagents({ parentSessionId: context.parentSessionId });
+    const record = records.find((candidate) => candidate.metadata?.swarmRunId === runId && candidate.metadata?.swarmAttemptId === attempt.attemptId);
+    if (!record) return { settled: false, reason: "subagent-record-missing" };
+    const final = ["succeeded", "failed", "cancelled", "timed_out", "blocked"].includes(record.status);
+    if (!final) return { settled: false, reason: `subagent-${record.status}` };
+    const stored = this.subagents.getSubagent({ subagentId: record.id });
+    if (!stored?.result) return { settled: false, reason: "subagent-result-missing" };
+    const mapped = SwarmSubagentExecutor.mapResult(stored.result, { attempt, task: null, created: record });
+    return { settled: true, resultStatus: mapped.resultStatus, receiptId: mapped.receiptId, subagentId: record.id, artifacts: mapped.artifacts, verification: mapped.verification };
+  }
+}
+
+module.exports = { SwarmSubagentExecutor, composeAttemptTask, MAX_TASK_TEXT };

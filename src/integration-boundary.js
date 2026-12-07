@@ -73,6 +73,7 @@ const {
   SubagentTasksAdapter,
   clearSpecialistRuntimeCache,
 } = require("./integration-boundary/agents.js");
+const { SwarmAdapter } = require("./integration-boundary/swarm.js");
 const {
   ExecutionOutcomeAdapter,
   GoalControllerAdapter,
@@ -159,6 +160,15 @@ function createPiIntegrationBoundary(config = {}) {
   const subagentExecutor = topologyOptions.subagentExecutor || new SubagentTopologyExecutor({ service: boundary.subagents.service, cwd: topologyOptions.cwd || config.subagents?.cwd, trace });
   boundary.topologies = new MultiAgentTopologyAdapter({ enabled: enabled && config.topologies?.enabled !== false, storage, sink, trace, memory: boundary.memory, ...(config.topologies || {}), options: { ...topologyOptions, handlerRegistry, subagentExecutor } });
   boundary.tasks = new SubagentTasksAdapter({ enabled: enabled && config.tasks?.enabled === true, cwd: config.tasks?.cwd || config.subagents?.cwd || process.cwd(), storage, topologies: boundary.topologies, subagents: boundary.subagents.service, evidenceStore: new MemoryEvidenceStore(storage), ...(config.tasks || {}) });
+  boundary.swarms = new SwarmAdapter({
+    enabled: enabled && config.swarm?.enabled === true,
+    cwd: config.swarm?.cwd || config.branching?.cwd || process.cwd(),
+    config: config.swarm || null,
+    subagents: boundary.subagents.service,
+    roleRegistry: boundary.topologies.roles,
+    publish: config.swarm?.publish || (() => {}),
+    journalFactory: config.swarm?.journalFactory || null,
+  });
   return boundary;
 }
 
@@ -193,6 +203,7 @@ module.exports = {
   BranchingAdapter,
   SubagentAdapter,
   SubagentTasksAdapter,
+  SwarmAdapter,
   SpecialistToolsAdapter,
   clearSpecialistRuntimeCache,
   MultiAgentTopologyAdapter,
