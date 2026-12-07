@@ -1,0 +1,173 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const {
+  nextActivations,
+  deliveryPacket,
+  runOutcomeCandidate,
+  watchdogFindings,
+  dependencyBlockers,
+  projectedMemberStatus,
+  activeAttempts,
+} = require("../src/swarm-scheduler");
+const { reduceSwarmEvents } = require("../src/swarm-reducer");
+const { DEFAULT_SWARM_LIMITS, SWARM_EVENT_VERSION } = require("../src/swarm-contracts");
+
+const RUN = "swarm_0000000000000002";
+const OPERATOR = { kind: "operator", id: "operator" };
+const SYSTEM = { kind: "system", id: "swarm-runtime" };
+const NOW = Date.parse("2026-01-01T00:30:00.000Z");
+
+function ev(seq, type, payload, actor = OPERATOR) {
+  return {
+    schemaVersion: SWARM_EVENT_VERSION,
+    runId: RUN,
+    seq,
+    eventId: `evt_${seq}`,
+    type,
+    recordedAt: new Date(NOW + seq * 1000).toISOString(),
+    ownerEpoch: 1,
+    actor,
+    idempotencyKey: `key-${seq}`,
+    causationId: null,
+    correlationId: null,
+    payload,
+  };
+}
+
+const limits = { ...DEFAULT_SWARM_LIMITS, maxConcurrentAttempts: 1 };
+
+function stateFor(tasks, extra = []) {
+  const members = [
+    ev(3, "member.registered", { memberId: "member_a", handle: "alpha", roleId: "researcher", brief: "a", groupIds: [] }),
+    ev(4, "member.registered", { memberId: "member_b", handle: "beta", roleId: "reviewer", brief: "b", groupIds: [] }),
+  ];
+  const events = [
+    ev(1, "owner.acquired", { epoch: 1, pid: 1 }),
+    ev(2, "run.created", { task: "task", title: "run", limits, mutation: "read-only", deadlineAt: "2026-01-01T01:00:00.000Z" }),
+    ...members,
+    ev(5, "run.plan_proposed", { revision: 1, title: "Plan", milestones: [{ title: "M", goals: ["g"] }] }),
+    ev(6, "run.plan_approved", { revision: 1 }),
+    ...tasks.map((task, index) => ev(7 + index, "task.assigned", task)),
+    ...extra.map((event, index) => ({
+      ...event,
+      seq: 7 + tasks.length + index,
+      eventId: `evt_x${index}`,
+      idempotencyKey: `key-x${index}`,
+    })),
+  ];
+  return reduceSwarmEvents(events, RUN);
+}
+
+const collectTask = { taskId: "task_collect", revision: 1, ownerMemberId: "member_a", scope: "collect", acceptanceCriteria: ["a"], dependencies: [], expectedArtifacts: [], priority: 5, ownedPaths: [] };
+const reviewTask = { taskId: "task_review", revision: 1, ownerMemberId: "member_b", scope: "review", acceptanceCriteria: ["b"], dependencies: ["task_collect"], expectedArtifacts: [], priority: 1, ownedPaths: [] };
+
+// Dependency readiness gates activation: the dependent member waits.
+const dependent = stateFor([collectTask, reviewTask]);
+const firstWave = nextActivations(dependent, { now: NOW, limits });
+assert.deepEqual(firstWave.activations.map((entry) => entry.memberId), ["member_a"]);
+assert.ok(firstWave.deferred.some((entry) => entry.memberId === "member_b" && entry.reason === "task-not-ready"));
+assert.deepEqual(dependencyBlockers(dependent).map((entry) => entry.taskId), ["task_review"]);
+
+// Concurrency admission admits exactly one attempt per step.
+assert.equal(firstWave.activations.length, 1);
+const twoIndependent = stateFor([collectTask, { ...reviewTask, dependencies: [] }]);
+const limited = nextActivations(twoIndependent, { now: NOW, limits: { ...limits, maxConcurrentAttempts: 1 } });
+assert.equal(limited.activations.length, 1);
+assert.ok(limited.deferred.some((entry) => entry.reason === "concurrency-limit"));
+const wider = nextActivations(twoIndependent, { now: NOW, limits: { ...limits, maxConcurrentAttempts: 2 } });
+assert.deepEqual(wider.activations.map((entry) => entry.memberId).sort(), ["member_a", "member_b"]);
+
+// Stable ordering: priority desc, then readiness seq, then member id.
+const priorityState = stateFor([
+  { ...collectTask, priority: 1 },
+  { ...reviewTask, dependencies: [], priority: 9 },
+]);
+const ordered = nextActivations(priorityState, { now: NOW, limits: { ...limits, maxConcurrentAttempts: 2 } });
+assert.deepEqual(ordered.activations.map((entry) => entry.memberId), ["member_b", "member_a"]);
+
+// Activation budget bounds the batch and reports the reason.
+const budget = nextActivations(twoIndependent, { now: NOW, limits: { ...limits, maxConcurrentAttempts: 2, maxActivations: 1 } });
+assert.equal(budget.activations.length, 1);
+assert.equal(budget.reason, "activation-budget-exhausted");
+
+// An already-active member is never double-activated.
+const activeState = stateFor([collectTask], [
+  ev(9, "attempt.reserved", { attemptId: "attempt_a1", memberId: "member_a", taskId: "task_collect", taskRevision: 1, leaseEpoch: 1 }, SYSTEM),
+]);
+const activePlan = nextActivations(activeState, { now: NOW, limits });
+assert.equal(activePlan.activations.length, 0);
+assert.ok(activePlan.deferred.some((entry) => entry.memberId === "member_a" && entry.reason === "member-active"));
+assert.equal(activeAttempts(activeState).length, 1);
+
+// Deadline expiry stops admission and is reported as quiescent.
+const expired = nextActivations(dependent, { now: Date.parse("2026-01-01T02:00:00.000Z"), limits });
+assert.equal(expired.activations.length, 0);
+assert.equal(expired.quiescent, true);
+assert.equal(expired.reason, "run-deadline-exceeded");
+assert.ok(watchdogFindings(dependent, { now: Date.parse("2026-01-01T02:00:00.000Z"), limits }).some((finding) => finding.code === "deadline-exceeded"));
+
+// A dependency deadlock is quiescent and surfaces an advisory finding, not a spawn.
+const deadlocked = stateFor([
+  { ...collectTask, dependencies: ["task_review"] },
+  { ...reviewTask, dependencies: ["task_collect"] },
+]);
+const deadPlan = nextActivations(deadlocked, { now: NOW, limits });
+assert.equal(deadPlan.activations.length, 0);
+assert.equal(deadPlan.quiescent, true);
+assert.equal(deadPlan.reason, "dependency-deadlock");
+const findings = watchdogFindings(deadlocked, { now: NOW, limits });
+assert.ok(findings.some((finding) => finding.code === "dependency-deadlock"));
+assert.ok(findings.every((finding) => typeof finding.dedupeKey === "string" && finding.dedupeKey.length > 0));
+
+// No work and no posts is quiescent, not an activation.
+const idle = stateFor([collectTask]);
+idle.tasks.task_collect.status = "settled";
+const idlePlan = nextActivations(idle, { now: NOW, limits });
+assert.equal(idlePlan.quiescent, true);
+assert.equal(idlePlan.reason, "all-tasks-settled");
+
+// Delivery packets are bounded by count and are deterministic.
+const posted = stateFor([collectTask, reviewTask], [
+  ev(9, "post.accepted", { postId: "post_1", authorId: "member_a", authorKind: "member", recipientIds: ["member_b"], kind: "evidence", contentRef: "content_1", contentSha256: "sha", bodyChars: 100 }),
+  ev(10, "post.accepted", { postId: "post_2", authorId: "member_a", authorKind: "member", recipientIds: ["member_b"], kind: "question", contentRef: "content_2", contentSha256: "sha", bodyChars: 100 }),
+]);
+const packet = deliveryPacket(posted, "member_b", { ...limits, maxDeliveryPosts: 1, maxDeliveryBytes: 4096 });
+assert.deepEqual(packet.posts.map((post) => post.postId), ["post_1"]);
+assert.equal(packet.truncated, true);
+assert.deepEqual(packet.seqs, [9]);
+
+// Outcome candidates: unverified declared artifacts fail; verified artifacts succeed.
+const outcomeUnverified = stateFor([
+  { ...collectTask, expectedArtifacts: ["evidence_packet"], status: "settled" },
+], [
+  ev(9, "artifact.registered", { artifactId: "artifact_a1", taskId: "task_collect", producerAttemptId: null, type: "evidence_packet", digest: "sha256:a", changedPaths: [], artifact: {} }, SYSTEM),
+]);
+outcomeUnverified.tasks.task_collect.status = "settled";
+const unverifiedOutcome = runOutcomeCandidate(outcomeUnverified);
+assert.equal(unverifiedOutcome.state, "failed");
+assert.equal(unverifiedOutcome.reason, "declared-artifacts-unverified");
+
+const outcomeVerified = stateFor([
+  { ...collectTask, expectedArtifacts: ["evidence_packet"], status: "settled" },
+], [
+  ev(9, "artifact.registered", { artifactId: "artifact_a1", taskId: "task_collect", producerAttemptId: null, type: "evidence_packet", digest: "sha256:a", changedPaths: [], artifact: {} }, SYSTEM),
+  ev(10, "verification.recorded", { verificationId: "verification_a1", candidateDigest: "sha256:a", artifactId: "artifact_a1", taskId: "task_collect", checks: [], outcome: "passed" }, SYSTEM),
+]);
+outcomeVerified.tasks.task_collect.status = "settled";
+const verifiedOutcome = runOutcomeCandidate(outcomeVerified);
+assert.equal(verifiedOutcome.state, "succeeded");
+assert.equal(verifiedOutcome.applied, false, "a read-only run settles without an apply receipt");
+assert.equal(verifiedOutcome.reason, "declared-scope-settled");
+
+// A settled task with a failed member is partial, and unfinished work blocks settlement.
+const partialState = stateFor([collectTask]);
+partialState.tasks.task_collect.status = "settled";
+partialState.members.member_a.status = "failed";
+assert.equal(runOutcomeCandidate(partialState).state, "partial");
+const unfinished = stateFor([collectTask]);
+assert.equal(runOutcomeCandidate(unfinished), null, "unfinished tasks never produce a terminal outcome");
+assert.equal(projectedMemberStatus(dependent, dependent.members.member_b), "waiting", "a member whose only task is blocked projects as waiting");
+assert.equal(projectedMemberStatus(dependent, dependent.members.member_a), "runnable");
+
+console.log("swarm-scheduler tests passed");
