@@ -13,6 +13,8 @@
 const { noopResult } = require("./common.js");
 const { SwarmService } = require("../swarm-runtime");
 const { SwarmSubagentExecutor } = require("../swarm-subagent-executor");
+const { SwarmCandidateBuilder } = require("../swarm-candidate");
+const { SubagentPatchService } = require("../subagent-patches");
 
 const MUTATING_CONTROL_OPERATIONS = Object.freeze(["pause", "resume", "cancel"]);
 
@@ -39,7 +41,11 @@ class SwarmAdapter {
       roleRegistry,
       parentSessionId: "unbound-parent",
       resolveContext: ({ runId }) => this.contexts.get(runId) || null,
+      workspaces: subagents.workspaceManager || null,
     });
+    this.candidateBuilder = new SwarmCandidateBuilder({ cwd, workspaces: subagents.workspaceManager || null });
+    try { this.patchService = new SubagentPatchService({ cwd }); }
+    catch { this.patchService = null; }
     this.service = new SwarmService({
       cwd,
       config,
@@ -48,6 +54,8 @@ class SwarmAdapter {
       publish: (projection) => publish(projection?.runId ?? null, projection),
       journalFactory,
       resolveAttempt: (args) => this.executor.resolveAttempt(args),
+      candidateBuilder: this.candidateBuilder,
+      patchService: this.patchService,
     });
   }
 
@@ -108,6 +116,9 @@ class SwarmAdapter {
   assign(input) { return this.enabled ? this.service.assign(input) : noopResult("swarms.assign"); }
   proposePlan(input) { return this.enabled ? this.service.proposePlan(input) : noopResult("swarms.proposePlan"); }
   approvePlan(input) { return this.enabled ? this.service.approvePlan(input) : noopResult("swarms.approvePlan"); }
+
+  previewCandidate(input = {}) { return this.enabled ? this.service.previewCandidate(input) : noopResult("swarms.previewCandidate"); }
+  applyCandidate(input = {}) { return this.enabled ? this.service.applyCandidate(input) : Promise.resolve(noopResult("swarms.applyCandidate")); }
 
   control(operation, input = {}) {
     if (!this.enabled) return noopResult(`swarms.${operation}`);

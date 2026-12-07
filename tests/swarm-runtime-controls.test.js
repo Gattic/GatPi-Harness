@@ -227,7 +227,7 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   const mutationCwd = tmpFixture("pi-swarm-artifact-");
   const mutation = makeService(mutationCwd).service;
   const mutationRun = mutation.create({ ...baseInput(), defer: true });
-  assert.throws(() => mutation.registerArtifact(mutationRun.runId, { type: "proposed_patch", taskId: "task_collect", artifact: {} }), /isolated candidate pipeline is not released/);
+  assert.throws(() => mutation.registerArtifact(mutationRun.runId, { type: "proposed_patch", taskId: "task_collect", artifact: {} }), /proposed patches are refused outside an admitted mutation run/);
   assert.throws(() => mutation.registerArtifact(mutationRun.runId, { type: "mystery" }), /unsupported swarm artifact type/);
   assert.throws(() => mutation.recordVerification(mutationRun.runId, { outcome: "probably" }), /typed outcome/);
 

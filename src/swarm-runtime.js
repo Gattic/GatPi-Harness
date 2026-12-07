@@ -39,6 +39,7 @@ const {
   isTerminalRunState,
 } = require("./swarm-contracts");
 const { stateDigest, activeAttemptFor } = require("./swarm-reducer");
+const mutation = require("./swarm-mutation");
 const scheduler = require("./swarm-scheduler");
 const channel = require("./swarm-child-channel");
 const { applyRoadmapPlan, reconcileRoadmapPlan } = require("./roadmap-plan-application");
@@ -69,6 +70,8 @@ class SwarmService {
     roadmapReconciler = reconcileRoadmapPlan,
     journalFactory = null,
     resolveAttempt = null,
+    candidateBuilder = null,
+    patchService = null,
     env = process.env,
   } = {}) {
     this.cwd = cwd;
@@ -88,6 +91,8 @@ class SwarmService {
     this.roadmapReconciler = roadmapReconciler;
     this.journalFactory = journalFactory || ((runId) => new SwarmJournal({ cwd, runId }));
     this.resolveAttempt = resolveAttempt;
+    this.candidateBuilder = candidateBuilder;
+    this.patchService = patchService;
     this.runs = new Map();
     this.listeners = new Set();
     this.closed = false;
@@ -195,21 +200,40 @@ class SwarmService {
       if (handles.has(spec.handle)) throw runtimeError("SWARM_HANDLE_DUPLICATE", `duplicate swarm member handle: ${spec.handle}`);
       handles.add(spec.handle);
     }
-    this.assertReadOnlyMembership(memberSpecs);
-    if (options.defer !== true) this.assertExecutor();
-
-    const runId = newSwarmId("swarm");
-    const journal = this.journal(runId);
-    const memberIds = memberSpecs.map((spec) => newSwarmId("member"));
+    const memberIds = memberSpecs.map(() => newSwarmId("member"));
     const memberIdByHandle = new Map(memberSpecs.map((spec, index) => [spec.handle, memberIds[index]]));
-    const taskSpecs = (input.tasks || []).map((taskInput) => validateTaskSpec({ ...taskInput, ownerMemberId: memberIdByHandle.get(String(taskInput.ownerHandle || "").replace(/^@/, "")) || taskInput.ownerMemberId }, { memberIds }));
+    const taskSpecs = (input.tasks || []).map((taskInput) => ({
+      ...validateTaskSpec({ ...taskInput, ownerMemberId: memberIdByHandle.get(String(taskInput.ownerHandle || "").replace(/^@/, "")) || taskInput.ownerMemberId }, { memberIds }),
+      ownerHandle: String(taskInput.ownerHandle || "").replace(/^@/, ""),
+    }));
     const cycles = detectTaskCycles(taskSpecs);
     if (cycles.length) throw runtimeError("SWARM_TASK_CYCLE", `swarm task dependencies contain a cycle: ${cycles.map((cycle) => cycle.join(" -> ")).join("; ")}`);
     for (const spec of taskSpecs) {
       for (const dependency of spec.dependencies) if (!taskSpecs.some((task) => task.taskId === dependency)) throw runtimeError("SWARM_TASK_DEPENDENCY_UNKNOWN", `task ${spec.taskId} depends on an unknown task: ${dependency}`);
     }
+    const mutationMode = input.mutation === "isolated" ? "isolated" : "read-only";
+    if (mutationMode === "isolated") {
+      for (const spec of memberSpecs) {
+        if (this.roleContractFor(spec.roleId).workspacePolicy === "handler-only") throw runtimeError("SWARM_ROLE_NOT_SIDE_CAR", `role ${spec.roleId} is handler-only and cannot join a swarm`);
+      }
+      mutation.assertMutationAdmission({
+        config: this.config,
+        input,
+        members: memberSpecs,
+        tasks: taskSpecs,
+        contractFor: (roleId) => this.roleContractFor(roleId),
+        candidateBuilder: this.candidateBuilder,
+        patchService: this.patchService,
+      });
+    } else {
+      this.assertReadOnlyMembership(memberSpecs);
+    }
+    if (options.defer !== true) this.assertExecutor();
 
-    journal.createManifest({ task, title: String(input.title || task).slice(0, 240), parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, mutation: "read-only", limits });
+    const runId = newSwarmId("swarm");
+    const journal = this.journal(runId);
+
+    journal.createManifest({ task, title: String(input.title || task).slice(0, 240), parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, mutation: mutationMode, limits });
     const ownership = journal.acquireOwner({ reason: "run-create" });
     if (!ownership.owned) throw runtimeError("SWARM_RUN_OWNED", `swarm run could not be created: ${ownership.reason}`);
     const actor = validateActor({ kind: "operator", id: String(input.operatorId || input.parentSessionId || "operator") });
@@ -219,7 +243,7 @@ class SwarmService {
     journal.append({
       type: "run.created",
       actor,
-      payload: { task, title: String(input.title || task).slice(0, 240), limits, mutation: "read-only", parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, deadlineAt },
+      payload: { task, title: String(input.title || task).slice(0, 240), limits, mutation: mutationMode, parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, deadlineAt },
       idempotencyKey: `${runId}:created`,
     });
     memberSpecs.forEach((spec, index) => {
@@ -687,20 +711,45 @@ class SwarmService {
       });
     }
     for (const artifact of normalized.artifacts) this.registerArtifact(runId, { ...artifact, producerAttemptId: attempt.attemptId, taskId: artifact.taskId || attempt.taskId }, journal);
-    if (normalized.verification) this.recordVerification(runId, { ...normalized.verification, verifierAttemptId: attempt.attemptId }, journal);
+    if (normalized.verification) {
+      const settledState = journal.state();
+      const task = attempt.taskId ? settledState.tasks[attempt.taskId] : null;
+      const owner = task ? settledState.members[task.ownerMemberId] : null;
+      const verifier = Boolean(task && owner && (task.expectedArtifacts || []).includes("verification_receipt") && this.roleContractFor(owner.roleId).mutationPolicy === "isolated-only");
+      if (verifier) this.recordCandidateVerification(runId, attempt, task, normalized.verification, journal);
+      else this.recordVerification(runId, { ...normalized.verification, verifierAttemptId: attempt.attemptId }, journal);
+    }
     return normalized;
   }
 
   /**
-   * Register an immutable artifact. This release accepts evidence packets and
-   * verification receipts only: a proposed patch requires the isolated
-   * candidate pipeline, which is not released, so it is refused rather than
-   * stored as if it could be applied.
+   * Register an immutable artifact. A proposed patch is admitted only in an
+   * isolated mutation run and only with the exact baseline, candidate tree and
+   * path ownership captured by the existing workspace service.
    */
   registerArtifact(runId, artifact, journal = this.journal(runId)) {
     if (!artifact || !artifact.type) throw runtimeError("SWARM_ARTIFACT_INVALID", "swarm artifact requires a type");
-    if (artifact.type === "proposed_patch") throw runtimeError("SWARM_MUTATION_NOT_RELEASED", "proposed patches cannot be registered: the isolated candidate pipeline is not released");
-    if (!["evidence_packet", "verification_receipt"].includes(artifact.type)) throw runtimeError("SWARM_ARTIFACT_TYPE_INVALID", `unsupported swarm artifact type: ${artifact.type}`);
+    if (!["proposed_patch", "evidence_packet", "verification_receipt"].includes(artifact.type)) throw runtimeError("SWARM_ARTIFACT_TYPE_INVALID", `unsupported swarm artifact type: ${artifact.type}`);
+    const state = journal.state();
+    if (artifact.type === "proposed_patch") {
+      if (state.run.mutation !== "isolated") throw runtimeError("SWARM_MUTATION_NOT_ADMITTED", "proposed patches are refused outside an admitted mutation run");
+      const task = state.tasks[artifact.taskId];
+      if (!task) throw runtimeError("SWARM_ARTIFACT_TASK_UNKNOWN", `proposed patch names an unknown task: ${artifact.taskId}`);
+      const owner = state.members[task.ownerMemberId];
+      if (!owner || this.roleContractFor(owner.roleId).mutationPolicy !== "proposed-patch") throw runtimeError("SWARM_PATCH_PRODUCER_INVALID", `task ${task.taskId} is not owned by a proposed-patch producer`);
+      const attempt = state.attempts[artifact.producerAttemptId];
+      if (!attempt || attempt.status !== "settled" || attempt.taskId !== task.taskId || attempt.memberId !== task.ownerMemberId) throw runtimeError("SWARM_PATCH_ATTEMPT_INVALID", "a proposed patch must come from the settled attempt that owned its task");
+      const priorPatches = Object.values(state.artifacts).filter((entry) => entry.type === "proposed_patch" && entry.validation !== "superseded" && entry.taskId !== task.taskId);
+      const normalized = mutation.validateProposedPatch({ artifact, task, priorPatches });
+      if (state.candidate && !state.candidate.invalidatedSeq) this.invalidateCandidate(runId, journal, "artifact-registered", { kind: "system", id: "swarm-runtime" });
+      journal.append({
+        type: "artifact.registered",
+        actor: { kind: "system", id: "swarm-runtime" },
+        payload: normalized,
+        idempotencyKey: `${runId}:artifact:${normalized.artifactId}`,
+      });
+      return normalized.artifactId;
+    }
     const digest = artifact.digest || sha256(artifact.artifact || {});
     const artifactId = artifact.artifactId || newSwarmId("artifact");
     journal.append({
@@ -721,6 +770,216 @@ class SwarmService {
       idempotencyKey: `${runId}:artifact:${artifactId}`,
     });
     return artifactId;
+  }
+
+  /** Invalidate the current candidate and require a fresh verifier revision. */
+  invalidateCandidate(runId, journal, reason, actor = { kind: "system", id: "swarm-runtime" }) {
+    const state = journal.state();
+    if (!state.candidate || state.candidate.invalidatedSeq) return null;
+    journal.append({
+      type: "candidate.invalidated",
+      actor: validateActor(actor),
+      payload: { candidateId: state.candidate.candidateId, digest: state.candidate.digest, reason },
+      idempotencyKey: `${runId}:candidate-invalidated:${state.candidate.candidateId}:${reason}:${state.seq}`,
+    });
+    for (const task of Object.values(state.tasks)) {
+      const owner = state.members[task.ownerMemberId];
+      if (!owner || !(task.expectedArtifacts || []).includes("verification_receipt")) continue;
+      if (this.roleContractFor(owner.roleId).mutationPolicy !== "isolated-only") continue;
+      if (task.status !== "settled") continue;
+      journal.append({
+        type: "task.revised",
+        actor: validateActor(actor),
+        payload: {
+          taskId: task.taskId,
+          revision: task.revision + 1,
+          ownerMemberId: task.ownerMemberId,
+          scope: task.scope,
+          acceptanceCriteria: clone(task.acceptanceCriteria),
+          dependencies: clone(task.dependencies),
+          expectedArtifacts: clone(task.expectedArtifacts),
+          priority: task.priority,
+          ownedPaths: clone(task.ownedPaths),
+          correctionOf: task.correctionOf || task.taskId,
+        },
+        idempotencyKey: `${runId}:task:${task.taskId}:${task.revision + 1}`,
+      });
+    }
+    return state.candidate.candidateId;
+  }
+
+  /**
+   * Bind one independent verifier receipt to the exact current candidate.
+   * Missing candidate state, a digest mismatch, empty checks or a verifier that
+   * is also a producer cannot produce a passing receipt.
+   */
+  recordCandidateVerification(runId, attempt, task, verification, journal) {
+    const state = journal.state();
+    const candidate = state.candidate;
+    const rawOutcome = String(verification.outcome || verification.status || "not-run");
+    const mapped = rawOutcome === "passed" ? "passed" : rawOutcome === "failed" ? "failed" : rawOutcome === "not-applicable" ? "not-applicable" : "not-run";
+    const checks = Array.isArray(verification.checks) ? clone(verification.checks).slice(0, 32) : [];
+    const producerMembers = new Set();
+    for (const artifactId of candidate?.artifactIds || []) {
+      const producerAttempt = state.attempts[state.artifacts[artifactId]?.producerAttemptId];
+      if (producerAttempt) producerMembers.add(producerAttempt.memberId);
+    }
+    let outcome = mapped;
+    if (!candidate || candidate.invalidatedSeq) outcome = "not-run";
+    else if (verification.candidateDigest && verification.candidateDigest !== candidate.digest) outcome = "failed";
+    else if (producerMembers.has(attempt.memberId)) outcome = "failed";
+    else if (outcome === "passed" && !checks.length) outcome = "not-run";
+    const candidateDigest = candidate && !candidate.invalidatedSeq ? candidate.digest : null;
+    const artifactId = `artifact_${attempt.attemptId}_verification`;
+    this.registerArtifact(runId, {
+      artifactId,
+      type: "verification_receipt",
+      taskId: task.taskId,
+      digest: sha256({ candidateDigest, outcome, checks }),
+      artifact: { candidateDigest, outcome, checks, verifierHandle: state.members[attempt.memberId]?.handle || null },
+    }, journal);
+    return this.recordVerification(runId, {
+      verificationId: `verification_${attempt.attemptId}`,
+      candidateDigest,
+      policyRevision: this.roleContractFor(state.members[attempt.memberId].roleId).contractVersion || null,
+      artifactId,
+      taskId: task.taskId,
+      checks,
+      outcome,
+      verifierAttemptId: attempt.attemptId,
+    }, journal);
+  }
+
+  /** Tasks owned by a proposed-patch producer in this run. */
+  mutationTasks(state) {
+    return Object.values(state.tasks).filter((task) => {
+      const owner = state.members[task.ownerMemberId];
+      return owner && this.roleContractFor(owner.roleId).mutationPolicy === "proposed-patch";
+    });
+  }
+
+  verifierTasks(state) {
+    return Object.values(state.tasks).filter((task) => {
+      const owner = state.members[task.ownerMemberId];
+      return owner && (task.expectedArtifacts || []).includes("verification_receipt") && this.roleContractFor(owner.roleId).mutationPolicy === "isolated-only";
+    });
+  }
+
+  /** The one current proposed patch for a task, or null when it is missing. */
+  currentPatchFor(state, task) {
+    const current = (task.artifactIds || [])
+      .map((artifactId) => state.artifacts[artifactId])
+      .filter((artifact) => artifact && artifact.type === "proposed_patch" && artifact.validation !== "superseded");
+    return current.sort((left, right) => right.registeredSeq - left.registeredSeq)[0] || null;
+  }
+
+  /**
+   * Build the one integrated candidate from the selected immutable patches.
+   * This is fail-closed: a missing patch, a stale baseline or a builder refusal
+   * blocks the run instead of verifying an incomplete composite.
+   */
+  async buildCandidate(runId) {
+    const journal = this.journal(runId);
+    const state = journal.state();
+    if (state.run.mutation !== "isolated") return null;
+    if (state.candidate && !state.candidate.invalidatedSeq) return state.candidate;
+    const tasks = this.mutationTasks(state);
+    if (!tasks.length) throw runtimeError("SWARM_CANDIDATE_NO_PRODUCERS", "the mutation run declares no producer task");
+    if (tasks.some((task) => task.status !== "settled")) return null;
+    const patches = tasks.map((task) => {
+      const patch = this.currentPatchFor(state, task);
+      if (!patch) throw runtimeError("SWARM_CANDIDATE_PATCH_MISSING", `mutation task ${task.taskId} settled without a current proposed patch`);
+      return patch;
+    });
+    if (!this.candidateBuilder) throw runtimeError("SWARM_CANDIDATE_BUILDER_MISSING", "no integrated candidate builder is configured");
+    const descriptors = patches.map((patch) => ({ artifactId: patch.artifactId, taskId: patch.taskId, revision: patch.revision, baseFingerprint: patch.baseFingerprint, changedPaths: patch.changedPaths, artifact: patch.payload }));
+    const built = await this.candidateBuilder.build({
+      runId,
+      parentSessionId: state.run.parentSessionId,
+      task: state.run.task,
+      artifacts: patches.map((patch) => patch.payload),
+    });
+    const candidate = mutation.validateCandidate({ candidate: built, patches: descriptors });
+    journal.append({
+      type: "candidate.built",
+      actor: { kind: "system", id: "swarm-runtime" },
+      payload: { ...candidate, capture: candidate.capture },
+      idempotencyKey: `${runId}:candidate:${candidate.digest}`,
+    });
+    journal.writeSnapshot();
+    this.emit(runId, { kind: "candidate.built", candidateId: candidate.candidateId, digest: candidate.digest });
+    return journal.state().candidate;
+  }
+
+  /** Preview the verified candidate through the existing patch service, without applying it. */
+  previewCandidate({ runId, candidateDigest = null } = {}) {
+    const state = this.journal(runId).state();
+    const candidate = state.candidate;
+    if (!candidate) throw runtimeError("SWARM_CANDIDATE_MISSING", `run ${runId} has no integrated candidate`);
+    if (candidate.invalidatedSeq) throw runtimeError("SWARM_CANDIDATE_INVALIDATED", `run ${runId} candidate ${candidate.candidateId} is invalidated`);
+    if (candidateDigest && candidateDigest !== candidate.digest) throw runtimeError("SWARM_CANDIDATE_STALE", "the requested candidate digest is not the current candidate");
+    if (!this.patchService) throw runtimeError("SWARM_APPLY_SERVICE_MISSING", "the verified patch service is unavailable");
+    return this.patchService.preview(candidate.capture);
+  }
+
+  /**
+   * Apply a verified candidate only on explicit operator confirmation. The
+   * existing patch service revalidates the exact digest, parent fingerprint and
+   * candidate tree, and owns rollback on a failed post-apply check.
+   */
+  async applyCandidate({ runId, candidateDigest, explicit = false, confirmation = null, actor = { kind: "operator", id: "operator" } } = {}) {
+    const journal = this.ownedJournal(runId);
+    const state = journal.state();
+    if (state.run.mutation !== "isolated") throw runtimeError("SWARM_NOT_A_MUTATION_RUN", `run ${runId} is not a mutation run`);
+    if (explicit !== true) throw runtimeError("SWARM_APPLY_EXPLICIT_REQUIRED", "applying a candidate requires an explicit operator action");
+    if (confirmation !== runId) throw runtimeError("SWARM_APPLY_CONFIRMATION_REQUIRED", `confirmation must name the exact run id ${runId}`);
+    if (state.run.state !== "succeeded") throw runtimeError("SWARM_APPLY_NOT_READY", `run ${runId} is ${state.run.state}; only a verified proposal can be applied`);
+    const candidate = state.candidate;
+    if (!candidate) throw runtimeError("SWARM_CANDIDATE_MISSING", `run ${runId} has no integrated candidate`);
+    if (candidate.invalidatedSeq) throw runtimeError("SWARM_CANDIDATE_INVALIDATED", "the integrated candidate is invalidated; a fresh candidate and verification are required");
+    if (candidateDigest !== candidate.digest) throw runtimeError("SWARM_CANDIDATE_STALE", "the candidate digest does not match the current candidate");
+    const verification = scheduler.candidateVerification(state);
+    if (!verification) throw runtimeError("SWARM_CANDIDATE_UNVERIFIED", "the current candidate has no passing independent verification");
+    if (!this.patchService) throw runtimeError("SWARM_APPLY_SERVICE_MISSING", "the verified patch service is unavailable");
+    const evidence = { candidateDigest: candidate.digest, verificationId: verification.verificationId, checks: clone(verification.checks) };
+    let preview;
+    let result;
+    try {
+      preview = this.patchService.preview(candidate.capture);
+      result = await this.patchService.apply(preview, { explicit: true, verify: async () => ({ status: "passed", evidence: [evidence] }) });
+    } catch (error) {
+      const code = String(error?.code || "APPLICATION_FAILED");
+      const outcome = code === "SUBAGENT_PATCH_STALE_PARENT" ? "stale" : code === "SUBAGENT_PATCH_ROLLBACK_CONFLICT" ? "reconciliation-required" : "rolled-back";
+      journal.append({
+        type: "application.recorded",
+        actor: validateActor(actor),
+        payload: { outcome, applied: false, candidateDigest: candidate.digest, patchHash: candidate.patchHash, changedPaths: clone(candidate.changedPaths), verificationId: verification.verificationId, previewId: preview?.id || null, error: code, recoveryFile: error?.details?.recoveryFile || null },
+        idempotencyKey: `${runId}:application:${candidate.digest}:${outcome}`,
+      });
+      journal.writeSnapshot();
+      this.emit(runId, { kind: "application.recorded", outcome });
+      throw error;
+    }
+    const receipt = {
+      outcome: "applied",
+      applied: true,
+      candidateDigest: candidate.digest,
+      patchHash: candidate.patchHash,
+      changedPaths: clone(candidate.changedPaths),
+      verificationId: verification.verificationId,
+      previewId: preview.id,
+      recoveryFile: result.recoveryFile || null,
+      appliedAt: result.appliedAt || nowIso(),
+    };
+    journal.append({
+      type: "application.recorded",
+      actor: validateActor(actor),
+      payload: receipt,
+      idempotencyKey: `${runId}:application:${candidate.digest}:applied`,
+    });
+    journal.writeSnapshot();
+    this.emit(runId, { kind: "application.recorded", outcome: "applied" });
+    return receipt;
   }
 
   recordVerification(runId, verification, journal = this.journal(runId)) {
@@ -793,6 +1052,22 @@ class SwarmService {
       if (outcome) {
         const settledState = await this.settleRun(runId, outcome);
         return { terminal: true, state: settledState, launched, reason: outcome.state };
+      }
+      if (state.run.mutation === "isolated" && (!state.candidate || state.candidate.invalidatedSeq)) {
+        try {
+          const candidate = await this.buildCandidate(runId);
+          if (candidate) continue;
+        } catch (error) {
+          journal.append({
+            type: "run.blocked",
+            actor: { kind: "system", id: "swarm-runtime" },
+            payload: { reason: error?.code || "candidate-build-failed", detail: String(error?.message || error).slice(0, 400) },
+            idempotencyKey: `${runId}:blocked:candidate:${state.seq}`,
+          });
+          journal.writeSnapshot();
+          this.emit(runId, { kind: "run.blocked", reason: error?.code || "candidate-build-failed" });
+          return { terminal: false, blocked: true, reason: "run-blocked", code: error?.code || "candidate-build-failed", state: journal.state() };
+        }
       }
       const plan = scheduler.nextActivations(state, { now: this.clock(), limits: state.run.limits || DEFAULT_SWARM_LIMITS });
       if (plan.reason === "run-deadline-exceeded") {
@@ -879,7 +1154,7 @@ class SwarmService {
       type: "run.settled",
       actor: { kind: "system", id: "swarm-runtime" },
       payload: { state: outcome.state, reason: outcome.reason, applied: outcome.applied === true, unverified: clone(outcome.unverified || []), roadmapReconciliation },
-      idempotencyKey: `${runId}:settled`,
+      idempotencyKey: `${runId}:settled:${state.seq}`,
     });
     journal.writeSnapshot();
     this.emit(runId);
@@ -1011,7 +1286,10 @@ class SwarmService {
   requestCorrection({ runId, taskId, artifactId = null, note, actor = { kind: "operator", id: "operator" } } = {}) {
     const journal = this.ownedJournal(runId);
     const state = journal.state();
-    if (isTerminalRunState(state.run.state)) throw runtimeError("SWARM_RUN_TERMINAL", `run ${runId} is ${state.run.state}; a settled run cannot be corrected`);
+    if (isTerminalRunState(state.run.state)) {
+      if (!(state.run.state === "succeeded" && state.run.mutation === "isolated" && state.run.applyReceipt?.applied !== true)) throw runtimeError("SWARM_RUN_TERMINAL", `run ${runId} is ${state.run.state}; a settled run cannot be corrected`);
+      journal.append({ type: "run.reopened", actor: validateActor(actor), payload: { reason: "correction-requested" }, idempotencyKey: `${runId}:reopened:${state.seq}` });
+    }
     const task = state.tasks[taskId];
     if (!task) throw runtimeError("SWARM_TASK_UNKNOWN", `run ${runId} has no task ${taskId}`);
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
@@ -1024,6 +1302,7 @@ class SwarmService {
       return { blocked: true, reason: "correction-cap-exceeded", projection: this.projection(runId) };
     }
     const body = validatePostText(note || "Correction requested for the referenced artifact revision.", { maxPostChars: limits.maxPostChars });
+    if (state.candidate && !state.candidate.invalidatedSeq) this.invalidateCandidate(runId, journal, "correction-requested", actor);
     const nextRevision = task.revision + 1;
     journal.append({
       type: "task.revised",
@@ -1046,6 +1325,7 @@ class SwarmService {
     const invalidated = [];
     for (const verification of Object.values(state.verifications)) {
       if (verification.invalidatedSeq) continue;
+      if (state.candidate && verification.candidateDigest === state.candidate.digest) continue;
       if (artifactId && verification.artifactId !== artifactId) continue;
       journal.append({ type: "verification.invalidated", actor: validateActor(actor), payload: { verificationId: verification.verificationId, reason: "correction-requested" }, idempotencyKey: `${runId}:verification-invalidated:${verification.verificationId}` });
       invalidated.push(verification.verificationId);

@@ -16,6 +16,7 @@ const { SwarmService } = require("../../src/swarm-runtime");
 const { DEFAULT_SWARM_LIMITS } = require("../../src/swarm-contracts");
 
 const READ_ONLY_ROLES = Object.freeze(["planner", "researcher", "reviewer", "evidence-auditor", "worker"]);
+const MUTATION_ROLES = Object.freeze(["coder", "patch-reviewer", "researcher"]);
 
 function roleRegistry(roleIds = READ_ONLY_ROLES) {
   const contracts = new Map(DEFAULT_ROLE_CONTRACTS.map((contract) => [contract.roleId, contract]));
@@ -102,7 +103,7 @@ function swarmConfig(overrides = {}) {
   return { enabled: true, mutation: "read-only", limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) }, ...overrides, limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) } };
 }
 
-function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}, roadmap = null, clock = () => Date.now(), executor = null } = {}) {
+function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}, roadmap = null, clock = () => Date.now(), executor = null, candidateBuilder = null, patchService = null } = {}) {
   const stub = roadmap || roadmapStub();
   const service = new SwarmService({
     cwd,
@@ -113,6 +114,8 @@ function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}
     publish: () => {},
     roadmapApplier: stub.applier,
     roadmapReconciler: stub.reconciler,
+    candidateBuilder,
+    patchService,
   });
   return { service, executor: service.executor, roadmap: stub };
 }
@@ -133,4 +136,4 @@ function baseInput(overrides = {}) {
   };
 }
 
-module.exports = { READ_ONLY_ROLES, roleRegistry, fakeExecutor, roadmapStub, makeService, baseInput, swarmConfig, SwarmJournal };
+module.exports = { READ_ONLY_ROLES, MUTATION_ROLES, roleRegistry, fakeExecutor, roadmapStub, makeService, baseInput, swarmConfig, SwarmJournal };

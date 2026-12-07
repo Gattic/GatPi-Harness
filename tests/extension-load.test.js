@@ -1062,7 +1062,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
   }
   assert.deepEqual(failures, [], `extensions failed to load/register:\n${failures.join("\n")}`);
   const parentToolCount = new Set(fleetToolNames).size;
-  assert.equal(parentToolCount, 66, "the exact default fleet includes default-on native CodeMode, the optional-tool activation control, project_scope, specialist controls, two queue tools, and the sectioned-write append tool");
+  assert.equal(parentToolCount, 67, "the exact default fleet includes default-on native CodeMode, the optional-tool activation control, project_scope, specialist controls, two queue tools, the sectioned-write append tool and the swarm coordinator tool");
   assert(fleetToolNames.includes("codemode"));
   assert(fleetToolNames.includes("activate_tools"));
   assert(fleetToolNames.includes("project_scope"));

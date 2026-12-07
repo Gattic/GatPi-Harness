@@ -54,6 +54,7 @@ function emptyState(runId) {
     posts: [],
     attempts: {},
     artifacts: {},
+    candidate: null,
     verifications: {},
     applications: [],
     alerts: [],
@@ -411,8 +412,62 @@ function applyRunSettled(state, event) {
   }
 }
 
+function invalidateCandidate(state, event, reason) {
+  if (!state.candidate || state.candidate.invalidatedSeq) return;
+  state.candidate.invalidatedSeq = event.seq;
+  state.candidate.invalidatedReason = reason;
+  for (const verification of Object.values(state.verifications)) {
+    if (verification.invalidatedSeq) continue;
+    if (verification.candidateDigest !== state.candidate.digest) continue;
+    verification.invalidatedSeq = event.seq;
+    verification.invalidatedReason = reason;
+  }
+}
+
+function applyCandidateBuilt(state, event) {
+  const payload = event.payload;
+  if (!payload.digest || !/^[a-f0-9]{64}$/.test(payload.digest)) return anomaly(state, event, "candidate-digest-invalid", payload.digest);
+  if (state.candidate && !state.candidate.invalidatedSeq) invalidateCandidate(state, event, "candidate-superseded");
+  for (const verification of Object.values(state.verifications)) {
+    if (verification.invalidatedSeq) continue;
+    if (verification.candidateDigest && verification.candidateDigest !== payload.digest) {
+      verification.invalidatedSeq = event.seq;
+      verification.invalidatedReason = "candidate-superseded";
+    }
+  }
+  state.candidate = {
+    candidateId: payload.candidateId,
+    digest: payload.digest,
+    patchHash: payload.patchHash,
+    patchBytes: payload.patchBytes,
+    patchFile: payload.patchFile,
+    changedPaths: clone(payload.changedPaths || []),
+    baseFingerprint: payload.baseFingerprint,
+    parentRevision: payload.parentRevision,
+    parentStatusFingerprint: clone(payload.parentStatusFingerprint || null),
+    candidateFileHash: payload.candidateFileHash,
+    workspacePath: payload.workspacePath || null,
+    workspaceCwd: payload.workspaceCwd || null,
+    subagentId: payload.subagentId || null,
+    artifactIds: clone(payload.artifactIds || []),
+    builtSeq: event.seq,
+    invalidatedSeq: null,
+    invalidatedReason: null,
+    verifiedSeq: null,
+    verifiedVerificationId: null,
+    capture: clone(payload.capture || {}),
+  };
+}
+
+function applyCandidateInvalidated(state, event) {
+  if (!state.candidate) return anomaly(state, event, "candidate-unknown", event.payload.candidateId);
+  if (state.candidate.candidateId !== event.payload.candidateId) return anomaly(state, event, "candidate-id-mismatch", event.payload.candidateId);
+  invalidateCandidate(state, event, event.payload.reason || "invalidated");
+}
+
 function applyArtifactRegistered(state, event) {
   const payload = event.payload;
+  if (payload.type === "proposed_patch" && state.candidate && !state.candidate.invalidatedSeq) invalidateCandidate(state, event, "artifact-registered");
   if (state.artifacts[payload.artifactId]) return anomaly(state, event, "artifact-id-reused", payload.artifactId);
   state.artifacts[payload.artifactId] = {
     artifactId: payload.artifactId,
@@ -437,6 +492,10 @@ function applyArtifactRegistered(state, event) {
 
 function applyVerificationRecorded(state, event) {
   const payload = event.payload;
+  if (state.candidate && payload.candidateDigest === state.candidate.digest && !state.candidate.invalidatedSeq) {
+    state.candidate.verifiedSeq = event.seq;
+    state.candidate.verifiedVerificationId = payload.verificationId;
+  }
   state.verifications[payload.verificationId] = {
     verificationId: payload.verificationId,
     candidateDigest: payload.candidateDigest || null,
@@ -462,6 +521,10 @@ function applyVerificationInvalidated(state, event) {
   if (verification.invalidatedSeq) return anomaly(state, event, "verification-already-invalidated", payload.verificationId);
   verification.invalidatedSeq = event.seq;
   verification.invalidatedReason = payload.reason || "invalidated";
+  if (state.candidate?.verifiedVerificationId === payload.verificationId) {
+    state.candidate.verifiedSeq = null;
+    state.candidate.verifiedVerificationId = null;
+  }
 }
 
 function applyEvent(state, event) {
@@ -476,7 +539,7 @@ function applyEvent(state, event) {
   if (event.ownerEpoch < state.ownerEpoch) return anomaly(state, event, "stale-owner-epoch", `${event.ownerEpoch} < ${state.ownerEpoch}`);
   state.ownerEpoch = Math.max(state.ownerEpoch, event.ownerEpoch);
   state.seq = Math.max(state.seq, event.seq);
-  if (TERMINAL_RUN_STATES.includes(runState) && !["owner.acquired", "owner.released", "run.recovered", "application.recorded"].includes(event.type)) {
+  if (TERMINAL_RUN_STATES.includes(runState) && !["owner.acquired", "owner.released", "run.recovered", "run.reopened", "application.recorded"].includes(event.type)) {
     return anomaly(state, event, "terminal-run-immutable", runState);
   }
   switch (event.type) {
@@ -527,6 +590,17 @@ function applyEvent(state, event) {
       return;
     case "run.settled":
       return applyRunSettled(state, event);
+    case "run.reopened": {
+      if (!TERMINAL_RUN_STATES.includes(runState) || runState !== "succeeded" || state.run.mutation !== "isolated" || state.run.applyReceipt?.applied === true) return anomaly(state, event, "reopen-not-applicable", runState);
+      state.run.state = "running";
+      state.run.settledAt = null;
+      state.run.terminalReason = null;
+      for (const member of Object.values(state.members)) {
+        if (member.status === "waiting" && !member.attemptId) member.status = "runnable";
+        if (String(member.statusReason || "").startsWith("run-")) member.statusReason = "run-reopened";
+      }
+      return;
+    }
     case "run.recovered":
       state.run.recovery = {
         seq: event.seq,
@@ -590,6 +664,10 @@ function applyEvent(state, event) {
       return applyAttemptReconciled(state, event);
     case "artifact.registered":
       return applyArtifactRegistered(state, event);
+    case "candidate.built":
+      return applyCandidateBuilt(state, event);
+    case "candidate.invalidated":
+      return applyCandidateInvalidated(state, event);
     case "artifact.superseded": {
       const artifact = state.artifacts[event.payload.artifactId];
       if (!artifact) return anomaly(state, event, "artifact-unknown", event.payload.artifactId);
@@ -641,6 +719,7 @@ function stateDigest(state) {
     posts: state.posts,
     attempts: state.attempts,
     artifacts: state.artifacts,
+    candidate: state.candidate,
     verifications: state.verifications,
     applications: state.applications,
     alerts: state.alerts,

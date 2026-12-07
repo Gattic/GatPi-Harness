@@ -3,13 +3,13 @@
 Generated from portfolio schema 4.
 
 - Extensions: 54
-- Tool decisions: 72
-- Default active model tools: 67 -> 66 (reduction 1)
+- Tool decisions: 76
+- Default active model tools: 68 -> 67 (reduction 1)
 - Observation: 0.48 days / 30 required (insufficient-data; source=classified-interactive-audit-unavailable)
 - Measured adoption/opportunity records: 0/0
 - Lifecycle authority: no-go-deferred
 - Reconciled: true
-- Decisions: keep=64, keep-child-only=5, keep-explicit=1, experimental-command-only=1, keep-observation-pending=1
+- Decisions: keep=65, keep-child-only=8, keep-explicit=1, experimental-command-only=1, keep-observation-pending=1
 
 ## Records
 

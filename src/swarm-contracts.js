@@ -88,6 +88,9 @@ const CONTINUITY_MODES = Object.freeze(["linked-continuation", "context-packet"]
 const ARTIFACT_TYPES = Object.freeze(["proposed_patch", "evidence_packet", "verification_receipt"]);
 const ARTIFACT_VALIDATION_STATES = Object.freeze(["unverified", "verified", "rejected", "superseded"]);
 
+/** Mutation is opt-in twice: the environment admits it and the run asks for it. */
+const MUTATION_MODES = Object.freeze(["read-only", "isolated"]);
+
 const EVENT_TYPES = Object.freeze([
   "run.created",
   "run.plan_proposed",
@@ -98,6 +101,7 @@ const EVENT_TYPES = Object.freeze([
   "run.cancel_requested",
   "run.settled",
   "run.recovered",
+  "run.reopened",
   "member.registered",
   "member.retired",
   "member.profile_changed",
@@ -113,6 +117,8 @@ const EVENT_TYPES = Object.freeze([
   "attempt.reconciled",
   "artifact.registered",
   "artifact.superseded",
+  "candidate.built",
+  "candidate.invalidated",
   "verification.recorded",
   "verification.invalidated",
   "budget.blocked",
@@ -488,6 +494,7 @@ module.exports = {
   CONTINUITY_MODES,
   ARTIFACT_TYPES,
   ARTIFACT_VALIDATION_STATES,
+  MUTATION_MODES,
   EVENT_TYPES,
   ACTOR_KINDS,
   SwarmContractError,

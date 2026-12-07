@@ -1,6 +1,6 @@
 # ADR: Native event-driven swarm orchestration
 
-Status: accepted for the first read-only release.
+Status: accepted for the read-only release and the governed mutation extension.
 Scope: GatPi-Harness `.worktrees/swarm-orchestration`, GatPi-Fleet `.worktrees/swarm-projection`.
 
 ## Context
@@ -38,9 +38,13 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    directory; the child writes typed posts/yields into `inbound/` and reads its bounded activation
    packet from `delivered/`. The parent re-validates every inbound record against the attempt it
    launched. Children never touch the journal or coordinator tools.
-6. **First release is read-only.** Mutating members, proposed patches and apply receipts are refused
-   until isolated candidate verification and explicit operator apply exist. Auto-routing stays
-   default `off`; creating a run is an explicit `/swarm` operator action.
+6. **Read-only is the default; mutation is opt-in twice and fail-closed.** A mutation run requires
+   `PI_SWARM_MUTATION=isolated` and an explicit `mutation: "isolated"` run input, an approved plan,
+   an applied parent roadmap plan, disjoint producer-owned paths, isolated proposed-patch roles and
+   an independent isolated-only verifier. The parent stays unchanged until a separate explicit
+   `/swarm apply <run-id> <candidate-digest>` confirmation; apply uses the existing verified patch
+   service and its rollback. Auto-routing stays default `off`; creating a run is an explicit
+   `/swarm` operator action.
 7. **Extensions reach swarm internals only through the boundary.** `SwarmAdapter` is the single
    allowlisted surface; it binds one durable service per boundary to the existing subagent service
    and role registry and stores the per-run parent session/launch context.
@@ -60,7 +64,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 | Child mailbox protocol | `src/swarm-child-channel.js` |
 | Read-only projections and pagination | `src/swarm-projection.js` |
 | Durable run service | `src/swarm-runtime.js` |
-| Subagent-backed attempts | `src/swarm-subagent-executor.js` |
+| Subagent-backed attempts and candidate seeding | `src/swarm-subagent-executor.js` |
+| Mutation admission, ownership and patch validation | `src/swarm-mutation.js` |
+| Integrated composite candidate | `src/swarm-candidate.js` |
 | Boundary surface | `src/integration-boundary/swarm.js`, `boundary.swarms` |
 | Extension commands/tools/publisher | `.pi/extensions/reasoning-runtime/index.ts` |
 | Child tools | `extensions/role-sidecar/index.ts` |
@@ -69,8 +75,11 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 
 - `boundary.swarms` uses the adapter's operation names rather than the illustrative `boundary.swarms`
   method list; behavior and validation are equivalent.
-- The first release has no `/swarm apply` and no model-callable apply. The handoff allows deferring it
-  until isolated candidate verification exists; refusing is the fail-closed behavior.
+- Apply is operator-only (`/swarm apply`); it is never a model-callable tool. Mutation creation is
+  also operator-only (`/swarm mutation <task> --paths ...`); models can inspect the candidate but
+  cannot create or apply it.
+- Mutation tasks must be independent in this release: a producer task with dependencies is refused
+  because dependent candidate materialization is not released.
 - `/swarm <task>` creates a bounded default researcher+worker run because a coordinator role is
   `handler-only` and cannot launch as a sidecar. Operators can create custom runs through the service
   and typed plan/assign operations.
@@ -82,33 +91,32 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 ## Open blockers and unrun gates
 
 - ESLint is unavailable offline (`npm install --offline` not run), so lint is unverified.
-- Fleet projection work is not started in this ADR's checkpoint; it is tracked separately.
 - Real-provider execution is intentionally unrun: provider-free fixtures plus an offline real-RPC
   child exercise the executor without quota or network dependence.
-- M3 mutation gates, M5 authenticated Fleet control and M6 remote placement remain deferred by design.
+- M5 authenticated Fleet control and M6 remote placement remain deferred by design.
 
 ## Verification evidence
 
 `tests/swarm-contracts.test.js`, `tests/swarm-reducer.test.js`, `tests/swarm-scheduler.test.js`,
 `tests/swarm-journal.test.js`, `tests/swarm-child-channel.test.js`, `tests/swarm-runtime.test.js`,
 `tests/swarm-runtime-controls.test.js`, `tests/swarm-subagent-executor.test.js` (fake adapter plus
-offline real-RPC end-to-end through `SubagentService`) and `tests/swarm-adapter.test.js` pass.
+offline real-RPC end-to-end through `SubagentService`), `tests/swarm-mutation.test.js` (admission,
+artifact ownership, candidate verification, correction invalidation, stale/rollback apply and
+negative controls), `tests/swarm-candidate.test.js` (real isolated workspace composite build over a
+dirty baseline with rollback) and `tests/swarm-adapter.test.js` pass.
 `node scripts/check-types.mjs` passes, and the extension import policy accepts the two child-channel
 surfaces.
 
-## Fleet projection checkpoint (blocked)
+## Fleet projection checkpoint
 
-Fleet work lives in `/home/robert/GatPi-Fleet/.worktrees/swarm-projection` (`feat/swarm-projection`),
-which is outside this session's approved project scope. Two additive, typechecking changes were made
-before the write policy refused the dashboard page:
+Fleet work lives in `/home/robert/GatPi-Fleet/.worktrees/swarm-projection` (`feat/swarm-projection`)
+and is committed as `ff40eb4` (`feat(swarm): project read-only swarm runs in Fleet`).
 
 - `src/protocol/index.ts`: `SWARM_SNAPSHOT_VERSION`, service/run/member/task/attempt/artifact/
   verification/alert/post DTOs, `SwarmSnapshot`, `SWARM_SERVICE_EVENT`, `SWARM_CHANGED_EVENT`, and an
   optional `SessionState.swarm`.
-- `src/bridge/index.ts`: bounded validation and subscription for the service and changed events.
-
-`tsc -p tsconfig.json --noEmit` passes for those files. Still missing and unrun: the dashboard swarm
-page, offline Fleet fixtures, Fleet bridge/dashboard tests, and stale/unsupported UI assertions. The
-write tool refused `src/dashboard/ui/views/swarm.ts` with reason `write-like path outside repo`, so
-Fleet completion requires a GatPi-Fleet-scoped session or an explicit project-scope grant. This is the
-exact blocker for roadmap M4; no Fleet test result is claimed.
+- `src/bridge/index.ts`: bounded validation and subscription for the service and changed events;
+  malformed frames are ignored and `null` clears the projection.
+- `src/dashboard/ui/views/swarm.ts`: read-only run list/detail with live, stale, disabled,
+  unsupported and empty states; bodies are withheld.
+- Offline fixtures and bridge/dashboard tests pass (`npm test`: 388 passed, 0 failed).

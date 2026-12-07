@@ -172,6 +172,13 @@ function dependencyBlockers(state) {
  * verification; a run whose declared scope was verified but not applied stays
  * `succeeded` with `applied: false`, and the projection says so.
  */
+function candidateVerification(state) {
+  if (!state.candidate || state.candidate.invalidatedSeq) return null;
+  return Object.values(state.verifications)
+    .filter((verification) => verification.candidateDigest === state.candidate.digest && !verification.invalidatedSeq && verification.outcome === "passed")
+    .sort((left, right) => right.recordedSeq - left.recordedSeq)[0] || null;
+}
+
 function runOutcomeCandidate(state) {
   if (activeAttempts(state).length) return null;
   const unfinished = unfinishedTasks(state);
@@ -179,6 +186,14 @@ function runOutcomeCandidate(state) {
   const tasks = Object.values(state.tasks);
   if (!tasks.length) return { state: "failed", reason: "no-tasks-assigned" };
   const failedMembers = Object.values(state.members).filter((member) => member.status === "failed");
+  const applied = Boolean(state.run.applyReceipt?.applied);
+  if (state.run.mutation === "isolated") {
+    if (!state.candidate) return { state: "failed", reason: "candidate-missing", applied };
+    if (state.candidate.invalidatedSeq) return { state: "failed", reason: "candidate-invalidated", applied };
+    if (!candidateVerification(state)) return { state: "failed", reason: "candidate-unverified", applied };
+    if (failedMembers.length) return { state: "partial", reason: "member-failed", members: failedMembers.map((member) => member.memberId), applied };
+    return { state: "succeeded", reason: "verified-proposal-not-applied", candidateDigest: state.candidate.digest, applied };
+  }
   const tasksWithArtifacts = tasks.filter((task) => (task.expectedArtifacts || []).length);
   const unverified = [];
   for (const task of tasksWithArtifacts) {
@@ -188,7 +203,6 @@ function runOutcomeCandidate(state) {
     if (!current.length) unverified.push({ taskId: task.taskId, reason: "missing-artifact" });
     else if (!current.some((artifact) => artifact.validation === "verified")) unverified.push({ taskId: task.taskId, reason: "artifact-unverified" });
   }
-  const applied = Boolean(state.run.applyReceipt?.applied);
   if (unverified.length) return { state: "failed", reason: "declared-artifacts-unverified", unverified, applied };
   if (failedMembers.length) return { state: "partial", reason: "member-failed", members: failedMembers.map((member) => member.memberId), applied };
   return { state: "succeeded", reason: "declared-scope-settled", applied };
@@ -255,6 +269,7 @@ module.exports = {
   nextActivations,
   unfinishedTasks,
   dependencyBlockers,
+  candidateVerification,
   runOutcomeCandidate,
   waitingMembers,
   watchdogFindings,

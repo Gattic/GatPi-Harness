@@ -11,6 +11,7 @@
  * launcher forwards only for that prefix.
  */
 
+const path = require("node:path");
 const channel = require("./swarm-child-channel");
 const { sanitizePostText, clone } = require("./swarm-contracts");
 
@@ -22,7 +23,7 @@ function clip(value, max) {
 }
 
 /** Deterministic task text: run scope, member brief, one task revision, bounded inbox. */
-function composeAttemptTask({ runId, state, member, task, packet, limits }) {
+function composeAttemptTask({ runId, state, member, task, packet, limits, candidate = null }) {
   const lines = [
     `Swarm run ${runId} — you are @${member.handle} (role ${member.roleId}).`,
     `Run task: ${clip(state.run.task, 1200)}`,
@@ -48,8 +49,17 @@ function composeAttemptTask({ runId, state, member, task, packet, limits }) {
   lines.push(
     "Collaboration: use swarm_post to message another member, swarm_inbox to read this activation's bounded delivery packet, and swarm_yield to declare how the activation ended.",
     `Limits: at most ${limits.maxPostChars} characters per post; ${packet.correctionsRemaining} correction round(s) remain for this task.`,
-    "You may not modify the repository in this run: this is a read-only swarm. Register evidence through your typed role submission instead of editing files.",
   );
+  if (state.run.mutation === "isolated" && member.roleId !== "patch-reviewer") {
+    lines.push("Mutation: work only inside your leased isolated Git workspace and leave the parent working tree untouched. Your changed files become one immutable proposed patch; never claim the parent was changed or apply it yourself.");
+  } else if (state.run.mutation === "isolated") {
+    lines.push("Mutation: the parent working tree is unchanged. You are the independent verifier for one integrated candidate; inspect only that candidate and report an exact passed/failed verdict with checks.");
+  } else {
+    lines.push("You may not modify the repository in this run: this is a read-only swarm. Register evidence through your typed role submission instead of editing files.");
+  }
+  if (candidate) {
+    lines.push(`Integrated candidate ${candidate.digest} (${candidate.changedPaths.length} changed paths, patch ${candidate.patchHash}). Verify this exact candidate digest and report checks; a different digest cannot be accepted.`);
+  }
   return clip(lines.join("\n"), MAX_TASK_TEXT);
 }
 
@@ -61,6 +71,7 @@ class SwarmSubagentExecutor {
     parentBranchId = null,
     launchContext = {},
     resolveContext = null,
+    workspaces = null,
     maxTaskText = MAX_TASK_TEXT,
   } = {}) {
     if (!subagents || typeof subagents.createSubagent !== "function" || typeof subagents.launchSubagent !== "function") {
@@ -74,13 +85,14 @@ class SwarmSubagentExecutor {
     this.parentBranchId = parentBranchId;
     this.launchContext = launchContext;
     this.resolveContext = resolveContext;
+    this.workspaces = workspaces;
     this.maxTaskText = maxTaskText;
     this.attemptSubagents = new Map();
     this.subagentAttempts = new Map();
   }
 
   /** Map a subagent result envelope onto a swarm settlement. */
-  static mapResult(result, { attempt, task, created }) {
+  static mapResult(result, { attempt, task, created, capture = null }) {
     const status = String(result?.status || "");
     const resultStatus = status === "succeeded" ? "succeeded" : status === "cancelled" ? "cancelled" : status === "timed_out" ? "timed_out" : "failed";
     const submission = result?.submission && typeof result.submission === "object" ? result.submission : null;
@@ -97,12 +109,38 @@ class SwarmSubagentExecutor {
         },
       });
     }
-    const verification = submission?.verification && typeof submission.verification === "object"
+    if (capture && (task?.expectedArtifacts || []).includes("proposed_patch")) {
+      artifacts.push({
+        artifactId: `artifact_${attempt.attemptId}_patch`,
+        type: "proposed_patch",
+        taskId: task?.taskId || null,
+        revision: task?.revision || 1,
+        baseFingerprint: capture.parentStatusFingerprint?.statusHash || null,
+        changedPaths: capture.changedPaths.map((entry) => ({ path: entry.path, beforeHash: entry.beforeHash, afterHash: entry.afterHash })),
+        artifact: {
+          patchHash: capture.patchHash,
+          patchBytes: capture.patchBytes,
+          patchFile: capture.patchFile,
+          candidateFileHash: capture.candidateFileHash,
+          parentRevision: capture.parentRevision,
+          parentStatusFingerprint: clone(capture.parentStatusFingerprint),
+          workspacePath: capture.workspacePath,
+          workspaceCwd: capture.workspaceCwd,
+          subagentId: capture.subagentId,
+          changedPaths: capture.changedPaths.map((entry) => ({ path: entry.path, beforeHash: entry.beforeHash, afterHash: entry.afterHash, bytes: entry.bytes, type: entry.type })),
+        },
+      });
+    }
+    const rawVerification = submission?.verification && typeof submission.verification === "object" ? submission.verification : null;
+    const verificationStatus = String(rawVerification?.status || rawVerification?.outcome || "unchecked");
+    const outcome = verificationStatus === "passed" ? "passed" : verificationStatus === "failed" ? "failed" : verificationStatus === "not-applicable" ? "not-applicable" : "not-run";
+    const verification = rawVerification
       ? {
           artifactId: `artifact_${attempt.attemptId}`,
           taskId: task?.taskId || null,
-          checks: clone(submission.verification.checks || []),
-          outcome: submission.verification.outcome || "not-run",
+          checks: clone(rawVerification.checks || rawVerification.evidence || []),
+          outcome,
+          candidateDigest: rawVerification.candidateDigest || null,
         }
       : null;
     const usage = result?.diagnostics?.token_usage
@@ -133,7 +171,10 @@ class SwarmSubagentExecutor {
   async executeAttempt({ runId, state, member, attempt, task, packet, limits, signal, token, controlDir, onLaunched }) {
     const contract = this.roleRegistry.resolve(member.roleId);
     const context = this.contextFor(runId, state);
-    const taskText = composeAttemptTask({ runId, state, member, task, packet, limits });
+    const candidate = state.run.mutation === "isolated" && state.candidate && !state.candidate.invalidatedSeq ? state.candidate : null;
+    const verifier = Boolean(task && (task.expectedArtifacts || []).includes("verification_receipt") && contract.mutationPolicy === "isolated-only");
+    if (verifier && !candidate) throw new Error("a candidate verification attempt requires a built integrated candidate");
+    const taskText = composeAttemptTask({ runId, state, member, task, packet, limits, candidate: verifier ? candidate : null });
     if (taskText.length > this.maxTaskText) throw new Error("swarm attempt task text exceeds its bound");
     const created = this.subagents.createSubagent({
       parentSessionId: context.parentSessionId,
@@ -153,6 +194,7 @@ class SwarmSubagentExecutor {
         swarmContinuityMode: attempt.continuityMode || null,
       },
       budget: { wallClockMs: Number(limits.wallClockMs), maxQueueWaitMs: Number(limits.wallClockMs) },
+      ...(verifier ? { seedPatches: [{ patchFile: candidate.patchFile, patchHash: candidate.patchHash }] } : {}),
     });
     this.attemptSubagents.set(attempt.attemptId, created.id);
     this.subagentAttempts.set(created.id, attempt.attemptId);
@@ -174,7 +216,12 @@ class SwarmSubagentExecutor {
     });
     if (!launch.launched && launch.alreadyActive !== true) throw new Error(`swarm subagent launch was refused: ${launch.reasonCode || "unknown"}`);
     const result = await this.subagents.waitSubagent({ subagentId: created.id, timeoutMs: Number(limits.wallClockMs) });
-    return SwarmSubagentExecutor.mapResult(result, { attempt, task, created });
+    let capture = null;
+    if (contract.mutationPolicy === "proposed-patch" && this.workspaces && (task?.expectedArtifacts || []).includes("proposed_patch")) {
+      try { capture = this.workspaces.readCapture(path.join(this.workspaces.rootDir, created.id)); }
+      catch { capture = null; }
+    }
+    return SwarmSubagentExecutor.mapResult(result, { attempt, task, created, capture });
   }
 
   /** Interrupt the subagent that owns a swarm attempt, if it is still active. */

@@ -22,6 +22,7 @@
 - `run_topology`: **keep**; canonical=create_subagent for plan fan-out/delegation; specialist_tasks for artifact-bound task graphs and transactional application; run_topology for recipe administration/execution; trigger=Complex reasoning, explicit delegation/topology, or task graphs with executable acceptance; evidence=unique trigger documented and regression coverage retained
 - `skill_synthesis`: **keep**; canonical=create_subagent for plan fan-out/delegation; specialist_tasks for artifact-bound task graphs and transactional application; run_topology for recipe administration/execution; trigger=Complex reasoning, explicit delegation/topology, or task graphs with executable acceptance; evidence=unique trigger documented and regression coverage retained
 - `specialist_tasks`: **keep**; canonical=create_subagent for plan fan-out/delegation; specialist_tasks for artifact-bound task graphs and transactional application; run_topology for recipe administration/execution; trigger=Complex reasoning, explicit delegation/topology, or task graphs with executable acceptance; evidence=unique trigger documented and regression coverage retained
+- `swarm_orchestrate`: **keep**; canonical=create_subagent for plan fan-out/delegation; specialist_tasks for artifact-bound task graphs and transactional application; run_topology for recipe administration/execution; trigger=Complex reasoning, explicit delegation/topology, or task graphs with executable acceptance; evidence=unique trigger documented and regression coverage retained
 
 ## Evidence boundary
 

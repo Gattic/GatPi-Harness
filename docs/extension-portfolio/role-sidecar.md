@@ -22,6 +22,9 @@
 - `role_domain`: **keep-child-only**; canonical=role-sidecar tools; trigger=Isolated role-v2 child only; evidence=unique trigger documented and regression coverage retained
 - `role_verify`: **keep-child-only**; canonical=role-sidecar tools; trigger=Isolated role-v2 child only; evidence=unique trigger documented and regression coverage retained
 - `submit_role_result`: **keep-child-only**; canonical=role-sidecar tools; trigger=Isolated role-v2 child only; evidence=unique trigger documented and regression coverage retained
+- `swarm_inbox`: **keep-child-only**; canonical=role-sidecar tools; trigger=Isolated role-v2 child only; evidence=unique trigger documented and regression coverage retained
+- `swarm_post`: **keep-child-only**; canonical=role-sidecar tools; trigger=Isolated role-v2 child only; evidence=unique trigger documented and regression coverage retained
+- `swarm_yield`: **keep-child-only**; canonical=role-sidecar tools; trigger=Isolated role-v2 child only; evidence=unique trigger documented and regression coverage retained
 
 ## Evidence boundary
 

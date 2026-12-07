@@ -40,9 +40,9 @@ assert.equal(fs.existsSync(path.join(disabledCwd, ".pi", "swarm")), false, "a re
 // Mutation-capable and handler-only roles are refused before any run starts.
 const mutationCwd = tmpFixture("pi-swarm-mutation-");
 const mutation = makeService(mutationCwd, { roles: ["coder"] }).service;
-assert.throws(() => mutation.create(baseInput({ members: [{ handle: "coder", roleId: "coder", brief: "edit" }] })), /mutating swarm members are not released/);
+assert.throws(() => mutation.create(baseInput({ members: [{ handle: "coder", roleId: "coder", brief: "edit" }], tasks: [{ taskId: "task_edit", ownerHandle: "coder", scope: "Edit the owned file", acceptanceCriteria: ["Patch captured"] }] })), /mutating swarm members are not released/);
 const handlerOnly = makeService(mutationCwd, { roles: ["coordinator"] }).service;
-assert.throws(() => handlerOnly.create(baseInput({ members: [{ handle: "coord", roleId: "coordinator", brief: "aggregate" }] })), /handler-only/);
+assert.throws(() => handlerOnly.create(baseInput({ members: [{ handle: "coord", roleId: "coordinator", brief: "aggregate" }], tasks: [{ taskId: "task_aggregate", ownerHandle: "coord", scope: "Aggregate evidence", acceptanceCriteria: ["Summary recorded"] }] })), /handler-only/);
 assert.equal(fs.existsSync(path.join(mutationCwd, ".pi", "swarm")), false);
 
 // A run without an executor is refused rather than left unrunnable.
