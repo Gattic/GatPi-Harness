@@ -6,8 +6,10 @@
  * A mutation run is admitted only when every gate is available: the operator
  * selected isolated mutation twice (environment and run input), the plan and
  * roadmap were explicitly approved, the executor can build an integrated
- * candidate, and an explicit apply service exists. Producers own disjoint
- * repository paths; an independent member verifies the one composite candidate.
+ * candidate, and an explicit apply service exists. A producer may change any
+ * repository path its task needs; the policy enforcer decides at apply time
+ * which changed paths may be written to the parent. Two producers may not change
+ * the same path, and an independent member verifies the one composite candidate.
  *
  * This module is pure. Filesystem work stays in the existing isolated workspace
  * and patch services; these functions only validate and fingerprint metadata.
@@ -15,10 +17,13 @@
 
 const path = require("node:path");
 const { sha256, clone } = require("./swarm-contracts");
-const { safeRelative, pathForbidden } = require("./subagent-workspaces");
+const { safeRelative, pathForbidden, forbiddenPathReason } = require("./subagent-workspaces");
 
 const HEX64 = /^[a-f0-9]{64}$/;
 const MAX_CHANGED_PATHS = 64;
+// Excluded paths are reported, never applied; a bounded sample keeps the
+// journal event small while the count stays exact.
+const MAX_EXCLUDED_PATHS = 16;
 
 class SwarmMutationError extends Error {
   constructor(code, message, details = null) {
@@ -33,38 +38,7 @@ function mutationError(code, message, details) {
   return new SwarmMutationError(code, message, details);
 }
 
-function normalizeZone(value) {
-  const zone = safeRelative(value);
-  if (!zone || pathForbidden(zone)) throw mutationError("SWARM_OWNED_PATH_INVALID", `swarm task owned path is not a safe repository path: ${value}`);
-  return zone;
-}
-
-/** Exact path or directory zone (trailing "/"), case-folded as Git's index is. */
-function inZone(file, zone) {
-  const target = String(file).toLowerCase();
-  const owned = String(zone).toLowerCase();
-  return owned.endsWith("/") ? target === owned.slice(0, -1) || target.startsWith(owned) : target === owned;
-}
-
-function zonesOverlap(left, right) {
-  return inZone(left, right) || inZone(right, left);
-}
-
-function assertDisjointOwnership(tasks) {
-  const zones = [];
-  for (const task of tasks) {
-    for (const zone of task.ownedPaths || []) {
-      for (const prior of zones) {
-        if (zonesOverlap(zone, prior.zone)) {
-          throw mutationError("SWARM_OWNERSHIP_OVERLAP", `swarm tasks ${prior.taskId} and ${task.taskId} claim overlapping paths: ${prior.zone} / ${zone}`, { left: prior.taskId, right: task.taskId, paths: [prior.zone, zone] });
-        }
-      }
-      zones.push({ taskId: task.taskId, zone });
-    }
-  }
-}
-
-function assertSafeChangedPaths(changedPaths, { ownedPaths, label = "patch" } = {}) {
+function assertSafeChangedPaths(changedPaths, { label = "patch" } = {}) {
   if (!Array.isArray(changedPaths) || !changedPaths.length) throw mutationError("SWARM_PATCH_PATHS_REQUIRED", `${label} requires at least one changed path`);
   if (changedPaths.length > MAX_CHANGED_PATHS) throw mutationError("SWARM_PATCH_PATH_LIMIT", `${label} exceeds ${MAX_CHANGED_PATHS} changed paths`);
   const seen = new Set();
@@ -78,7 +52,6 @@ function assertSafeChangedPaths(changedPaths, { ownedPaths, label = "patch" } = 
     const afterHash = entry?.afterHash == null ? null : String(entry.afterHash);
     if (beforeHash != null && !HEX64.test(beforeHash)) throw mutationError("SWARM_PATCH_HASH_INVALID", `${label} beforeHash is not a sha256 digest: ${relative}`);
     if (afterHash != null && !HEX64.test(afterHash)) throw mutationError("SWARM_PATCH_HASH_INVALID", `${label} afterHash is not a sha256 digest: ${relative}`);
-    if (ownedPaths && !ownedPaths.some((zone) => inZone(relative, zone))) throw mutationError("SWARM_PATCH_OUTSIDE_OWNERSHIP", `${label} changes a path outside the task's owned paths: ${relative}`, { path: relative, ownedPaths });
     return {
       path: relative,
       beforeHash,
@@ -88,6 +61,26 @@ function assertSafeChangedPaths(changedPaths, { ownedPaths, label = "patch" } = 
     };
   });
   return normalized.sort((left, right) => left.path.localeCompare(right.path));
+}
+
+/**
+ * Paths a producer changed that its workspace never transfers. They are not in
+ * the patch; the record lets apply warn the operator that they were left out.
+ * The reason is derived here, not taken from the capture.
+ */
+function normalizeExcludedPaths(entries, count, { label = "patch" } = {}) {
+  const total = Number(count);
+  if (!Array.isArray(entries) || !Number.isSafeInteger(total) || total < entries.length) throw mutationError("SWARM_PATCH_EXCLUSIONS_INVALID", `${label} requires a valid excluded-path record`);
+  const normalized = entries.map((entry) => {
+    const relative = safeRelative(entry?.path);
+    const reason = relative ? forbiddenPathReason(relative) : null;
+    if (!reason) throw mutationError("SWARM_PATCH_EXCLUSIONS_INVALID", `${label} records a path the workspace does not exclude: ${entry?.path}`);
+    return { path: relative, reason };
+  });
+  return {
+    excludedPaths: normalized.sort((left, right) => left.path.localeCompare(right.path)).slice(0, MAX_EXCLUDED_PATHS),
+    excludedPathCount: total,
+  };
 }
 
 function proposedPatchDigest(artifact) {
@@ -125,7 +118,8 @@ function validateProposedPatch({ artifact, task, priorPatches = [] }) {
   if (!HEX64.test(baseFingerprint)) throw mutationError("SWARM_PATCH_BASELINE_INVALID", "proposed patch requires a recorded parent status fingerprint");
   if (!payload.parentStatusFingerprint || typeof payload.parentStatusFingerprint !== "object") throw mutationError("SWARM_PATCH_BASELINE_INVALID", "proposed patch requires the full parent fingerprint");
   if (payload.parentStatusFingerprint.statusHash !== baseFingerprint) throw mutationError("SWARM_PATCH_BASELINE_INVALID", "proposed patch baseline does not match its parent fingerprint");
-  const changedPaths = assertSafeChangedPaths(payload.changedPaths, { ownedPaths: task.ownedPaths, label: `task ${task.taskId} patch` });
+  const changedPaths = assertSafeChangedPaths(payload.changedPaths, { label: `task ${task.taskId} patch` });
+  const exclusions = normalizeExcludedPaths(payload.excludedPaths, payload.excludedPathCount, { label: `task ${task.taskId} patch` });
   const revision = Math.max(1, Math.floor(Number(artifact.revision || task.revision || 1)));
   const normalized = {
     artifactId: String(artifact.artifactId || ""),
@@ -148,15 +142,18 @@ function validateProposedPatch({ artifact, task, priorPatches = [] }) {
       workspaceCwd: payload.workspaceCwd || null,
       subagentId: payload.subagentId || null,
       changedPaths,
+      ...exclusions,
     },
   };
   normalized.digest = proposedPatchDigest(normalized);
   if (artifact.digest && artifact.digest !== normalized.digest) throw mutationError("SWARM_PATCH_DIGEST_MISMATCH", "proposed patch digest does not match its immutable metadata");
+  // Paths compare case-folded, as Git's index does on case-insensitive filesystems.
   for (const prior of priorPatches) {
     if (prior.taskId === normalized.taskId) continue;
+    const priorPaths = new Set(prior.changedPaths.map((entry) => entry.path.toLowerCase()));
     for (const changed of normalized.changedPaths) {
-      if (prior.changedPaths.some((entry) => zonesOverlap(changed.path, entry.path))) {
-        throw mutationError("SWARM_PATCH_OWNERSHIP_CONFLICT", `patch ${normalized.artifactId} changes a path claimed by another task: ${changed.path}`, { path: changed.path, otherTaskId: prior.taskId });
+      if (priorPaths.has(changed.path.toLowerCase())) {
+        throw mutationError("SWARM_PATCH_PATH_CONFLICT", `patch ${normalized.artifactId} changes a path that task ${prior.taskId} also changes: ${changed.path}`, { path: changed.path, otherTaskId: prior.taskId });
       }
     }
   }
@@ -191,6 +188,7 @@ function validateCandidate({ candidate, patches }) {
   if (!HEX64.test(candidateFileHash)) throw mutationError("SWARM_CANDIDATE_UNBOUND", "candidate lacks an exact transferable tree fingerprint");
   if (!/^[a-f0-9]{40,64}$/.test(parentRevision) || !HEX64.test(baseFingerprint)) throw mutationError("SWARM_CANDIDATE_BASELINE_INVALID", "candidate baseline is invalid");
   if (typeof payload.patchFile !== "string" || !path.isAbsolute(payload.patchFile)) throw mutationError("SWARM_CANDIDATE_INVALID", "candidate requires an absolute private patch file");
+  if (typeof payload.parentRoot !== "string" || !path.isAbsolute(payload.parentRoot)) throw mutationError("SWARM_CANDIDATE_BASELINE_INVALID", "candidate requires the absolute parent repository root");
   const changedPaths = assertSafeChangedPaths(payload.changedPaths, { label: "integrated candidate" });
   const union = new Set(patches.flatMap((patch) => patch.changedPaths.map((entry) => entry.path.toLowerCase())));
   const selected = new Set(changedPaths.map((entry) => entry.path.toLowerCase()));
@@ -223,6 +221,16 @@ function producerTasks(tasks, contractsByHandle) {
   return tasks.filter((task) => contractsByHandle.get(String(task.ownerHandle || "").replace(/^@/, ""))?.mutationPolicy === "proposed-patch");
 }
 
+/** One apply warning per excluded path a candidate's producers changed. */
+function excludedPathWarnings(patches) {
+  return patches.flatMap((patch) => {
+    const { excludedPaths, excludedPathCount } = patch.payload;
+    const warnings = excludedPaths.map((entry) => `${entry.path} was changed by ${patch.taskId} but is not applied: ${entry.reason}`);
+    if (excludedPathCount > excludedPaths.length) warnings.push(`${patch.taskId} changed ${excludedPathCount - excludedPaths.length} more excluded path(s) that are not listed and not applied`);
+    return warnings;
+  });
+}
+
 /**
  * Admission gate. Any missing gate is a refusal, never a degraded mutation run.
  */
@@ -247,11 +255,9 @@ function assertMutationAdmission({ config, input, members, tasks, contractFor, c
   const mutations = producerTasks(tasks, contractsByHandle);
   if (!mutations.length) throw mutationError("SWARM_MUTATION_TASK_REQUIRED", "a mutation run requires at least one producer task");
   for (const task of mutations) {
-    if (!task.ownedPaths?.length) throw mutationError("SWARM_OWNED_PATHS_REQUIRED", `mutation task ${task.taskId} requires explicit owned paths`);
     if (!(task.expectedArtifacts || []).includes("proposed_patch")) throw mutationError("SWARM_PATCH_ARTIFACT_REQUIRED", `mutation task ${task.taskId} must declare a proposed_patch artifact`);
     if ((task.dependencies || []).length) throw mutationError("SWARM_MUTATION_DEPENDENCY_UNSUPPORTED", `mutation task ${task.taskId} depends on another task; dependent mutation materialization is not released`);
   }
-  assertDisjointOwnership(mutations);
   const verifierTasks = tasks.filter((task) => contractsByHandle.get(String(task.ownerHandle || "").replace(/^@/, ""))?.mutationPolicy === "isolated-only" && (task.expectedArtifacts || []).includes("verification_receipt"));
   if (!verifierTasks.length) throw mutationError("SWARM_VERIFIER_TASK_REQUIRED", "a mutation run requires an independent verification task");
   const producerHandles = new Set(producers.map((member) => member.handle));
@@ -266,11 +272,9 @@ function assertMutationAdmission({ config, input, members, tasks, contractFor, c
 module.exports = {
   SwarmMutationError,
   mutationError,
-  normalizeZone,
-  inZone,
-  zonesOverlap,
-  assertDisjointOwnership,
   assertSafeChangedPaths,
+  normalizeExcludedPaths,
+  excludedPathWarnings,
   proposedPatchDigest,
   validateProposedPatch,
   candidateDigest,

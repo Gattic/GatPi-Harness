@@ -129,6 +129,8 @@ class SwarmSubagentExecutor {
           workspaceCwd: capture.workspaceCwd,
           subagentId: capture.subagentId,
           changedPaths: capture.changedPaths.map((entry) => ({ path: entry.path, beforeHash: entry.beforeHash, afterHash: entry.afterHash, bytes: entry.bytes, type: entry.type })),
+          excludedPaths: clone(capture.excludedPaths),
+          excludedPathCount: capture.excludedPathCount,
         },
       });
     }

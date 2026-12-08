@@ -76,14 +76,10 @@ const task = validateTaskSpec({
   scope: "Collect evidence",
   acceptanceCriteria: ["Packet registered"],
   expectedArtifacts: ["evidence_packet"],
-  ownedPaths: ["src/ok.js"],
 }, { memberIds: ["member_a"] });
 assert.equal(task.revision, 1);
-assert.deepEqual(task.ownedPaths, ["src/ok.js"]);
 assert.throws(() => validateTaskSpec({ taskId: "task_x", ownerMemberId: "member_z", scope: "s", acceptanceCriteria: ["a"] }, { memberIds: ["member_a"] }), /owner is not a run member/);
 assert.throws(() => validateTaskSpec({ taskId: "task_x", ownerMemberId: "member_a", scope: "s", acceptanceCriteria: [] }, { memberIds: ["member_a"] }), /acceptance criterion/);
-assert.throws(() => validateTaskSpec({ taskId: "task_x", ownerMemberId: "member_a", scope: "s", acceptanceCriteria: ["a"], ownedPaths: ["../escape.js"] }, { memberIds: ["member_a"] }), /repository-relative path/);
-assert.throws(() => validateTaskSpec({ taskId: "task_x", ownerMemberId: "member_a", scope: "s", acceptanceCriteria: ["a"], ownedPaths: ["/abs.js"] }, { memberIds: ["member_a"] }), /repository-relative path/);
 
 // Member specs require a registered role and a bounded brief.
 assert.deepEqual(validateMemberSpec({ handle: "alpha", roleId: "researcher", brief: "collect", groupIds: ["Field"] }, { roleIds: ["researcher"] }).groupIds, ["field"]);

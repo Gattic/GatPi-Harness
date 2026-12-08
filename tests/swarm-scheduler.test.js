@@ -59,8 +59,8 @@ function stateFor(tasks, extra = []) {
   return reduceSwarmEvents(events, RUN);
 }
 
-const collectTask = { taskId: "task_collect", revision: 1, ownerMemberId: "member_a", scope: "collect", acceptanceCriteria: ["a"], dependencies: [], expectedArtifacts: [], priority: 5, ownedPaths: [] };
-const reviewTask = { taskId: "task_review", revision: 1, ownerMemberId: "member_b", scope: "review", acceptanceCriteria: ["b"], dependencies: ["task_collect"], expectedArtifacts: [], priority: 1, ownedPaths: [] };
+const collectTask = { taskId: "task_collect", revision: 1, ownerMemberId: "member_a", scope: "collect", acceptanceCriteria: ["a"], dependencies: [], expectedArtifacts: [], priority: 5 };
+const reviewTask = { taskId: "task_review", revision: 1, ownerMemberId: "member_b", scope: "review", acceptanceCriteria: ["b"], dependencies: ["task_collect"], expectedArtifacts: [], priority: 1 };
 
 // Dependency readiness gates activation: the dependent member waits.
 const dependent = stateFor([collectTask, reviewTask]);
@@ -202,7 +202,7 @@ assert.deepEqual(failedOutcome.tasks.map((entry) => entry.taskId), ["task_collec
 assert.deepEqual(failedOutcome.blocked, ["task_review"]);
 
 // The terminal cascade covers dependents of dependents.
-const publishTask = { taskId: "task_publish", revision: 1, ownerMemberId: "member_b", scope: "publish", acceptanceCriteria: ["p"], dependencies: ["task_review"], expectedArtifacts: [], priority: 1, ownedPaths: [] };
+const publishTask = { taskId: "task_publish", revision: 1, ownerMemberId: "member_b", scope: "publish", acceptanceCriteria: ["p"], dependencies: ["task_review"], expectedArtifacts: [], priority: 1 };
 const cascadedFailure = stateFor([collectTask, reviewTask, publishTask]);
 cascadedFailure.tasks.task_collect.status = "failed";
 cascadedFailure.tasks.task_review.status = "blocked";

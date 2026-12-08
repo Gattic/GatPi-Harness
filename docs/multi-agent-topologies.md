@@ -391,7 +391,7 @@ Deterministic tests use injected `agentExecutor` functions and fake tools/memory
 
 ## Workspace and patch transfer
 
-`handler-only`, `shared-readonly`, and `isolated-worktree` are distinct execution policies. Isolated acquisition records parent HEAD/status/source fingerprints, seeds a detached worktree from staged/unstaged tracked changes plus bounded safe first-party untracked files, and refuses non-Git mutation. Capture produces a bounded binary patch, changed-path hashes, untracked manifest, and verification metadata for every final state. Forbidden paths, sensitive files, escaping symlinks, stale parent state, patch hash/size drift, and apply conflicts fail closed.
+`handler-only`, `shared-readonly`, and `isolated-worktree` are distinct execution policies. Isolated acquisition records parent HEAD/status/source fingerprints, seeds a detached worktree from staged/unstaged tracked changes plus bounded safe first-party untracked files, and refuses non-Git mutation. Capture produces a bounded binary patch, changed-path hashes, untracked manifest, and verification metadata for every final state. A change to a `.git/`, `.pi/` or secret-named path is left out of the patch and recorded with its reason in `excludedPaths` and the workspace diagnostics; the rest of the patch still transfers. Escaping symlinks, stale parent state, patch hash/size drift, and apply conflicts fail closed.
 
 `mergePolicy` controls trajectory/result projection only. It never applies a patch. Use `/subagent-patch-preview` and then `/subagent-patch-apply <id> --yes`, or the equivalent service API with `explicit: true` and a verifier. A failed post-apply verifier restores touched parent files byte-for-byte.
 

@@ -77,6 +77,35 @@ function hash(file) { return crypto.createHash("sha256").update(fs.readFileSync(
   }
 
   {
+    // A change to a path the workspace never transfers is left out of the patch
+    // and recorded with its reason; the rest of the child's work still transfers.
+    const cwd = repo();
+    fs.mkdirSync(path.join(cwd, ".pi"));
+    fs.writeFileSync(path.join(cwd, ".pi", "tool.ts"), "base\n");
+    fs.writeFileSync(path.join(cwd, "tokenizer.js"), "base\n");
+    git(cwd, ["add", "."]); git(cwd, ["commit", "-qm", "excluded paths"]);
+    const manager = new SubagentWorkspaceManager({ cwd });
+    const lease = manager.acquire({ subagentId: "sub_excluded", parentSessionId: "sess", task: "excluded edits" });
+    fs.writeFileSync(path.join(lease.cwd, "tracked.txt"), "child tracked\n");
+    fs.writeFileSync(path.join(lease.cwd, ".pi", "tool.ts"), "child\n");
+    fs.unlinkSync(path.join(lease.cwd, "tokenizer.js"));
+    fs.writeFileSync(path.join(lease.cwd, ".env"), "SYNTHETIC_SECRET=redacted\n");
+    const capture = manager.capture(lease, { status: "succeeded" });
+    assert.deepEqual(capture.changedPaths.map((entry) => entry.path), ["tracked.txt"]);
+    assert.deepEqual(capture.excludedPaths, [
+      { path: ".env", reason: "its file name matches the secret-file pattern" },
+      { path: ".pi/tool.ts", reason: ".pi/ holds private Pi runtime state" },
+      { path: "tokenizer.js", reason: "its file name matches the secret-file pattern" },
+    ]);
+    assert.equal(capture.excludedPathCount, 3);
+    const patch = fs.readFileSync(capture.patchFile, "utf8");
+    assert.match(patch, /child tracked/);
+    assert.doesNotMatch(patch, /SYNTHETIC_SECRET|tool\.ts|tokenizer/, "excluded changes never enter the patch");
+    assert.deepEqual(manager.diagnostics(capture).excludedPaths, [".env", ".pi/tool.ts", "tokenizer.js"], "subagent diagnostics name the excluded paths");
+    manager.release(lease, { remove: true });
+  }
+
+  {
     const cwd = repo();
     const nested = path.join(cwd, "packages", "nested");
     fs.mkdirSync(nested, { recursive: true });

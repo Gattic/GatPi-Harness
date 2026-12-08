@@ -1366,7 +1366,7 @@ class SubagentService {
             this.store.event("subagent.cleanup_complete", { subagentId, parentSessionId: record.parentSessionId, status: "failed", reasonCode: assessment.claimed ? assessment.reasonCode : "empty-proposed-patch" });
             const error = new Error(assessment.claimed
               ? `role ${runtimeRecord.roleContract?.roleId || runtimeRecord.role || "subagent"} baseline-satisfied claim is invalid: ${assessment.reasonCode}`
-              : `role ${runtimeRecord.roleContract?.roleId || runtimeRecord.role || "subagent"} completed without a proposed workspace patch`);
+              : `role ${runtimeRecord.roleContract?.roleId || runtimeRecord.role || "subagent"} completed without a proposed workspace patch${workspaceCapture.excludedPathCount ? `; it changed only ${workspaceCapture.excludedPathCount} excluded path(s) that are never transferred: ${workspaceCapture.excludedPaths.slice(0, 8).map((entry) => entry.path).join(", ")}` : ""}`);
             error.code = assessment.claimed ? "SUBAGENT_BASELINE_SATISFACTION_INVALID" : "SUBAGENT_EMPTY_PATCH";
             error.termination = { code: assessment.claimed ? "baseline_satisfaction_invalid" : "empty_patch", stopReason: null, message: error.message };
             error.submittedResult = submittedResult;

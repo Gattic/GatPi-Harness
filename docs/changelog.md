@@ -1,5 +1,20 @@
 # Changelog
 
+## swarm-policy-authority - 2026-12-08
+
+- `/swarm mutation <task>` no longer takes `--paths`: swarm tasks have no
+  owned-path whitelist, so a coder may change any repository file. Two
+  producers in one run still may not change the same path.
+- `/swarm apply` puts every changed path to the policy enforcer as a write to
+  the parent, with the project policy file, approval store and shared
+  `/policy-mode`. Any refusal applies nothing and names the `/policy-approve`
+  keys.
+- Workspace capture leaves a change to a `.git/`, `.pi/` or secret-named path
+  out of the patch instead of failing the whole capture, and records it with
+  its reason in `excludedPaths`. Subagent workspace diagnostics name those
+  paths, a producer that changed only excluded paths says so, and `/swarm
+  apply` prints one warning per excluded path.
+
 ## run-monitor-persistent-alerts - 2026-12-04
 
 - Matched and settled `run_monitor` edges are now posted with `pi.sendMessage`
