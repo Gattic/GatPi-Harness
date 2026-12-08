@@ -4,10 +4,11 @@
  * Boundary adapter for the swarm runtime.
  *
  * Extensions may only import allowlisted boundary surfaces, so this adapter is
- * the single public entry point for swarm operations. It binds one durable
- * SwarmService to the existing SubagentService and role registry, and keeps the
- * parent session/launch context for each run so an executor callback can launch
- * member attempts through the same subagent lifecycle the session already uses.
+ * the single public entry point for swarm operations. It binds a durable
+ * SwarmService for the current parent session to the existing SubagentService
+ * and role registry, and keeps the parent session/launch context for each run
+ * so an executor callback can launch member attempts through the same subagent
+ * lifecycle the session already uses.
  */
 
 const { noopResult } = require("./common.js");
@@ -36,6 +37,17 @@ class SwarmAdapter {
     if (!this.enabled) return;
     if (!subagents || typeof subagents.createSubagent !== "function") throw new Error("SwarmAdapter requires the subagent service");
     if (!roleRegistry || typeof roleRegistry.resolve !== "function") throw new Error("SwarmAdapter requires the role registry");
+    this.candidateBuilder = new SwarmCandidateBuilder({ cwd, workspaces: subagents.workspaceManager || null });
+    try { this.patchService = new SubagentPatchService({ cwd }); }
+    catch { this.patchService = null; }
+    this.dependencies = { cwd, config, subagents, roleRegistry, publish, journalFactory };
+    this.open();
+  }
+
+  /** Bind a fresh executor and service; the previous ones belong to a closed parent session. */
+  open() {
+    const { cwd, config, subagents, roleRegistry, publish, journalFactory } = this.dependencies;
+    this.contexts.clear();
     this.executor = new SwarmSubagentExecutor({
       subagents,
       roleRegistry,
@@ -43,9 +55,6 @@ class SwarmAdapter {
       resolveContext: ({ runId }) => this.contexts.get(runId) || null,
       workspaces: subagents.workspaceManager || null,
     });
-    this.candidateBuilder = new SwarmCandidateBuilder({ cwd, workspaces: subagents.workspaceManager || null });
-    try { this.patchService = new SubagentPatchService({ cwd }); }
-    catch { this.patchService = null; }
     this.service = new SwarmService({
       cwd,
       config,
@@ -127,7 +136,19 @@ class SwarmAdapter {
   }
 
   export(input) { return this.enabled ? this.service.export(input) : noopResult("swarms.export"); }
-  close(options) { return this.enabled ? this.service.close(options) : Promise.resolve(noopResult("swarms.close")); }
+  /**
+   * End the parent session's orchestration. The extension caches the boundary
+   * per working directory across sessions, so the adapter then binds a fresh
+   * service for the next session instead of leaving a closed one reachable.
+   */
+  async close(options) {
+    if (!this.enabled) return noopResult("swarms.close");
+    try {
+      return await this.service.close(options);
+    } finally {
+      this.open();
+    }
+  }
   subscribe(listener) { return this.enabled ? this.service.subscribe(listener) : () => {}; }
 }
 

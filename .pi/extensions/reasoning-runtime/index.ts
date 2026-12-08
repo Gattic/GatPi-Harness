@@ -730,6 +730,7 @@ function swarmRunView(swarms: any, runId: string) {
     title: run.title || "",
     terminal: run.terminal === true,
     terminalReason: run.terminalReason || null,
+    blockedReason: run.blockedReason || null,
     unverified: (run.unverified || []).slice(0, 32).map((entry: any) => ({ taskId: String(entry?.taskId || ""), reason: String(entry?.reason || "") })),
     mutation: run.mutation || "read-only",
     createdAt: run.createdAt || null,

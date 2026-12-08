@@ -152,5 +152,29 @@ function fakeSubagents() {
   assert.equal(typeof unsubscribe, "function");
   unsubscribe();
 
+  // The extension caches the boundary per working directory, so this adapter
+  // outlives one parent session: /new closes that session's orchestration and
+  // the next session reuses the adapter. The run it creates there must be
+  // driven by its own scheduled pump, not sit `running` under a live owner with
+  // no activation until its deadline.
+  const closedService = adapter.service;
+  await adapter.close({ cancelActive: true, reason: "session_shutdown:new" });
+  assert.equal(closedService.closed, true);
+  assert.notEqual(adapter.service, closedService, "close binds a fresh service for the next session");
+  assert.equal(adapter.contexts.size, 0, "the closed session's launch contexts are dropped");
+  const nextSession = { ...context, parentSessionId: "sess_adapter_next" };
+  const reused = adapter.create({
+    task: "Produce evidence after the parent session was replaced.",
+    members: [{ handle: "scout", roleId: "researcher", brief: "collect evidence" }],
+    tasks: [{ taskId: "task_next", ownerHandle: "scout", scope: "collect bounded evidence", acceptanceCriteria: ["evidence registered"], expectedArtifacts: ["evidence_packet"] }],
+  }, nextSession);
+  const waitUntil = Date.now() + 5000;
+  while (!adapter.projection(reused.runId).run.terminal && Date.now() < waitUntil) await new Promise((resolve) => setTimeout(resolve, 5));
+  const reusedFinal = adapter.projection(reused.runId);
+  assert.equal(reusedFinal.run.state, "succeeded", `the next session's run settles from its own pump, got ${reusedFinal.run.state}`);
+  assert.equal(reusedFinal.budgets.activationsUsed, 1);
+  assert.equal(subagents.created.at(-1).parentSessionId, "sess_adapter_next");
+  await adapter.close();
+
   console.log("swarm-adapter tests passed");
 })();

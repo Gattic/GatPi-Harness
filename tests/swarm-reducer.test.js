@@ -144,6 +144,9 @@ assert.equal(blocked.tasks.task_review.status, "assigned");
 const resumed = reduceSwarmEvents([...baseEvents(), ev(15, "run.blocked", { reason: "x" }), ev(16, "run.resumed", { reason: "operator" })], RUN);
 assert.equal(resumed.run.state, "running");
 assert.equal(resumed.members.member_b.status, "blocked_approval", "resume does not silently clear an approval block");
+assert.equal(resumed.run.blockedReason, undefined, "a running run reports no block reason");
+const recoveryResumed = reduceSwarmEvents([...baseEvents(), ev(15, "run.blocked", { reason: "recovery-pump-failed:ENOTDIR" }), ev(16, "run.resumed", { reason: "operator" })], RUN);
+assert.equal(recoveryResumed.members.member_b.status, "runnable", "resume re-admits members a recovery block stopped");
 
 // A task revision supersedes older artifacts, invalidates verification and counts corrections.
 const corrected = reduceSwarmEvents([

@@ -64,6 +64,13 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    declaration for a read-only run, while patches and verification receipts must still carry a
    `verified` receipt. The settlement reports the unmet declarations as `unverified` rows, so a run
    with an empty board fails as `declared-artifacts-unverified` rather than settling green.
+10. **Orchestration ends with its parent session, and a run never idles silently.** The extension
+    caches the integration boundary per working directory across `/new`, `/resume`, `/fork` and
+    `/reload`, so `SwarmAdapter.close()` closes the session's service and binds a fresh one for the
+    next session. A closed `SwarmService` refuses `create`, owned-journal operations and reconcile
+    with `SWARM_SERVICE_CLOSED` instead of accepting a run it can never pump. A background pump that
+    throws blocks the run as `recovery-pump-failed:<code>`; the published run view forwards
+    `blockedReason`, and an explicit resume re-admits the members once the cause is addressed.
 
 ## Source mapping
 
