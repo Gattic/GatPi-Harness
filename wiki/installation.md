@@ -100,7 +100,10 @@ npm install -g @colbymchenry/codegraph
 codegraph --version
 ```
 
-Initialize/index this repo:
+Pi builds the index automatically the first time a session starts in an
+eligible Git checkout without `.codegraph/` (`PI_CODEGRAPH_AUTO_INIT=0` opts out;
+`/codegraph-eligibility` explains refusals). To index ahead of time or after a
+failure memo:
 
 ```bash
 cd ~/GatPi-Harness
@@ -112,7 +115,17 @@ Inside Pi, verify with:
 
 ```text
 /codegraph-doctor
+/codegraph-init
 /codegraph-sync --full
+```
+
+Optional: install Git hooks so commits and merges sync an existing index
+without waiting for the next session. The installer never overwrites foreign
+hooks and the shim always exits 0:
+
+```bash
+node scripts/install-codegraph-hooks.mjs --dry-run
+node scripts/install-codegraph-hooks.mjs
 ```
 
 ## 6. Install Semgrep

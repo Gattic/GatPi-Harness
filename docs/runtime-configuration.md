@@ -537,6 +537,12 @@ Project-local source:
 
 The CodeGraph adapter exposes the local `codegraph` binary through Pi commands and focused model tools. The extension is intentionally thin; shared behavior lives in `src/codegraph-adapter.js` so Project Intelligence, Test Gap Planner, Verification Center, Code Context, and Runtime Doctor can consume graph context as advisory local data. `/codegraph-files` remains command-only to avoid a redundant low-value model surface. It defaults to the current Pi cwd, executes with argument arrays rather than shell interpolation, truncates large output, and writes full truncated output to a temp file. Explicit project paths outside the current cwd are blocked unless enabled by environment. Missing binaries and uninitialized repos are detected before graph-dependent operations and reported with install/init/index guidance. `codegraph_status`, project snapshots, result metadata, and `codegraph_doctor` use the same resolved-project adapter freshness verdict; status prepends that verdict so raw provider text cannot imply greater freshness. CodeGraph remains optional and non-blocking by default; it must not become a private-reasoning store or a mandatory completion gate. Verification Center makes it a gate only for an applicable `plan`/`run` tool call with `input.requiredProviders: ["codegraph"]`; otherwise absence is explicit degraded-advisory `not-applicable` state.
 
+Automatic work is confined to a real Git working tree. A directory is refused when it is the filesystem root, the home directory or a document folder beneath it (`~/Documents`, `~/Desktop`, `~/Downloads`), a mount point, inside `.git`, a bare repository, or matched by `PI_CODEGRAPH_DENY_PATHS`; refusal never invokes the CLI and `/codegraph-eligibility` explains the reason. When a session starts in an eligible repository without `.codegraph/`, the extension builds the index once on a background timer (bounded by tracked-file count, projected database size, and a hard timeout) and reports the result with one notice. A failed build is remembered per `HEAD` for `PI_CODEGRAPH_AUTO_INIT_FAILURE_TTL_MS`, so a broken repository is not retried on every session; `/codegraph-init --force` retries explicitly. Explicit tool calls still fail loudly on a missing index.
+
+`/codegraph-prune` reports `.codegraph/` directories under `.worktrees/` whose worktree no longer exists, plus indexes above the size cap, without touching the filesystem; `--apply` is required to delete them. `scripts/install-codegraph-hooks.mjs` writes marker-tagged `post-commit`/`post-merge`/`post-checkout`/`post-rewrite` hooks that call `scripts/codegraph-hook.sh`; the shim only syncs an already-initialized eligible index with `sync -q`, appends one line to `.pi/codegraph/hooks.jsonl`, and always exits 0, so it can never fail a commit. Foreign hooks are never overwritten. Commits applied by the commit-plan extension schedule the same quiet sync directly.
+
+The extension records `codegraph-init`, `codegraph-sync`, and `codegraph-degraded` feature signals through `extension-telemetry` (local only, no upload), and `code_context` adds one bounded hint per session when graph results are missing because the repository was never indexed.
+
 Environment variables:
 
 ```text
@@ -547,8 +553,16 @@ PI_CODEGRAPH_MAX_BUFFER=20971520   child-process capture buffer
 PI_CODEGRAPH_MAX_LINES=2000        output truncation line cap
 PI_CODEGRAPH_MAX_BYTES=51200       output truncation byte cap
 PI_CODEGRAPH_ALLOW_OUTSIDE=1       permit explicit project paths outside cwd
-PI_CODEGRAPH_AUTO_SYNC=1           opt into per-checkout debounced sync after observed tool mutations
-PI_CODEGRAPH_AUTO_SYNC_DEBOUNCE_MS=1500 debounce window for optional auto-sync
+PI_CODEGRAPH_AUTO_SYNC=0           opt out of per-checkout debounced sync after observed tool mutations (on by default)
+PI_CODEGRAPH_AUTO_SYNC_DEBOUNCE_MS=1500 debounce window for background sync
+PI_CODEGRAPH_AUTO_SYNC_MAX_PER_SESSION=20 maximum background syncs per checkout per session
+PI_CODEGRAPH_AUTO_INIT=0           opt out of building a missing index at session start (on by default)
+PI_CODEGRAPH_AUTO_INIT_MAX_FILES=20000 refuse auto-init above this tracked-file count
+PI_CODEGRAPH_AUTO_INIT_MAX_DB_BYTES=536870912 refuse auto-init above this projected database size
+PI_CODEGRAPH_AUTO_INIT_TIMEOUT_MS=300000 hard timeout for the automatic full index
+PI_CODEGRAPH_AUTO_INIT_FAILURE_TTL_MS=86400000 how long a failed build is remembered for the same HEAD
+PI_CODEGRAPH_HOOK_TIMEOUT_MS=60000 timeout for the Git-hook sync shim
+PI_CODEGRAPH_DENY_PATHS=/path:/other  absolute deny list; replaces the system defaults (/tmp, /usr, /var, /etc, /opt, /proc, /sys, /dev, /run, /boot, /mnt, /media), empty clears them
 PI_CODEGRAPH_ADVISORY=0            disable CodeGraph advisory enrichment in other harness workflows
 PI_CODEGRAPH_ADVISORY_TIMEOUT_MS=1500 timeout for advisory doctor/affected-test probes
 ```
@@ -563,13 +577,16 @@ Commands:
 
 ```text
 /codegraph-status [path]
+/codegraph-init [--force] [path]
+/codegraph-eligibility [path]
+/codegraph-prune [--apply]
 /codegraph-sync [--full] [path]
 /codegraph-query [--kind kind] [--limit n] <search>
 /codegraph-context [--max-files n] <task>
 /codegraph-affected [--depth n] [--filter glob] [files...]
 /codegraph-files [--path path]
 /codegraph-doctor [path]
-/model tools: codegraph_status, codegraph_query, codegraph_context, codegraph_affected, codegraph_sync, codegraph_files, codegraph_doctor
+/model tools: codegraph_status, codegraph_query, codegraph_context, codegraph_affected, codegraph_sync, codegraph_doctor
 ```
 
 ## Semgrep CLI adapter

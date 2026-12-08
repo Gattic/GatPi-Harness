@@ -70,6 +70,11 @@ CodeGraph commands, provided by `.pi/extensions/codegraph/`:
 
 ```text
 /codegraph-status [path]      Show CodeGraph index health/statistics
+/codegraph-init [--force] [path]
+                              Build a missing index; --force ignores a failure memo
+/codegraph-eligibility [path]
+                              Explain whether automatic indexing may run here
+/codegraph-prune [--apply]    Report orphaned worktree indexes; --apply removes them
 /codegraph-sync [--full] [path]
                               Sync changes or run a full index
 /codegraph-query [--kind k] [--limit n] <search>
@@ -84,7 +89,7 @@ CodeGraph commands, provided by `.pi/extensions/codegraph/`:
                               Diagnose binary/index/freshness/env state
 ```
 
-Model tools are also registered as `codegraph_status`, `codegraph_query`, `codegraph_context`, `codegraph_affected`, `codegraph_sync`, `codegraph_files`, and `codegraph_doctor`. The adapter shells out to the local `codegraph` CLI, truncates large output, defaults to the current Pi working directory, and blocks explicit project paths outside the current cwd unless `PI_CODEGRAPH_ALLOW_OUTSIDE=1` is set. Shared behavior lives in `src/codegraph-adapter.js`; other harness workflows consume CodeGraph only as optional advisory context for project indexing, affected-test selection, verification planning, semantic patch impact, workflow guidance, and runtime diagnostics. If the CLI is missing or the target repo has not been initialized/indexed, tools fail with friendly guidance instead of raw `ENOENT` or uninitialized-index output.
+Model tools are also registered as `codegraph_status`, `codegraph_query`, `codegraph_context`, `codegraph_affected`, `codegraph_sync`, and `codegraph_doctor`. The adapter shells out to the local `codegraph` CLI, truncates large output, defaults to the current Pi working directory, and blocks explicit project paths outside the current cwd unless `PI_CODEGRAPH_ALLOW_OUTSIDE=1` is set. Shared behavior lives in `src/codegraph-adapter.js`; other harness workflows consume CodeGraph only as optional advisory context for project indexing, affected-test selection, verification planning, semantic patch impact, workflow guidance, and runtime diagnostics. Automatic work is confined to eligible Git checkouts: a session that starts without `.codegraph/` builds the index once in the background under file-count, projected-size, and timeout ceilings, and debounced `sync -q` follows observed edits, commit-plan applies, and optional marker-tagged Git hooks (`scripts/install-codegraph-hooks.mjs`). `PI_CODEGRAPH_AUTO_INIT=0` and `PI_CODEGRAPH_AUTO_SYNC=0` revert both behaviors. If the CLI is missing or an explicit tool call targets an uninitialized repo, tools fail with friendly guidance instead of raw `ENOENT` or uninitialized-index output.
 
 Semgrep commands, provided by `.pi/extensions/semgrep/`:
 
