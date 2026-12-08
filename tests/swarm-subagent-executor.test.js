@@ -241,6 +241,11 @@ process.stdin.on("data", (chunk) => {
     ],
     bindRoadmap: true,
   });
+  // Regression: ambient swarm config in the parent must not cross into the
+  // child. The child receives only its own capability binding, never the
+  // parent's ambient PI_SWARM_* settings or a parent binding.
+  const ambientSwarm = { PI_SWARM_ENABLED: "1", PI_SWARM_MUTATION: "isolated", PI_SWARM_RUN_ID: "swarm_ambient000000000", PI_SWARM_TOKEN: "a".repeat(64) };
+  Object.assign(process.env, ambientSwarm);
   const driven = await service.drive(run.runId, { maxSteps: 8 });
   assert.equal(driven.terminal, true);
   assert.equal(driven.reason, "succeeded");
@@ -259,6 +264,9 @@ process.stdin.on("data", (chunk) => {
   const envDumpContent = JSON.parse(fs.readFileSync(envDump, "utf8"));
   assert.equal(envDumpContent.PI_ROLE_SIDECAR, "1", "the child is launched as a role sidecar");
   assert.deepEqual(Object.keys(envDumpContent).filter((key) => key.startsWith("PI_SWARM_")).sort(), ["PI_SWARM_ATTEMPT_ID", "PI_SWARM_CONTROL_DIR", "PI_SWARM_MAX_POST_CHARS", "PI_SWARM_MEMBER_ID", "PI_SWARM_RUN_ID", "PI_SWARM_TOKEN"].sort(), "only the swarm capability binding is forwarded");
+  assert.equal(envDumpContent.PI_SWARM_ENABLED, undefined, "ambient swarm admission config is not forwarded");
+  assert.equal(envDumpContent.PI_SWARM_MUTATION, undefined, "ambient swarm mutation config is not forwarded");
+  for (const key of Object.keys(ambientSwarm)) delete process.env[key];
 
   // The subagent records carry swarm lineage metadata and no provider call leaked.
   const records = subagents.listSubagents({ parentSessionId: "sess_swarm_e2e" });

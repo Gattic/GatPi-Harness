@@ -667,7 +667,13 @@ class SubagentRunner {
     const queueWaitMs = Math.max(0, Number(context.rpcTiming?.queueWaitMs || 0));
     const concurrencyLimit = Number(context.rpcTiming?.concurrencyLimit || rpcConcurrencyLimit(context));
     const guardConfig = resourceGuardConfig(context.rpc?.resourceGuard || {});
-    const env = { ...process.env, ...(launch.env || {}), PI_SUBAGENT_PARENT_ID: record.id, PI_SUBAGENT_RPC_DEPTH: String(currentRpcDepth + 1) };
+    // Ambient PI_SWARM_* config must not cross into a child: a sidecar receives
+    // only the capability binding its launch supplies (rpcArgs filters it), so a
+    // parent's own binding or ambient swarm settings cannot leak into the child
+    // or into anything the child spawns.
+    const inherited = { ...process.env };
+    for (const key of Object.keys(inherited)) if (key.startsWith("PI_SWARM_")) delete inherited[key];
+    const env = { ...inherited, ...(launch.env || {}), PI_SUBAGENT_PARENT_ID: record.id, PI_SUBAGENT_RPC_DEPTH: String(currentRpcDepth + 1) };
     delete env.PI_SUBAGENT_TOOL_RUNNER;
     const timeoutMs = record.budget === null ? null : Number(context.rpc?.timeoutMs || budget.wallClockMs || 5 * 60_000);
     const promptId = `subagent_prompt_${record.id}`;
