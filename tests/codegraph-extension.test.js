@@ -22,11 +22,17 @@ assertContains(ext, "src\", \"codegraph-adapter.js");
 assertContains(ext, "tool_result");
 assertContains(ext, "setTimeout");
 assertContains(ext, "adapter.config.autoSync");
-assertContains(ext, "scheduleAutoSync(projectPath)");
+assertContains(ext, "function scheduleAutoSync(projectPath: string, trigger: string, ctx: any)");
+assertContains(ext, "scheduleAutoInit");
+assertContains(ext, "ensureIndexAndSync");
+assertContains(ext, "createExtensionTelemetry");
+assertContains(ext, 'pi.registerCommand("codegraph-init"');
+assertContains(ext, 'pi.registerCommand("codegraph-eligibility"');
+assertContains(ext, 'pi.registerCommand("codegraph-prune"');
 assertContains(ext, "toolMutationSnapshot");
 assertContains(ext, "changedMutationProjects");
 assertContains(ext, 'pi.on("session_shutdown"');
-for (const required of ["PI_CODEGRAPH_BIN", "PI_CODEGRAPH_TIMEOUT_MS", "PI_CODEGRAPH_ALLOW_OUTSIDE", "PI_CODEGRAPH_AUTO_SYNC", "PI_CODEGRAPH_ADVISORY", "execFile", "truncateHead", "normalizeProjectFile", "stripAnsi", "friendlyMissingBinaryMessage", "friendlyNotInitializedMessage", "ensureCodegraphInitialized", "CODEGRAPH_NOT_INSTALLED", "CODEGRAPH_NOT_INITIALIZED", "provider-result-rendering", "renderWithinBudget", "codegraphQueryEnvelope", "codegraphAffectedEnvelope", "codegraphContextEnvelope", "codegraphDoctor", "recordMutation", "freshness", "resultMetadata", "pendingChanges", "revisionId", "advisory-affected-tests", "codegraphAffectedTests", '"explore"', '"--max-files"']) {
+for (const required of ["PI_CODEGRAPH_BIN", "PI_CODEGRAPH_TIMEOUT_MS", "PI_CODEGRAPH_ALLOW_OUTSIDE", "PI_CODEGRAPH_AUTO_SYNC", "PI_CODEGRAPH_ADVISORY", "execFile", "truncateHead", "normalizeProjectFile", "stripAnsi", "friendlyMissingBinaryMessage", "friendlyNotInitializedMessage", "ensureCodegraphInitialized", "CODEGRAPH_NOT_INSTALLED", "CODEGRAPH_NOT_INITIALIZED", "provider-result-rendering", "renderWithinBudget", "codegraphQueryEnvelope", "codegraphAffectedEnvelope", "codegraphContextEnvelope", "codegraphDoctor", "recordMutation", "freshness", "resultMetadata", "pendingChanges", "revisionId", "advisory-affected-tests", "codegraphAffectedTests", '"explore"', '"--max-files"', "assessEligibility", "recordAutoInit", "autoInitMemoAllows", "indexFootprint", "hooksState", "pruneReport", "PI_CODEGRAPH_AUTO_INIT", "PI_CODEGRAPH_DENY_PATHS", "PI_CODEGRAPH_HOOK_TIMEOUT_MS", "pi-harness-codegraph-hook v1"]) {
   assertContains(lib, required);
 }
 // Retrieval results must not reach the model as raw provider JSON: the complete
@@ -35,7 +41,7 @@ for (const tool of ["codegraph_query", "codegraph_affected", "codegraph_context"
 assertContains(ext, "verbose: VerboseField");
 assertContains(ext, "budgetTokens: BudgetField");
 assertContains(ext, "includeSource");
-assert.ok(!text(ext).includes("JsonField") && !text(ext).includes("quiet:"), "raw format switches must not bypass retrieval envelopes");
+assert.ok(!text(ext).includes("JsonField") && !/quiet:\s*\w+Field/.test(text(ext)), "raw format switches must not bypass retrieval envelopes");
 assert.ok(!text(lib).includes("details.parsed ="), "parsed provider JSON is replaced by retrieval envelope items");
 assert.ok(!text(lib).includes('["context", "-p"'), "adapter must not invoke the removed CodeGraph context command");
 assertContains(ext, "maxFiles");

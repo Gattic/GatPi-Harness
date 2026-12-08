@@ -279,4 +279,16 @@ function createCodeContextService(options = {}) {
   return { mode: requestedMode, telemetry, lexical, codegraph, lsp, search, repoMap, symbolGet, symbolRelations, buildQuery, changeImpact, diagnostics, execute, render, startSession, invalidate, reconstruct, compact, cleanup, close };
 }
 
-module.exports = { createCodeContextService, projectPath, safeFile, lineExtract, normalizedGraphScore, resolveLocalDependency, localSourceDependencies, annotateDependencySupport, lspCards };
+// A degraded code_context result looks identical to a healthy graph that found
+// nothing. When the repository is eligible but has no index, one bounded hint
+// tells the model why the results are lexical-only and how to fix it.
+function codegraphMissingIndexHint(details, assessment) {
+  const diagnostics = Array.isArray(details?.providerDiagnostics) ? details.providerDiagnostics : [];
+  const codegraph = diagnostics.find((row) => row?.provider === "codegraph");
+  const degraded = Boolean(codegraph && Number(codegraph.degradedRequests) > 0) || details?.providers?.codegraph?.ok === false;
+  if (!degraded) return null;
+  if (!assessment?.eligible || assessment.initialized) return null;
+  return `CodeGraph index missing for ${assessment.root}; these results are lexical-only.`;
+}
+
+module.exports = { createCodeContextService, projectPath, safeFile, lineExtract, normalizedGraphScore, resolveLocalDependency, localSourceDependencies, annotateDependencySupport, lspCards, codegraphMissingIndexHint };

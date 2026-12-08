@@ -49,7 +49,10 @@ function syncs(project) {
     fs.writeFileSync(fake, `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
-const [operation, project] = process.argv.slice(2);
+const args = process.argv.slice(2);
+// The adapter runs sync -q <path>; the project is always the last argument.
+const operation = args[0];
+const project = args[args.length - 1];
 if (operation === 'status') console.log('initialized');
 else if (operation === 'sync') {
   if (process.env.GIT_OPTIONAL_LOCKS !== '0') throw new Error('optional Git locks enabled');

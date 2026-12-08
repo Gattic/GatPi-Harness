@@ -7,7 +7,26 @@ import { dirname, join, resolve } from "node:path";
 const require = createRequire(import.meta.url);
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { proposeCommitPlan, applyCommitGroup, formatCommitPlan } = require(join(LIB_ROOT, "src", "commit-plan.js"));
+const { createCodegraphAdapter } = require(join(LIB_ROOT, "src", "codegraph-adapter.js"));
 const { notify } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
+const codegraph = createCodegraphAdapter();
+const pendingCodegraphSyncs = new Set<ReturnType<typeof setTimeout>>();
+
+// A commit changes the indexed revision. Keep the graph fresh in the background
+// for the checkout that received it, and never let a failing sync affect the
+// commit result.
+function scheduleIndexSync(root: string) {
+  if (!codegraph.config.enabled || !codegraph.config.autoSync) return;
+  let assessment: any;
+  try { assessment = codegraph.eligibility({ cwd: root }, {}); } catch { return; }
+  if (!assessment.eligible || !assessment.initialized) return;
+  const timer = setTimeout(async () => {
+    pendingCodegraphSyncs.delete(timer);
+    try { await codegraph.sync({ cwd: root }, { path: root, quiet: true, trigger: "commit" }); }
+    catch (error: any) { try { codegraph.recordCodegraphError(root, "commit", error); } catch {} }
+  }, 0);
+  pendingCodegraphSyncs.add(timer);
+}
 
 // Session mining: 1 commit in 549 git invocations - work accumulates in big
 // uncommitted trees and gets hand-chunked into logical commits later. This
@@ -17,6 +36,7 @@ const ENABLED = process.env.PI_COMMIT_PLAN !== "0";
 export default function commitPlan(pi: ExtensionAPI) {
   pi = require("../../../src/pi-extension-kit.js").instrumentExtensionCommands(pi) as ExtensionAPI;
   if (!ENABLED) return;
+  pi.on("session_shutdown" as any, () => { for (const timer of pendingCodegraphSyncs) clearTimeout(timer); pendingCodegraphSyncs.clear(); });
   pi.registerCommand("commit-plan", { description: "Propose logically grouped commits for the current working tree", handler: async (_args: string, ctx: any) => {
     try { notify(ctx, formatCommitPlan(proposeCommitPlan(ctx.cwd)), "info"); }
     catch (error: any) { notify(ctx, error.message || String(error), "warning"); }
@@ -33,6 +53,7 @@ export default function commitPlan(pi: ExtensionAPI) {
     async execute(_id: string, params: any, _signal: any, _update: any, ctx: any) {
       if (params.operation === "apply") {
         const details = applyCommitGroup(ctx.cwd, params.files, params.message);
+        scheduleIndexSync(details.root);
         return { content: [{ type: "text", text: `committed: ${details.head}` }], details };
       }
       const details = proposeCommitPlan(ctx.cwd);

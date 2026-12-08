@@ -4,10 +4,17 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFile, execFileSync, spawnSync } = require("node:child_process");
-const { readChangeSet, readChangeSetAsync, runGitAsync, workingTreeRevision, revisionId, fileContentIdentity, sourceKindForPath } = require("./code-context-revision.js");
+const { readChangeSet, readChangeSetAsync, runGitAsync, workingTreeRevision, revisionId, fileContentIdentity, sourceKindForPath, isUntrackedRuntimeState } = require("./code-context-revision.js");
 const { assertProjectScope, projectScope, owningRoot } = require("./project-scope.js");
-const { pathValue, withProgramExtensions } = require("./executable-lookup.js");
 const { isShellTool, isUnstructuredShellTool } = require("./shell-tools.js");
+const {
+  ABSOLUTE_DENY_PATHS,
+  assessEligibility,
+  executableInfo,
+  indexState,
+  pruneCandidates,
+  worktreeEntries,
+} = require("./codegraph-eligibility.js");
 const {
   codegraphQueryEnvelope,
   codegraphAffectedEnvelope,
@@ -30,7 +37,11 @@ function clampNumber(value, min, max) {
   return Math.max(min, Math.min(max, Math.floor(value)));
 }
 function configFromEnv(env = process.env, overrides = {}) {
+  // An empty PI_CODEGRAPH_DENY_PATHS disables the absolute-path deny list, which
+  // is how tests and temporary checkouts opt out of it explicitly.
+  const denyPaths = overrides.denyPaths || (env.PI_CODEGRAPH_DENY_PATHS === undefined ? [...ABSOLUTE_DENY_PATHS] : String(env.PI_CODEGRAPH_DENY_PATHS).split(path.delimiter).map((value) => value.trim()).filter(Boolean));
   return {
+    denyPaths,
     enabled: env.PI_CODEGRAPH !== "0",
     bin: overrides.bin || env.PI_CODEGRAPH_BIN || "codegraph",
     timeoutMs: clampNumber(Number(overrides.timeoutMs || env.PI_CODEGRAPH_TIMEOUT_MS || 120000), 1000, 15 * 60 * 1000),
@@ -38,8 +49,19 @@ function configFromEnv(env = process.env, overrides = {}) {
     allowOutsideCwd: overrides.allowOutsideCwd != null ? Boolean(overrides.allowOutsideCwd) : env.PI_CODEGRAPH_ALLOW_OUTSIDE === "1",
     outputMaxLines: clampNumber(Number(overrides.outputMaxLines || env.PI_CODEGRAPH_MAX_LINES || DEFAULT_MAX_LINES), 1, DEFAULT_MAX_LINES),
     outputMaxBytes: clampNumber(Number(overrides.outputMaxBytes || env.PI_CODEGRAPH_MAX_BYTES || DEFAULT_MAX_BYTES), 1024, DEFAULT_MAX_BYTES),
-    autoSync: overrides.autoSync != null ? Boolean(overrides.autoSync) : env.PI_CODEGRAPH_AUTO_SYNC === "1",
+    autoSync: overrides.autoSync != null ? Boolean(overrides.autoSync) : env.PI_CODEGRAPH_AUTO_SYNC !== "0",
     autoSyncDebounceMs: clampNumber(Number(overrides.autoSyncDebounceMs || env.PI_CODEGRAPH_AUTO_SYNC_DEBOUNCE_MS || 1500), 100, 60_000),
+    autoSyncMaxPerSession: clampNumber(Number(overrides.autoSyncMaxPerSession || env.PI_CODEGRAPH_AUTO_SYNC_MAX_PER_SESSION || 20), 1, 100),
+    // Automatic initialization is on by default because the operator asked for
+    // "no .codegraph folder -> index this repo"; the eligibility guard, size
+    // ceilings, background execution and failure memo bound the cost. Set
+    // PI_CODEGRAPH_AUTO_INIT=0 to opt out. See docs/codegraph-auto-index-plan.md.
+    autoInit: overrides.autoInit != null ? Boolean(overrides.autoInit) : env.PI_CODEGRAPH_AUTO_INIT !== "0",
+    autoInitMaxFiles: clampNumber(Number(overrides.autoInitMaxFiles || env.PI_CODEGRAPH_AUTO_INIT_MAX_FILES || 20000), 1, 200_000),
+    autoInitMaxDbBytes: clampNumber(Number(overrides.autoInitMaxDbBytes || env.PI_CODEGRAPH_AUTO_INIT_MAX_DB_BYTES || 512 * 1024 * 1024), 1024 * 1024, 64 * 1024 * 1024 * 1024),
+    autoInitTimeoutMs: clampNumber(Number(overrides.autoInitTimeoutMs || env.PI_CODEGRAPH_AUTO_INIT_TIMEOUT_MS || 300000), 1000, 15 * 60 * 1000),
+    autoInitFailureTtlMs: clampNumber(Number(overrides.autoInitFailureTtlMs ?? env.PI_CODEGRAPH_AUTO_INIT_FAILURE_TTL_MS ?? 86400000), 0, 30 * 24 * 60 * 60 * 1000),
+    hookTimeoutMs: clampNumber(Number(overrides.hookTimeoutMs || env.PI_CODEGRAPH_HOOK_TIMEOUT_MS || 60000), 1000, 600_000),
     advisory: overrides.advisory != null ? Boolean(overrides.advisory) : env.PI_CODEGRAPH_ADVISORY !== "0",
     advisoryTimeoutMs: clampNumber(Number(overrides.advisoryTimeoutMs || env.PI_CODEGRAPH_ADVISORY_TIMEOUT_MS || 1500), 100, 30_000),
   };
@@ -168,7 +190,15 @@ function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file
 function writeJson(file, value) { ensureDir(path.dirname(file)); fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`); }
 function gitStatusLines(cwd) {
   const r = spawnSync("git", ["status", "--short", "--", "."], { cwd, encoding: "utf8", env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, timeout: 3000 });
-  return r.status === 0 ? r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean) : [];
+  if (r.status !== 0) return [];
+  return r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).filter((line) => {
+    // Untracked harness runtime state and generated indexes are local-only; keep
+    // them out of the freshness fingerprint so writing state cannot make a graph
+    // stale. Tracked files under .pi still count.
+    if (!line.startsWith("??")) return true;
+    const file = line.slice(3).trim();
+    return !isUntrackedRuntimeState(file);
+  });
 }
 function gitChangedFiles(cwd) {
   return readChangeSet(cwd).changedPaths;
@@ -220,6 +250,141 @@ function recordCodegraphError(cwd, source, error) {
   writeState(cwd, next);
   return next;
 }
+
+// Automatic initialization is recorded separately from sync freshness so a
+// failed attempt cannot be mistaken for a stale-but-usable index.
+const AUTO_INIT_FILE = "auto-init.json";
+const HOOKS_FILE = "hooks.jsonl";
+const HOOK_MARKER = "pi-harness-codegraph-hook v1";
+const MAX_AUTO_INIT_ATTEMPTS = 20;
+const HOOK_NAMES = Object.freeze(["post-commit", "post-merge", "post-checkout", "post-rewrite"]);
+function autoInitFile(cwd) { return path.join(stateRoot(cwd), AUTO_INIT_FILE); }
+function readAutoInit(cwd) {
+  const state = readJson(autoInitFile(cwd), null);
+  return state && typeof state === "object" ? { version: 1, attempts: [], memo: null, ...state } : { version: 1, attempts: [], memo: null };
+}
+function currentHead(cwd) {
+  try { return readChangeSet(cwd).head || null; } catch { return null; }
+}
+function recordAutoInit(cwd, event = {}) {
+  const state = readAutoInit(cwd);
+  const now = new Date().toISOString();
+  const head = event.head ?? currentHead(cwd);
+  const attempt = { at: now, root: event.root || null, head, outcome: event.outcome || "attempted", reason: event.reason || null, durationMs: Number.isFinite(event.durationMs) ? event.durationMs : null, trackedFiles: Number.isFinite(event.trackedFiles) ? event.trackedFiles : null };
+  // A failure memo suppresses re-attempts for the same revision; a success
+  // clears it, and a skipped attempt leaves it in place. A recovered repository
+  // is therefore never permanently blocked.
+  const memo = event.outcome === "failed" ? { head, at: now, reason: attempt.reason } : event.outcome === "skipped" ? (state.memo || null) : null;
+  const next = { version: 1, attempts: [attempt, ...(state.attempts || [])].slice(0, MAX_AUTO_INIT_ATTEMPTS), memo };
+  writeJson(autoInitFile(cwd), { ...next, updatedAt: now });
+  return next;
+}
+function autoInitMemoAllows(cwd, options = {}) {
+  const state = readAutoInit(cwd);
+  const memo = state.memo;
+  if (!memo) return { allowed: true, memo: null, reason: null };
+  if (options.force === true) return { allowed: true, memo, reason: "forced" };
+  const head = options.head ?? currentHead(cwd);
+  const ttlMs = Number.isFinite(options.ttlMs) ? options.ttlMs : configFromEnv().autoInitFailureTtlMs;
+  if (ttlMs <= 0) return { allowed: true, memo, reason: "ttl-disabled" };
+  if (head && memo.head && head !== memo.head) return { allowed: true, memo, reason: "new-revision" };
+  const age = Date.now() - new Date(memo.at).getTime();
+  if (!Number.isFinite(age) || age >= ttlMs) return { allowed: true, memo, reason: "memo-expired" };
+  return { allowed: false, memo, reason: memo.reason || "previous-attempt-failed" };
+}
+function autoInitState(cwd) {
+  const state = readAutoInit(cwd);
+  return {
+    path: autoInitFile(cwd),
+    lastAttempt: state.attempts?.[0] || null,
+    attempts: state.attempts?.length || 0,
+    memo: state.memo || null,
+    memoActive: !autoInitMemoAllows(cwd).allowed,
+  };
+}
+
+/** Parse the statistics block of `codegraph status` without trusting its shape. */
+function parseStatusStatistics(text) {
+  const stats = { files: null, nodes: null, edges: null, databaseBytes: null };
+  const number = (value) => {
+    const n = Number(String(value || "").replace(/,/g, "").replace(/\s+$/, ""));
+    return Number.isFinite(n) ? n : null;
+  };
+  for (const line of String(text || "").split(/\r?\n/)) {
+    const match = line.match(/^\s*(Files|Nodes|Edges|DB Size):\s*(.+)$/i);
+    if (!match) continue;
+    const key = match[1].toLowerCase();
+    const value = match[2].trim();
+    if (key === "db size") {
+      const size = value.match(/^([\d.]+)\s*(B|KB|MB|GB|TB)$/i);
+      if (size) {
+        const scale = { b: 1, kb: 1024, mb: 1024 * 1024, gb: 1024 * 1024 * 1024, tb: 1024 * 1024 * 1024 * 1024 }[size[2].toLowerCase()];
+        stats.databaseBytes = Math.round(Number(size[1]) * scale);
+      }
+    } else {
+      stats[key] = number(value);
+    }
+  }
+  return stats;
+}
+function indexFootprint(root, options = {}) {
+  const index = indexState(root);
+  const footprint = { path: index.path, database: index.database, initialized: index.initialized, bytes: index.bytes, files: null, nodes: null, edges: null };
+  if (!index.initialized) return footprint;
+  const run = runCodegraphSync(root, ["status", root], { ...options, timeoutMs: options.timeoutMs || 3000 });
+  if (!run.ok) return footprint;
+  const stats = parseStatusStatistics(run.stdout || run.stderr);
+  return { ...footprint, files: stats.files, nodes: stats.nodes, edges: stats.edges, databaseBytes: stats.databaseBytes ?? footprint.bytes };
+}
+
+function hooksDirectory(root) {
+  const run = spawnSync("git", ["rev-parse", "--git-path", "hooks"], { cwd: root, encoding: "utf8", timeout: 3000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, stdio: ["ignore", "pipe", "pipe"] });
+  if (run.status !== 0) return null;
+  const value = String(run.stdout || "").trim();
+  return value ? path.resolve(root, value) : null;
+}
+function hooksState(root) {
+  const directory = hooksDirectory(root);
+  const installed = [];
+  if (directory) {
+    for (const name of HOOK_NAMES) {
+      try {
+        if (fs.readFileSync(path.join(directory, name), "utf8").includes(HOOK_MARKER)) installed.push(name);
+      } catch {}
+    }
+  }
+  const file = path.join(stateRoot(root), HOOKS_FILE);
+  let lastRun = null;
+  try {
+    const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean);
+    if (lines.length) lastRun = JSON.parse(lines[lines.length - 1]);
+  } catch {}
+  return { directory, installed, lastRun, log: file };
+}
+
+function pruneReport(cwd = process.cwd(), options = {}) {
+  const root = projectRoot(physicalPath(cwd));
+  const candidates = pruneCandidates(root, options);
+  return {
+    root,
+    candidates,
+    totalBytes: candidates.reduce((sum, entry) => sum + entry.databaseBytes, 0),
+    worktrees: worktreeEntries(root, options).map((entry) => ({ path: entry.path, exists: entry.exists })),
+    applied: false,
+  };
+}
+function applyPrune(root, candidates) {
+  const removed = [];
+  for (const candidate of candidates) {
+    // Only the index directory itself is removed; the worktree and its files
+    // are never touched, and the caller must have asked for --apply explicitly.
+    const target = candidate.path;
+    if (path.basename(target) !== ".codegraph") throw new Error(`Refusing to remove ${target}: not a .codegraph directory`);
+    try { fs.rmSync(target, { recursive: true, force: true }); removed.push(target); } catch (error) { removed.push({ path: target, error: String(error?.message || error) }); }
+  }
+  return removed;
+}
+
 function pendingChanges(changeSet) {
   const counts = { added: 0, modified: 0, removed: 0, renamed: 0, untracked: 0, unmerged: 0, total: 0 };
   for (const change of changeSet?.changes || []) {
@@ -309,14 +474,6 @@ function attachResultMetadata(output, cwd, options = {}) {
   output.details = { ...details, ...metadata, degradation, gatingSafe, advisory: !gatingSafe, authority: options.affected ? "advisory-affected-tests" : gatingSafe ? metadata.authority : "advisory-index" };
   return output;
 }
-function executableInfo(bin = "codegraph", env = process.env) {
-  const hasSep = bin.includes("/") || bin.includes("\\") || path.isAbsolute(bin);
-  const candidates = withProgramExtensions(hasSep ? [path.resolve(bin)] : pathValue(env).split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, bin)));
-  for (const candidate of candidates) {
-    try { fs.accessSync(candidate, fs.constants.X_OK); if (fs.statSync(candidate).isFile()) return { bin, found: true, path: candidate }; } catch {}
-  }
-  return { bin, found: false, path: hasSep ? path.resolve(bin) : null };
-}
 function envReport(env = process.env) {
   return {
     PI_CODEGRAPH: env.PI_CODEGRAPH ?? null,
@@ -330,6 +487,14 @@ function envReport(env = process.env) {
     PI_CODEGRAPH_AUTO_SYNC_DEBOUNCE_MS: env.PI_CODEGRAPH_AUTO_SYNC_DEBOUNCE_MS ?? null,
     PI_CODEGRAPH_ADVISORY: env.PI_CODEGRAPH_ADVISORY ?? null,
     PI_CODEGRAPH_ADVISORY_TIMEOUT_MS: env.PI_CODEGRAPH_ADVISORY_TIMEOUT_MS ?? null,
+    PI_CODEGRAPH_AUTO_INIT: env.PI_CODEGRAPH_AUTO_INIT ?? null,
+    PI_CODEGRAPH_AUTO_INIT_MAX_FILES: env.PI_CODEGRAPH_AUTO_INIT_MAX_FILES ?? null,
+    PI_CODEGRAPH_AUTO_INIT_MAX_DB_BYTES: env.PI_CODEGRAPH_AUTO_INIT_MAX_DB_BYTES ?? null,
+    PI_CODEGRAPH_AUTO_INIT_TIMEOUT_MS: env.PI_CODEGRAPH_AUTO_INIT_TIMEOUT_MS ?? null,
+    PI_CODEGRAPH_AUTO_INIT_FAILURE_TTL_MS: env.PI_CODEGRAPH_AUTO_INIT_FAILURE_TTL_MS ?? null,
+    PI_CODEGRAPH_AUTO_SYNC_MAX_PER_SESSION: env.PI_CODEGRAPH_AUTO_SYNC_MAX_PER_SESSION ?? null,
+    PI_CODEGRAPH_HOOK_TIMEOUT_MS: env.PI_CODEGRAPH_HOOK_TIMEOUT_MS ?? null,
+    PI_CODEGRAPH_DENY_PATHS: env.PI_CODEGRAPH_DENY_PATHS ?? null,
   };
 }
 // The CLI runs `git status` itself. On a large index that holds index.lock for seconds,
@@ -411,8 +576,32 @@ function codegraphDoctor(cwd = process.cwd(), options = {}) {
   try { projectPath = resolveProjectPath({ cwd }, options.path, config); } catch (e) { risks.push(String(e?.message || e)); }
   const binary = executableInfo(config.bin);
   const fresh = freshness(projectPath);
-  const doctor = { generatedAt: new Date().toISOString(), enabled: config.enabled, projectPath, cwd, binary, version: null, initialized: false, status: null, freshness: fresh, freshnessVerdict: freshnessVerdict(fresh), env: envReport(), advisoryBoundary: { localFirst: true, nonBlockingByDefault: true, modelReasoning: "advisory code-index context only; no private reasoning storage" }, risks, recommendations };
+  const assessment = assessEligibility(cwd, { bin: config.bin, enabled: config.enabled, maxFiles: config.autoInitMaxFiles, maxDbBytes: config.autoInitMaxDbBytes, denyPaths: config.denyPaths });
+  const autoInit = autoInitState(projectPath);
+  const doctor = {
+    generatedAt: new Date().toISOString(),
+    enabled: config.enabled,
+    projectPath,
+    cwd,
+    binary,
+    version: null,
+    initialized: false,
+    status: null,
+    freshness: fresh,
+    freshnessVerdict: freshnessVerdict(fresh),
+    eligibility: { eligible: assessment.eligible, reason: assessment.reason, root: assessment.root, trackedFiles: assessment.trackedFiles, limits: assessment.limits },
+    autoInit: { enabled: config.autoInit, maxFiles: config.autoInitMaxFiles, maxDbBytes: config.autoInitMaxDbBytes, timeoutMs: config.autoInitTimeoutMs, failureTtlMs: config.autoInitFailureTtlMs, ...autoInit },
+    hooks: hooksState(projectPath),
+    indexFootprint: null,
+    env: envReport(),
+    advisoryBoundary: { localFirst: true, nonBlockingByDefault: true, modelReasoning: "advisory code-index context only; no private reasoning storage" },
+    risks,
+    recommendations,
+  };
   if (!config.enabled) { recommendations.push("Set PI_CODEGRAPH=1 or unset PI_CODEGRAPH to enable the adapter."); return doctor; }
+  if (!assessment.eligible) { risks.push(`Automatic CodeGraph work is refused for ${assessment.root || assessment.cwd}: ${assessment.reason}.`); recommendations.push(`Move the session into a Git working tree, or pass an explicit path; refusal reason: ${assessment.reason}.`); }
+  if (!config.autoInit) recommendations.push("Automatic initialization is off (PI_CODEGRAPH_AUTO_INIT=0); use /codegraph-init or unset the variable.");
+  if (autoInit.memoActive) risks.push(`A previous automatic init failed for HEAD ${autoInit.memo?.head || "unknown"} (${autoInit.memo?.reason || "unknown"}); retry with /codegraph-init --force.`);
   if (!binary.found) { risks.push(friendlyMissingBinaryMessage(config)); recommendations.push("Install CodeGraph or set PI_CODEGRAPH_BIN to its executable path."); return doctor; }
   let version = runCodegraphSync(cwd, ["--version"], { ...options, timeoutMs: Math.min(config.advisoryTimeoutMs, 3000) });
   if (!version.ok) version = runCodegraphSync(cwd, ["version"], { ...options, timeoutMs: Math.min(config.advisoryTimeoutMs, 3000) });
@@ -423,9 +612,12 @@ function codegraphDoctor(cwd = process.cwd(), options = {}) {
   if (!statusRun.ok && isNotInitializedOutput(statusText)) { risks.push(friendlyNotInitializedMessage(projectPath)); recommendations.push(`Run: codegraph init ${shellQuote(projectPath)} && codegraph index ${shellQuote(projectPath)}`); }
   else if (!statusRun.ok) { risks.push(`CodeGraph status failed: ${statusRun.stderr || statusRun.stdout || statusRun.code}`); }
   else doctor.initialized = true;
-  if (!fresh.gatingSafe) { risks.push(fresh.degradation?.message || fresh.staleReason || "CodeGraph index freshness is not authoritative."); recommendations.push("Run /codegraph-sync after edits, or opt into PI_CODEGRAPH_AUTO_SYNC=1 for debounced background sync."); }
+  const stats = parseStatusStatistics(statusText);
+  doctor.indexFootprint = { path: path.join(projectPath, ".codegraph"), initialized: doctor.initialized, bytes: indexState(projectPath).bytes, files: stats.files, nodes: stats.nodes, edges: stats.edges };
+  if (doctor.initialized && !doctor.hooks.installed.length) recommendations.push("Install commit-time sync hooks: node scripts/install-codegraph-hooks.mjs");
+  if (!fresh.gatingSafe) { risks.push(fresh.degradation?.message || fresh.staleReason || "CodeGraph index freshness is not authoritative."); recommendations.push("Run /codegraph-sync after edits; automatic debounced sync is on unless PI_CODEGRAPH_AUTO_SYNC=0."); }
   if (!config.allowOutsideCwd) recommendations.push("Explicit CodeGraph project paths are confined to cwd; set PI_CODEGRAPH_ALLOW_OUTSIDE=1 only when needed.");
-  if (!config.autoSync) recommendations.push("Auto-sync is off by default to keep prompt turns non-blocking; use /codegraph-sync manually after edits.");
+  if (!config.autoSync) recommendations.push("Auto-sync is off (PI_CODEGRAPH_AUTO_SYNC=0); use /codegraph-sync manually after edits.");
   return doctor;
 }
 function formatDoctor(doctor) {
@@ -436,7 +628,11 @@ function formatDoctor(doctor) {
     `project: ${doctor.projectPath}`,
     `initialized: ${doctor.initialized}`,
     `freshness: ${doctor.freshness?.status || (doctor.freshness?.stale ? "stale" : "unknown")}`,
+    `eligible: ${doctor.eligibility?.eligible ? "yes" : `no (${doctor.eligibility?.reason})`}`,
+    `auto-init: ${doctor.autoInit?.enabled ? "enabled" : "disabled"} last=${doctor.autoInit?.lastAttempt ? `${doctor.autoInit.lastAttempt.outcome}${doctor.autoInit.lastAttempt.reason ? `:${doctor.autoInit.lastAttempt.reason}` : ""}` : "never"}${doctor.autoInit?.memoActive ? " memo-active" : ""}`,
+    `hooks: ${doctor.hooks?.installed?.length ? doctor.hooks.installed.join(", ") : "not installed"}`,
   ];
+  if (doctor.indexFootprint?.initialized) lines.push(`index: ${formatSize(doctor.indexFootprint.bytes)}${doctor.indexFootprint.files ? ` files=${doctor.indexFootprint.files} nodes=${doctor.indexFootprint.nodes ?? "?"} edges=${doctor.indexFootprint.edges ?? "?"}` : ""}`);
   if (doctor.version) lines.push(`version: ${doctor.version}`);
   if (doctor.freshness?.lastSuccessfulAt) lines.push(`last success: ${doctor.freshness.lastSuccessfulAt}`);
   if (doctor.freshness?.dirtyFiles?.length) lines.push(`dirty files: ${doctor.freshness.dirtyFiles.join(", ")}`);
@@ -477,6 +673,8 @@ function parseCliArgs(input) {
     else if (token === "--max-lines") opts.maxLines = Number(next());
     else if (token.startsWith("--max-lines=")) opts.maxLines = Number(token.slice("--max-lines=".length));
     else if (token === "--full" || token === "--index") opts.fullIndex = true;
+    else if (token === "--force") opts.force = true;
+    else if (token === "--apply") opts.apply = true;
     else if (token.startsWith("-")) throw new Error(`Unknown CodeGraph option: ${token}; use --verbose to expand provider output.`);
     else positional.push(token);
   }
@@ -661,11 +859,66 @@ function createCodegraphAdapter(overrides = {}) {
     const timeoutMs = timeout(params.timeoutMs, config);
     await ensureCodegraphInitialized(ctx, projectPath, signal, timeoutMs);
     const op = params.fullIndex ? "index" : "sync";
+    // `codegraph sync -q` exists for git hooks and background maintenance; the
+    // quiet flag is accepted only for incremental sync, never for a full index.
+    const args = op === "sync" && params.quiet === true ? [op, "-q", projectPath] : [op, projectPath];
     try {
-      const run = await runCodegraph(ctx, [op, projectPath], signal, timeoutMs);
-      recordSyncState(projectPath, op, run);
+      const run = await runCodegraph({ cwd: projectPath }, args, signal, timeoutMs);
+      recordSyncState(projectPath, op, run, params.trigger ? { lastTrigger: params.trigger } : {});
+      if (params.quiet === true && params.verbose !== true) {
+        return { content: [{ type: "text", text: `CodeGraph ${op} completed for ${projectPath}` }], details: { generatedAt: new Date().toISOString(), operation: op, projectPath, command: run.command, args: run.args, quiet: true, trigger: params.trigger || null, freshness: freshnessVerdict(freshness(projectPath)) } };
+      }
       return attachResultMetadata(await toolOutput(op, projectPath, run, { verbose: params.verbose === true, maxLines: params.maxLines, command: "codegraph-sync" }), projectPath);
     } catch (e) { recordCodegraphError(projectPath, op, e); throw e; }
+  }
+  function eligibility(ctx, params = {}) {
+    return assessEligibility(requestedProjectPath(ctx, params.path, config), {
+      bin: config.bin,
+      enabled: config.enabled,
+      maxFiles: config.autoInitMaxFiles,
+      maxDbBytes: config.autoInitMaxDbBytes,
+      denyPaths: config.denyPaths,
+    });
+  }
+  // Session-start initialization: one bounded, memoized attempt per revision.
+  // Refusals never invoke the CLI, and an explicit tool call still fails loudly
+  // rather than pretending an uninitialized index is ready.
+  async function ensureIndex(ctx, params = {}) {
+    const assessment = eligibility(ctx, params);
+    const base = { generatedAt: new Date().toISOString(), cwd: ctx.cwd, eligibility: assessment };
+    if (!assessment.eligible) {
+      recordAutoInit(ctx.cwd, { outcome: "skipped", reason: assessment.reason, root: assessment.root, trackedFiles: assessment.trackedFiles });
+      return { ...base, ok: false, skipped: true, action: "none", reason: assessment.reason };
+    }
+    const root = assessment.root;
+    if (assessment.initialized) return { ...base, ok: true, skipped: true, action: "none", reason: "already-initialized", root };
+    if (!config.autoInit && params.force !== true) {
+      recordAutoInit(root, { outcome: "skipped", reason: "auto-init-disabled", root, trackedFiles: assessment.trackedFiles });
+      return { ...base, ok: false, skipped: true, action: "none", reason: "auto-init-disabled", root };
+    }
+    const memo = autoInitMemoAllows(root, { force: params.force === true, ttlMs: config.autoInitFailureTtlMs });
+    if (!memo.allowed) {
+      recordAutoInit(root, { outcome: "skipped", reason: `memo:${memo.reason}`, root, trackedFiles: assessment.trackedFiles });
+      return { ...base, ok: false, skipped: true, action: "none", reason: "failure-memo", memo: memo.memo, root };
+    }
+    const started = Date.now();
+    try {
+      const run = await runCodegraph({ cwd: root }, ["init", root], params.signal, config.autoInitTimeoutMs);
+      const durationMs = Date.now() - started;
+      recordSyncState(root, "index", run, { lastTrigger: "auto-init" });
+      recordAutoInit(root, { outcome: "succeeded", root, durationMs, trackedFiles: assessment.trackedFiles });
+      return { ...base, ok: true, skipped: false, action: "init", root, durationMs, command: run.command };
+    } catch (error) {
+      const durationMs = Date.now() - started;
+      recordAutoInit(root, { outcome: "failed", root, reason: error?.code || "command-failed", durationMs, trackedFiles: assessment.trackedFiles });
+      recordCodegraphError(root, "auto-init", error);
+      return { ...base, ok: false, skipped: false, action: "init", root, durationMs, error: { code: error?.code || "CODEGRAPH_COMMAND_FAILED", message: String(error?.message || error) } };
+    }
+  }
+  function prune(ctx, params = {}) {
+    const report = pruneReport(ctx.cwd, { bin: config.bin });
+    if (params.apply !== true) return { ...report, applied: false };
+    return { ...report, applied: true, removed: applyPrune(report.root, report.candidates) };
   }
   async function query(ctx, params = {}, signal) {
     const projectPath = resolveProjectPath(ctx, params.path, config);
@@ -796,7 +1049,7 @@ function createCodegraphAdapter(overrides = {}) {
     const details = codegraphDoctor(projectPath, { ...params, ...config, path: projectPath });
     return { content: [{ type: "text", text: formatDoctor(details) }], details };
   }
-  return { config, runCodegraph, ensureCodegraphInitialized, status, sync, query, queryStructured, relationsStructured, context, affected, files, doctor, toolOutput, resolveProjectPath: (ctx, p) => resolveProjectPath(ctx, p, config), normalizeProjectFile, recordMutation, recordSyncState, recordCodegraphError, freshness, shouldMarkStaleFromTool, touchedFilesFromTool, toolMutationSnapshot: (cwd, name, input) => toolMutationSnapshot(cwd, name, input, config), changedMutationProjects };
+  return { config, runCodegraph, ensureCodegraphInitialized, ensureIndex, eligibility, prune, status, sync, query, queryStructured, relationsStructured, context, affected, files, doctor, toolOutput, resolveProjectPath: (ctx, p) => resolveProjectPath(ctx, p, config), normalizeProjectFile, recordMutation, recordSyncState, recordCodegraphError, autoInitState, recordAutoInit, autoInitMemoAllows, hooksState, indexFootprint, pruneReport, freshness, shouldMarkStaleFromTool, touchedFilesFromTool, toolMutationSnapshot: (cwd, name, input) => toolMutationSnapshot(cwd, name, input, config), changedMutationProjects };
 }
 
 module.exports = {
@@ -820,6 +1073,13 @@ module.exports = {
   recordMutation,
   recordSyncState,
   recordCodegraphError,
+  autoInitState,
+  recordAutoInit,
+  autoInitMemoAllows,
+  hooksState,
+  indexFootprint,
+  parseStatusStatistics,
+  pruneReport,
   shouldMarkStaleFromTool,
   touchedFilesFromTool,
   toolMutationSnapshot,

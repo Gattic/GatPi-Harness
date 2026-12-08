@@ -7,7 +7,8 @@ import { dirname, join, resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const { createCodeContextService } = require(join(LIB_ROOT, "src", "code-context-service.js"));
+const { createCodeContextService, codegraphMissingIndexHint } = require(join(LIB_ROOT, "src", "code-context-service.js"));
+const { assessEligibility } = require(join(LIB_ROOT, "src", "codegraph-eligibility.js"));
 
 const Operation = StringEnum(["repoMap", "search", "symbolGet", "symbolRelations", "buildQuery", "changeImpact", "diagnostics"] as const);
 const Detail = StringEnum(["card", "outline", "body"] as const);
@@ -25,7 +26,25 @@ export default function codeContextExtension(pi: ExtensionAPI) {
   pi = require("../../../src/pi-extension-kit.js").instrumentExtensionCommands(pi, { extension: "code-context" }) as ExtensionAPI;
   const service = createCodeContextService({ telemetry: { emit: (event: any) => { try { pi.events?.emit?.("code-context:retrieval", event); } catch {} } } });
   const pending = new Map<string, { toolName: string; input: any; nested: boolean }>();
+  let codegraphHinted = false;
+  // One bounded, actionable hint per session when graph results are missing
+  // because the repository was never indexed. Without it an uninitialized index
+  // is indistinguishable from a healthy graph that found nothing.
+  function missingIndexHint(event: any, ctx: any) {
+    if (codegraphHinted) return undefined;
+    const details: any = event.details || {};
+    let assessment: any;
+    try { assessment = assessEligibility(ctx.cwd, { enabled: process.env.PI_CODEGRAPH !== "0" }); } catch { return undefined; }
+    if (!codegraphMissingIndexHint(details, assessment)) return undefined;
+    const content = Array.isArray(event.content) ? event.content : [];
+    if (!content.length || content[0]?.type !== "text") return undefined;
+    codegraphHinted = true;
+    const automatic = process.env.PI_CODEGRAPH_AUTO_INIT !== "0" ? "enabled for this session" : "disabled (PI_CODEGRAPH_AUTO_INIT=0)";
+    const hint = `CodeGraph index missing for ${assessment.root}; these results are lexical-only. Automatic indexing is ${automatic}; otherwise run /codegraph-init.`;
+    return { content: [{ ...content[0], text: `${content[0].text}\n\n${hint}` }, ...content.slice(1)], details: { ...details, codegraphHint: { reason: "index-missing", root: assessment.root, autoInit: automatic } } };
+  }
   pi.on("session_start" as any, async (_event: any, ctx: any) => {
+    codegraphHinted = false;
     const branch = ctx.sessionManager?.getBranch?.() || [];
     const summary = service.startSession(ctx, branch);
     pi.appendEntry?.("code-context.ledger", { event: "session_start", ...summary });
@@ -38,8 +57,9 @@ export default function codeContextExtension(pi: ExtensionAPI) {
     const toolName = event.toolName || event.name || previous?.toolName || "";
     const input = event.input || event.args || previous?.input || {};
     const mark = service.codegraph.shouldMarkStaleFromTool(toolName, input, event.details);
-    if (!mark.stale) return;
-    service.invalidate(service.codegraph.touchedFilesFromTool(ctx.cwd, toolName, input));
+    if (mark.stale) service.invalidate(service.codegraph.touchedFilesFromTool(ctx.cwd, toolName, input));
+    if (toolName !== "code_context") return;
+    return missingIndexHint(event, ctx);
   });
   pi.on("session_compact" as any, async (_event: any, ctx: any) => {
     const result = service.compact(ctx.sessionManager?.getBranch?.() || []);

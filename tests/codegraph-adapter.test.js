@@ -17,6 +17,13 @@ const {
   freshness,
   normalizeProjectFile,
   parseCliArgs,
+  parseStatusStatistics,
+  autoInitMemoAllows,
+  autoInitState,
+  hooksState,
+  indexFootprint,
+  pruneReport,
+  recordAutoInit,
   recordMutation,
   recordSyncState,
   shouldMarkStaleFromTool,
@@ -67,14 +74,26 @@ const missing = codegraphDoctor(tmp, { bin: path.join(tmp, "missing-codegraph"),
 assert.equal(missing.binary.found, false);
 assert.ok(missing.risks.some((r) => /not installed|not on PATH/.test(r)));
 
+const fakeLog = path.join(tmpFixture("pi-codegraph-log-"), "fake.log");
 const fake = writeFakeExecutable(path.join(tmp, "fake-codegraph.js"), `
 const args = process.argv.slice(2);
+require("node:fs").appendFileSync(${JSON.stringify(fakeLog)}, args.join(" ") + "\\n");
 if (args[0] === "affected") console.log(JSON.stringify({ tests: ["tests/foo.test.js"], other: ["src/foo.js"] }));
 else if (args[0] === "status") {
   // The real CLI runs \`git status\`; without this it can take and orphan the index lock.
   if (process.env.GIT_OPTIONAL_LOCKS !== "0") { console.error("status would refresh the Git index"); process.exitCode = 1; }
-  else console.log("initialized");
+  else console.log("initialized\\n\\n  Files:     924\\n  Nodes:     17,761\\n  Edges:     62,815\\n  DB Size:   77.15 MB");
 }
+else if (args[0] === "init") {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const root = args[args.length - 1];
+  fs.mkdirSync(path.join(root, ".codegraph"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".codegraph", "codegraph.db"), "fixture index\\n");
+  console.log("indexed");
+}
+else if (args[0] === "sync") console.log("synced");
+else if (args[0] === "index") console.log("reindexed");
 else if (args[0] === "query") {
   if (args.at(-1) === "malformed") console.log("not-json");
   else if (args.at(-1) === "large") console.log(JSON.stringify(Array.from({ length: 80 }, (_, i) => ({ score: 80 - i, node: { name: "handler" + i, filePath: "src/foo.js", startLine: i + 1, privateField: "provider-only-".repeat(100) } }))));
@@ -170,5 +189,93 @@ assert.equal(healthy.initialized, true);
   assert.equal(staleEmpty.degradation.code, "stale_index", "an empty stale query must carry explicit degradation");
   assert.equal(staleEmpty.gatingSafe, false);
   assert.equal((await adapter.relationsStructured({ cwd: tmp }, { symbol: "foo" })).degradation.code, "stale_index");
+
+  // --- automatic initialization, quiet sync, doctor state, prune reporting ---
+  const stats = parseStatusStatistics("initialized\n\n  Files:     924\n  Nodes:     17,761\n  Edges:     62,815\n  DB Size:   77.15 MB");
+  assert.equal(stats.files, 924);
+  assert.equal(stats.nodes, 17761);
+  assert.equal(stats.edges, 62815);
+  assert.equal(Math.round(stats.databaseBytes / (1024 * 1024)), 77);
+
+  const autoAdapter = createCodegraphAdapter({ bin: fake, timeoutMs: 2000, denyPaths: [], autoInit: true });
+  const plainDir = tmpFixture("pi-codegraph-plain-");
+  const refused = await autoAdapter.ensureIndex({ cwd: plainDir }, {});
+  assert.equal(refused.action, "none");
+  assert.equal(refused.reason, "no-git-repo");
+  assert.equal(refused.ok, false);
+  assert.equal(fs.existsSync(path.join(plainDir, ".codegraph")), false, "a non-git directory must never be indexed");
+
+  const initCalls = () => fs.readFileSync(fakeLog, "utf8").split("\n").filter((line) => line.startsWith("init ")).length;
+  const initResult = await autoAdapter.ensureIndex({ cwd: tmp }, {});
+  assert.equal(initResult.action, "init");
+  assert.equal(initResult.ok, true);
+  assert.equal(initResult.root, fs.realpathSync(tmp));
+  assert.equal(fs.existsSync(path.join(tmp, ".codegraph", "codegraph.db")), true);
+  assert.equal(initCalls(), 1);
+  const alreadyIndexed = await autoAdapter.ensureIndex({ cwd: tmp }, {});
+  assert.equal(alreadyIndexed.action, "none");
+  assert.equal(alreadyIndexed.reason, "already-initialized");
+  assert.equal(initCalls(), 1, "an existing index is never rebuilt automatically");
+
+  const quietSync = await autoAdapter.sync({ cwd: tmp }, { quiet: true, trigger: "fixture" });
+  assert.deepEqual(quietSync.details.args, ["sync", "-q", tmp]);
+  assert.equal(quietSync.details.quiet, true);
+  assert.equal(quietSync.details.trigger, "fixture");
+  assert.match(quietSync.content[0].text, /sync completed/);
+  const fullQuiet = await autoAdapter.sync({ cwd: tmp }, { fullIndex: true, quiet: true });
+  assert.deepEqual(fullQuiet.details.args, ["index", tmp], "a full index never takes the hook's quiet flag");
+
+  recordAutoInit(tmp, { outcome: "failed", reason: "fixture-failure", root: tmp });
+  assert.equal(autoInitMemoAllows(tmp, { ttlMs: 60000 }).allowed, false);
+  assert.equal(autoInitMemoAllows(tmp, { force: true }).allowed, true);
+  assert.equal(autoInitMemoAllows(tmp, { ttlMs: 0 }).allowed, true);
+  assert.equal(autoInitState(tmp).memoActive, true);
+  recordAutoInit(tmp, { outcome: "succeeded", root: tmp });
+  assert.equal(autoInitState(tmp).memoActive, false, "a success clears the failure memo");
+  assert.equal(autoInitState(tmp).lastAttempt.outcome, "succeeded");
+  assert.ok(autoInitState(tmp).attempts >= 2);
+
+  const doctorResult = await autoAdapter.doctor({ cwd: tmp }, {});
+  assert.equal(doctorResult.details.eligibility.eligible, true);
+  assert.equal(doctorResult.details.eligibility.reason, "already-initialized");
+  assert.equal(doctorResult.details.autoInit.enabled, true);
+  assert.equal(doctorResult.details.autoInit.maxFiles, 20000);
+  assert.deepEqual(doctorResult.details.hooks.installed, []);
+  assert.equal(doctorResult.details.indexFootprint.initialized, true);
+  assert.equal(doctorResult.details.indexFootprint.files, 924);
+  assert.equal(doctorResult.details.indexFootprint.nodes, 17761);
+  assert.match(doctorResult.content[0].text, /eligible: yes/);
+  assert.match(doctorResult.content[0].text, /auto-init: enabled/);
+  assert.match(doctorResult.content[0].text, /hooks: not installed/);
+
+  const orphan = path.join(tmp, ".worktrees", "gone");
+  fs.mkdirSync(path.join(orphan, ".codegraph"), { recursive: true });
+  fs.writeFileSync(path.join(orphan, ".codegraph", "codegraph.db"), "orphan index\n");
+  const report = autoAdapter.prune({ cwd: tmp }, {});
+  assert.equal(report.applied, false);
+  assert.deepEqual(report.candidates.map((entry) => entry.worktree), [orphan]);
+  assert.equal(report.candidates[0].reason, "missing-worktree");
+  assert.equal(fs.existsSync(path.join(orphan, ".codegraph", "codegraph.db")), true, "reporting must not delete anything");
+  const applied = autoAdapter.prune({ cwd: tmp }, { apply: true });
+  assert.equal(applied.applied, true);
+  assert.equal(applied.removed.length, 1);
+  assert.equal(fs.existsSync(path.join(orphan, ".codegraph")), false);
+  assert.equal(pruneReport(tmp, { bin: fake }).candidates.length, 0);
+
+  const footprint = indexFootprint(tmp, { bin: fake, timeoutMs: 2000 });
+  assert.equal(footprint.initialized, true);
+  assert.equal(footprint.files, 924);
+  assert.equal(hooksState(tmp).installed.length, 0);
+
+  // Untracked harness state and generated indexes must not make a graph stale.
+  const cleanRepo = tmpFixture("pi-codegraph-noignore-");
+  fs.mkdirSync(path.join(cleanRepo, "src"), { recursive: true });
+  fs.writeFileSync(path.join(cleanRepo, "src", "foo.js"), "module.exports = 1;\n");
+  for (const args of [["init", "-q"], ["config", "user.email", "fixture@example.invalid"], ["config", "user.name", "Fixture"], ["add", "."], ["commit", "-qm", "fixture"]]) assert.equal(spawnSync("git", args, { cwd: cleanRepo }).status, 0);
+  recordSyncState(cleanRepo, "sync", { command: "fixture", stdout: "ok" });
+  fs.mkdirSync(path.join(cleanRepo, ".pi", "codegraph"), { recursive: true });
+  fs.writeFileSync(path.join(cleanRepo, ".pi", "codegraph", "auto-init.json"), "{}\n");
+  assert.equal(freshness(cleanRepo).gatingSafe, true, "untracked harness state must not make a repository stale");
+
   console.log("codegraph adapter checks passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
