@@ -44,6 +44,9 @@ const scheduler = require("./swarm-scheduler");
 const channel = require("./swarm-child-channel");
 const { applyRoadmapPlan, reconcileRoadmapPlan } = require("./roadmap-plan-application");
 const { projectSwarmRun, projectSwarmDetail } = require("./swarm-projection");
+const { FileApprovalStore, enforceToolCall, formatEnforcementDecision } = require("./policy-enforcement");
+const { policyMode } = require("./policy-mode");
+const { gatePolicy } = require("./acp-permission-gate");
 
 class SwarmRuntimeError extends Error {
   constructor(code, message, details = null) {
@@ -755,8 +758,8 @@ class SwarmService {
 
   /**
    * Register an immutable artifact. A proposed patch is admitted only in an
-   * isolated mutation run and only with the exact baseline, candidate tree and
-   * path ownership captured by the existing workspace service.
+   * isolated mutation run and only with the exact baseline and candidate tree
+   * captured by the existing workspace service.
    */
   registerArtifact(runId, artifact, journal = this.journal(runId)) {
     if (!artifact || !artifact.type) throw runtimeError("SWARM_ARTIFACT_INVALID", "swarm artifact requires a type");
@@ -830,7 +833,6 @@ class SwarmService {
           dependencies: clone(task.dependencies),
           expectedArtifacts: clone(task.expectedArtifacts),
           priority: task.priority,
-          ownedPaths: clone(task.ownedPaths),
           correctionOf: task.correctionOf || task.taskId,
         },
         idempotencyKey: `${runId}:task:${task.taskId}:${task.revision + 1}`,
@@ -972,6 +974,7 @@ class SwarmService {
     const verification = scheduler.candidateVerification(state);
     if (!verification) throw runtimeError("SWARM_CANDIDATE_UNVERIFIED", "the current candidate has no passing independent verification");
     if (!this.patchService) throw runtimeError("SWARM_APPLY_SERVICE_MISSING", "the verified patch service is unavailable");
+    this.enforceCandidateWrites(candidate);
     const evidence = { candidateDigest: candidate.digest, verificationId: verification.verificationId, checks: clone(verification.checks) };
     let preview;
     let result;
@@ -1001,6 +1004,7 @@ class SwarmService {
       previewId: preview.id,
       recoveryFile: result.recoveryFile || null,
       appliedAt: result.appliedAt || nowIso(),
+      warnings: mutation.excludedPathWarnings(candidate.artifactIds.map((artifactId) => state.artifacts[artifactId])),
     };
     journal.append({
       type: "application.recorded",
@@ -1011,6 +1015,37 @@ class SwarmService {
     journal.writeSnapshot();
     this.emit(runId, { kind: "application.recorded", outcome: "applied" });
     return receipt;
+  }
+
+  /**
+   * Applying a candidate writes each changed path to the parent tree, so the
+   * policy enforcer decides every path exactly as it decides a session's own
+   * write tool call: the project policy file, the approval store and the shared
+   * policy mode. Nothing is applied unless every path is allowed.
+   */
+  enforceCandidateWrites(candidate) {
+    const options = { cwd: this.cwd, policy: gatePolicy(this.cwd), mode: policyMode(), approvalStore: new FileApprovalStore({ cwd: this.cwd }) };
+    // Candidate paths are relative to Git's parent root, which has symlinks
+    // resolved; naming each file from the real session directory asks the same
+    // question a session tool call naming that file would.
+    const sessionRoot = fs.realpathSync(this.cwd);
+    const refused = candidate.changedPaths
+      .map((entry) => enforceToolCall("write", { path: path.relative(sessionRoot, path.join(candidate.capture.parentRoot, entry.path)) }, options))
+      .filter((decision) => !decision.allow);
+    if (!refused.length) return;
+    const decision = {
+      toolName: "write",
+      action: refused[0].action,
+      mode: options.mode,
+      severity: "deny",
+      reasons: [...new Set(refused.flatMap((entry) => entry.reasons))],
+      missingApprovals: refused.flatMap((entry) => entry.missingApprovals),
+    };
+    throw runtimeError(
+      "SWARM_APPLY_POLICY_DENIED",
+      `the policy enforcer refuses ${refused.length} of ${candidate.changedPaths.length} candidate path(s); nothing was applied.\n${formatEnforcementDecision(decision)}\nApprove each key with /policy-approve <key>, then apply again.`,
+      { decision },
+    );
   }
 
   recordVerification(runId, verification, journal = this.journal(runId)) {
@@ -1373,7 +1408,6 @@ class SwarmService {
         dependencies: task.dependencies,
         expectedArtifacts: task.expectedArtifacts,
         priority: task.priority,
-        ownedPaths: task.ownedPaths,
         correctionOf: task.correctionOf || taskId,
         artifactId,
       },

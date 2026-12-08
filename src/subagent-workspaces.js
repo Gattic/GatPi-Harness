@@ -10,7 +10,7 @@ const DEFAULT_MAX_UNTRACKED_FILES = 200;
 const DEFAULT_MAX_UNTRACKED_BYTES = 8 * 1024 * 1024;
 const DEFAULT_MAX_PATCH_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_CHANGED_PATHS = 1000;
-const FORBIDDEN_PATH_PARTS = new Set([".git", ".pi"]);
+const FORBIDDEN_PATH_PARTS = new Map([[".git", "Git metadata"], [".pi", "private Pi runtime state"]]);
 const SENSITIVE_BASENAME = /^(?:\.env(?:\..*)?|.*(?:credential|credentials|secret|secrets|token|tokens|password|passwd|private[-_.]?key).*)$/i;
 
 function sha256(value) { return crypto.createHash("sha256").update(value).digest("hex"); }
@@ -85,13 +85,16 @@ function safeRelative(relative) {
   return normalized;
 }
 function assertSafeRelative(relative, code = "SUBAGENT_WORKSPACE_PATH_ESCAPE") { const safe = safeRelative(relative); if (!safe) { const error = new Error(`workspace path escapes repository: ${relative}`); error.code = code; throw error; } return safe; }
-function pathForbidden(relative) {
+/** Why a workspace never transfers a path, or null when it may. */
+function forbiddenPathReason(relative) {
   const safe = safeRelative(relative);
-  if (!safe) return true;
+  if (!safe) return "it escapes the repository";
   const parts = safe.split("/");
-  if (parts.some((part) => FORBIDDEN_PATH_PARTS.has(part))) return true;
-  return SENSITIVE_BASENAME.test(parts.at(-1));
+  const part = parts.find((name) => FORBIDDEN_PATH_PARTS.has(name));
+  if (part) return `${part}/ holds ${FORBIDDEN_PATH_PARTS.get(part)}`;
+  return SENSITIVE_BASENAME.test(parts.at(-1)) ? "its file name matches the secret-file pattern" : null;
 }
+function pathForbidden(relative) { return forbiddenPathReason(relative) !== null; }
 function fileHash(file) {
   let stat;
   try { stat = fs.lstatSync(file); } catch { return { type: "missing", hash: null, bytes: 0 }; }
@@ -314,6 +317,13 @@ class SubagentWorkspaceManager {
     writePrivateBuffer(captureIndex, fs.readFileSync(realIndex));
     const env = { GIT_INDEX_FILE: captureIndex };
     git(lease.cwd, ["add", "-A", "--"], { env });
+    // A changed path the workspace never transfers stays out of the patch
+    // instead of failing the capture, and is recorded so callers can report it.
+    const staged = splitNul(git(lease.cwd, ["diff", "--cached", "--no-renames", "--name-only", "-z", lease.baselineCommit, "--"], { encoding: "buffer", env }));
+    const excludedPaths = staged.flatMap((relative) => { const reason = forbiddenPathReason(relative); return reason ? [{ path: relative, reason }] : []; });
+    if (excludedPaths.length) {
+      git(lease.cwd, ["reset", "-q", lease.baselineCommit, "--pathspec-from-file=-", "--pathspec-file-nul"], { env: { ...env, GIT_LITERAL_PATHSPECS: "1" }, input: excludedPaths.map((entry) => entry.path).join("\0") });
+    }
     const patch = git(lease.cwd, ["diff", "--cached", "--binary", "--full-index", lease.baselineCommit, "--"], { encoding: "buffer", env });
     if (patch.length > this.maxPatchBytes) { const error = new Error(`workspace patch exceeds ${this.maxPatchBytes} bytes`); error.code = "SUBAGENT_WORKSPACE_PATCH_LIMIT"; throw error; }
     // Ownership and rollback cover both ends of a rename, not just its destination.
@@ -359,6 +369,8 @@ class SubagentWorkspaceManager {
       patchHash: sha256(patch),
       patchBytes: patch.length,
       changedPaths,
+      excludedPaths: excludedPaths.slice(0, this.maxChangedPaths),
+      excludedPathCount: excludedPaths.length,
       untrackedManifest: changedPaths.filter((entry) => entry.beforeHash == null),
       verification,
       capturedAt: nowIso(),
@@ -370,7 +382,7 @@ class SubagentWorkspaceManager {
   }
   diagnostics(capture, { retained = capture?.retained } = {}) {
     if (!capture) return { policy: "isolated-worktree", retained: false, path: null, patchHash: null, patchBytes: 0, changedPaths: [] };
-    return { policy: "isolated-worktree", retained: Boolean(retained), path: retained ? capture.workspacePath : null, cwd: retained ? capture.workspaceCwd : null, patchFile: retained ? capture.patchFile : null, patchHash: capture.patchHash, patchBytes: capture.patchBytes, changedPaths: capture.changedPaths.map((entry) => entry.path), parentRevision: capture.parentRevision, parentStatusFingerprint: capture.parentStatusFingerprint?.statusHash || null, includedPatchHashes: capture.includedPatchHashes || [], verification: capture.verification };
+    return { policy: "isolated-worktree", retained: Boolean(retained), path: retained ? capture.workspacePath : null, cwd: retained ? capture.workspaceCwd : null, patchFile: retained ? capture.patchFile : null, patchHash: capture.patchHash, patchBytes: capture.patchBytes, changedPaths: capture.changedPaths.map((entry) => entry.path), excludedPaths: capture.excludedPaths.map((entry) => entry.path), parentRevision: capture.parentRevision, parentStatusFingerprint: capture.parentStatusFingerprint?.statusHash || null, includedPatchHashes: capture.includedPatchHashes || [], verification: capture.verification };
   }
   release(leaseInput, { remove = false } = {}) {
     const lease = typeof leaseInput === "string" ? this.readLease(leaseInput) : leaseInput;
@@ -391,6 +403,7 @@ module.exports = {
   sha256,
   safeRelative,
   assertSafeRelative,
+  forbiddenPathReason,
   pathForbidden,
   repositoryRoot,
   resolveProjectWorktree,

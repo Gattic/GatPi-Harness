@@ -13,6 +13,9 @@
  * instead of only the terminal reason; otherwise an operator sees a failed run
  * with no explanation of the missing evidence. A blocked run likewise forwards
  * why it stopped admitting work.
+ *
+ * `/swarm apply` prints each receipt warning ahead of the receipt, so a change a
+ * producer made to an excluded path is reported instead of silently omitted.
  */
 
 const assert = require("node:assert/strict");
@@ -34,5 +37,10 @@ assert.match(viewBlock, /unverified: \(run\.unverified \|\| \[\]\)[\s\S]*?taskId
 for (const field of ["expectedArtifacts", "artifactId", "verificationOutcome"]) {
   assert.match(viewBlock, new RegExp(`${field}:`), `the view carries each task's declared evidence and result: ${field}`);
 }
+
+const applyBlock = source.slice(source.indexOf('if (operation === "apply")'), source.indexOf('if (operation === "recover")'));
+assert.ok(applyBlock.length > 0, "the /swarm apply handler is present");
+assert.match(applyBlock, /receipt\.warnings\.map\(\(warning: string\) => `Warning: \$\{warning\}`\)/, "apply turns each receipt warning into an output line");
+assert.match(applyBlock, /\[\.\.\.warnings, JSON\.stringify\(receipt, null, 2\)\]\.join\("\\n"\), warnings\.length \? "warning" : "info"/, "apply prints warnings before the receipt at warning level");
 
 console.log("swarm extension source tests passed");

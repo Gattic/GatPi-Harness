@@ -9,9 +9,16 @@
  */
 
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { execFileSync } = require("node:child_process");
 const { MUTATION_ROLES, makeService } = require("./helpers/swarm-fixture");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 const { sha256 } = require("../src/swarm-contracts");
+const { FileApprovalStore } = require("../src/policy-enforcement");
+const { SubagentWorkspaceManager } = require("../src/subagent-workspaces");
+const { SwarmSubagentExecutor } = require("../src/swarm-subagent-executor");
+const { policyMode, setPolicyMode } = require("../src/policy-mode");
 
 const BASE = "b".repeat(64);
 const REV = "a".repeat(40);
@@ -26,18 +33,18 @@ function mutationInput(overrides = {}) {
     planApproved: true,
     bindRoadmap: true,
     members: [
-      { handle: "coder", roleId: "coder", brief: "Implement only the owned paths in the isolated workspace" },
+      { handle: "coder", roleId: "coder", brief: "Implement the change in the isolated workspace" },
       { handle: "reviewer", roleId: "patch-reviewer", brief: "Independently verify the integrated candidate" },
     ],
     tasks: [
-      { taskId: "task_code", ownerHandle: "coder", scope: "Change src/owned.js", acceptanceCriteria: ["Patch captured"], expectedArtifacts: ["proposed_patch"], ownedPaths: ["src/owned.js"] },
+      { taskId: "task_code", ownerHandle: "coder", scope: "Change src/owned.js", acceptanceCriteria: ["Patch captured"], expectedArtifacts: ["proposed_patch"] },
       { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify the integrated candidate", acceptanceCriteria: ["Candidate passes checks"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_code"] },
     ],
     ...overrides,
   };
 }
 
-function patchFor(task, { path = "src/owned.js", patchHash = CANDIDATE_PATCH, base = BASE, parentRevision = REV, afterHash = "d".repeat(64) } = {}) {
+function patchFor(task, { path = "src/owned.js", patchHash = CANDIDATE_PATCH, base = BASE, parentRevision = REV, afterHash = "d".repeat(64), excludedPaths = [], excludedPathCount = excludedPaths.length } = {}) {
   return {
     artifactId: `artifact_${task.taskId}_r${task.revision}_patch`,
     type: "proposed_patch",
@@ -56,11 +63,13 @@ function patchFor(task, { path = "src/owned.js", patchHash = CANDIDATE_PATCH, ba
       workspaceCwd: `/tmp/workspaces/${task.taskId}/tree`,
       subagentId: `sub_${task.taskId}`,
       changedPaths: [{ path, beforeHash: null, afterHash, bytes: 10, type: "file" }],
+      excludedPaths,
+      excludedPathCount,
     },
   };
 }
 
-function fakeCandidateBuilder({ fail = null } = {}) {
+function fakeCandidateBuilder({ fail = null, root = "/repo" } = {}) {
   const calls = [];
   return {
     calls,
@@ -73,7 +82,7 @@ function fakeCandidateBuilder({ fail = null } = {}) {
         schemaVersion: 2,
         candidateFileHash: CANDIDATE_TREE,
         subagentId: `candidate_${runId}`,
-        parentRoot: first.parentStatusFingerprint.root,
+        parentRoot: root,
         parentRevision: first.parentRevision,
         parentStatusFingerprint: first.parentStatusFingerprint,
         workspacePath: `/tmp/candidates/${runId}`,
@@ -127,7 +136,7 @@ function makeMutationService(cwd, options = {}) {
     roles: MUTATION_ROLES,
     config: { mutation: "isolated" },
     handler: handlerFor(options.handler || {}),
-    candidateBuilder: options.builder || fakeCandidateBuilder(),
+    candidateBuilder: options.builder || fakeCandidateBuilder({ root: cwd }),
     patchService: options.patchService || fakePatchService(),
   });
 }
@@ -155,10 +164,6 @@ function candidateOf(service, runId) {
   const noApply = makeService(gateCwd, { roles: MUTATION_ROLES, config: { mutation: "isolated" }, candidateBuilder: fakeCandidateBuilder() }).service;
   assert.throws(() => noApply.create(mutationInput(), { defer: true }), /requires the existing verified patch service/);
 
-  const noPaths = mutationInput();
-  noPaths.tasks[0].ownedPaths = [];
-  assert.throws(() => isolated.create(noPaths, { defer: true }), /requires explicit owned paths/);
-
   const noArtifact = mutationInput();
   noArtifact.tasks[0].expectedArtifacts = ["evidence_packet"];
   assert.throws(() => isolated.create(noArtifact, { defer: true }), /must declare a proposed_patch artifact/);
@@ -168,20 +173,6 @@ function candidateOf(service, runId) {
   dependent.tasks.unshift({ taskId: "task_prep", ownerHandle: "scout", scope: "Prepare context", acceptanceCriteria: ["Context recorded"], expectedArtifacts: ["evidence_packet"] });
   dependent.tasks.find((task) => task.taskId === "task_code").dependencies = ["task_prep"];
   assert.throws(() => isolated.create(dependent, { defer: true }), /depends on another task/);
-
-  const overlap = mutationInput({
-    members: [
-      { handle: "coder", roleId: "coder", brief: "First owned change" },
-      { handle: "coder2", roleId: "coder", brief: "Second owned change" },
-      { handle: "reviewer", roleId: "patch-reviewer", brief: "Independent verification" },
-    ],
-    tasks: [
-      { taskId: "task_code", ownerHandle: "coder", scope: "Change src/", acceptanceCriteria: ["Patch"], expectedArtifacts: ["proposed_patch"], ownedPaths: ["src/"] },
-      { taskId: "task_code2", ownerHandle: "coder2", scope: "Change src/owned.js", acceptanceCriteria: ["Patch"], expectedArtifacts: ["proposed_patch"], ownedPaths: ["src/owned.js"] },
-      { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify", acceptanceCriteria: ["Pass"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_code", "task_code2"] },
-    ],
-  });
-  assert.throws(() => isolated.create(overlap, { defer: true }), /overlapping paths/);
 
   const missingVerifierDep = mutationInput();
   missingVerifierDep.tasks[1].dependencies = [];
@@ -194,7 +185,7 @@ function candidateOf(service, runId) {
 
   // ---- Happy path: verified proposal, parent untouched, explicit apply -------
   const happyCwd = tmpFixture("pi-swarm-m3-happy-");
-  const builder = fakeCandidateBuilder();
+  const builder = fakeCandidateBuilder({ root: happyCwd });
   const patches = fakePatchService();
   const happy = makeMutationService(happyCwd, { builder, patchService: patches }).service;
   const created = happy.create(mutationInput(), { defer: true });
@@ -222,6 +213,7 @@ function candidateOf(service, runId) {
   await assert.rejects(happy.applyCandidate({ runId, candidateDigest: "0".repeat(64), explicit: true, confirmation: runId }), /digest does not match/);
   const receipt = await happy.applyCandidate({ runId, candidateDigest: projection.run.candidate.digest, explicit: true, confirmation: runId });
   assert.equal(receipt.applied, true);
+  assert.deepEqual(receipt.warnings, [], "a candidate without excluded edits applies without warnings");
   assert.equal(receipt.candidateDigest, projection.run.candidate.digest);
   assert.equal(patches.applies.length, 1);
   assert.equal(patches.applies[0].explicit, true);
@@ -255,7 +247,7 @@ function candidateOf(service, runId) {
   assert.equal(mismatched.verifications[0].candidateDigest, mismatched.run.candidate.digest);
   console.log("mutation verification controls passed");
 
-  // ---- Forbidden paths, ownership conflicts and stale baseline ---------------
+  // ---- Any repository path, forbidden paths and same-path conflicts ---------
   const forbiddenCwd = tmpFixture("pi-swarm-m3-forbidden-");
   const forbidden = makeMutationService(forbiddenCwd, { handler: { patch: null } }).service;
   const forbiddenRun = forbidden.create(mutationInput(), { defer: true });
@@ -263,11 +255,33 @@ function candidateOf(service, runId) {
   forbidden.executor.executeAttempt = forbiddenHandler;
   await assert.rejects(forbidden.drive(forbiddenRun.runId), /forbidden path/);
 
-  const outsideCwd = tmpFixture("pi-swarm-m3-outside-");
-  const outside = makeMutationService(outsideCwd).service;
-  const outsideRun = outside.create(mutationInput(), { defer: true });
-  outside.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { path: "docs/other.md" }) });
-  await assert.rejects(outside.drive(outsideRun.runId), /outside the task's owned paths/);
+  // A producer is not confined to paths named up front: the task scope names
+  // src/owned.js, and a change to an unrelated file still becomes the candidate.
+  const anyPathCwd = tmpFixture("pi-swarm-m3-any-path-");
+  const anyPath = makeMutationService(anyPathCwd).service;
+  const anyPathRun = anyPath.create(mutationInput(), { defer: true });
+  anyPath.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { path: "docs/other.md" }) });
+  await anyPath.drive(anyPathRun.runId);
+  assert.equal(anyPath.projection(anyPathRun.runId).run.state, "succeeded");
+  assert.deepEqual(candidateOf(anyPath, anyPathRun.runId).changedPaths.map((entry) => entry.path), ["docs/other.md"]);
+
+  const samePathCwd = tmpFixture("pi-swarm-m3-same-path-");
+  const samePath = makeMutationService(samePathCwd).service;
+  const samePathRun = samePath.create(mutationInput({
+    members: [
+      { handle: "coder", roleId: "coder", brief: "First change" },
+      { handle: "coder2", roleId: "coder", brief: "Second change" },
+      { handle: "reviewer", roleId: "patch-reviewer", brief: "Independent verification" },
+    ],
+    tasks: [
+      { taskId: "task_code", ownerHandle: "coder", scope: "Change the module", acceptanceCriteria: ["Patch"], expectedArtifacts: ["proposed_patch"] },
+      { taskId: "task_code2", ownerHandle: "coder2", scope: "Change the module again", acceptanceCriteria: ["Patch"], expectedArtifacts: ["proposed_patch"] },
+      { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify", acceptanceCriteria: ["Pass"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_code", "task_code2"] },
+    ],
+  }), { defer: true });
+  // The same file under a different case is the same path in Git's index.
+  samePath.executor.executeAttempt = ({ task }) => ({ resultStatus: "succeeded", disposition: "completed", artifacts: [patchFor(task, { path: task.taskId === "task_code" ? "src/owned.js" : "SRC/Owned.js" })] });
+  await assert.rejects(samePath.drive(samePathRun.runId), /also changes: (?:src\/owned\.js|SRC\/Owned\.js)/);
 
   const conflictCwd = tmpFixture("pi-swarm-m3-conflict-");
   const conflictBuilder = fakeCandidateBuilder({ fail: Object.assign(new Error("seed patch conflicts"), { code: "SUBAGENT_WORKSPACE_SEED_PATCH_STALE" }) });
@@ -304,6 +318,119 @@ function candidateOf(service, runId) {
   assert.equal(rollbackReceipt.applied, false);
   assert.equal(rollbackReceipt.recoveryFile, ".pi/subagents/patches/recovery.json");
   console.log("mutation apply controls passed");
+
+  // ---- The policy enforcer decides every candidate write ---------------------
+  // The same project policy file, approval store and shared mode that gate a
+  // session's own write tool calls decide each path the candidate would write.
+  const policyCwd = tmpFixture("pi-swarm-m3-policy-");
+  fs.mkdirSync(path.join(policyCwd, ".pi", "policy-gate"), { recursive: true });
+  fs.writeFileSync(path.join(policyCwd, ".pi", "policy-gate", "policy.json"), JSON.stringify({ denyPathPrefixes: [path.join(policyCwd, "protected")] }));
+  const policyPatches = fakePatchService();
+  const policed = makeMutationService(policyCwd, { patchService: policyPatches }).service;
+  const policyRun = policed.create(mutationInput(), { defer: true });
+  policed.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { path: "protected/settings.json" }) });
+  await policed.drive(policyRun.runId);
+  assert.equal(policed.projection(policyRun.runId).run.state, "succeeded", "policy decides application, not the run");
+  const policyDigest = candidateOf(policed, policyRun.runId).digest;
+  const applyPolicyRun = () => policed.applyCandidate({ runId: policyRun.runId, candidateDigest: policyDigest, explicit: true, confirmation: policyRun.runId });
+  const sessionMode = policyMode();
+  try {
+    setPolicyMode("block");
+    const blocked = await applyPolicyRun().then(() => null, (error) => error);
+    assert.equal(blocked?.code, "SWARM_APPLY_POLICY_DENIED");
+    assert.match(blocked.message, /refuses 1 of 1 candidate path/);
+    assert.match(blocked.message, /denied path prefix/);
+    assert.equal(blocked.details.decision.action, "block");
+    assert.equal(policyPatches.previews.length + policyPatches.applies.length, 0, "a refused candidate is neither previewed nor applied");
+    assert.equal(policed.projection(policyRun.runId).run.applied, false);
+    assert.equal(policed.projection(policyRun.runId).run.applyReceipt, null);
+
+    setPolicyMode("approval");
+    const pending = await applyPolicyRun().then(() => null, (error) => error);
+    assert.equal(pending?.details?.decision.action, "approval-required", "apply answers to the shared policy mode");
+
+    setPolicyMode("block");
+    const approvals = new FileApprovalStore({ cwd: policyCwd });
+    for (const item of blocked.details.decision.missingApprovals) approvals.approve(item.request);
+    const policyReceipt = await applyPolicyRun();
+    assert.equal(policyReceipt.applied, true, "a granted approval admits the refused path");
+    assert.equal(policyPatches.applies.length, 1);
+  } finally {
+    setPolicyMode(sessionMode);
+  }
+
+  // Git records the parent root with symlinks resolved; a session started from a
+  // linked spelling of the same checkout still writes inside its repository.
+  const realCwd = tmpFixture("pi-swarm-m3-real-");
+  const linkedCwd = path.join(tmpFixture("pi-swarm-m3-link-"), "checkout");
+  fs.symlinkSync(realCwd, linkedCwd, "dir");
+  const linked = makeMutationService(linkedCwd, { builder: fakeCandidateBuilder({ root: realCwd }) }).service;
+  const linkedRun = linked.create(mutationInput(), { defer: true });
+  await linked.drive(linkedRun.runId);
+  const linkedReceipt = await linked.applyCandidate({ runId: linkedRun.runId, candidateDigest: candidateOf(linked, linkedRun.runId).digest, explicit: true, confirmation: linkedRun.runId });
+  assert.equal(linkedReceipt.applied, true);
+  console.log("mutation policy authority passed");
+
+  // ---- Excluded edits are reported at apply, never applied -------------------
+  // A real workspace capture leaves .pi/ and secret-named changes out of the
+  // patch; the producer's artifact carries them and apply warns about each one.
+  const excludedCwd = tmpFixture("pi-swarm-m3-excluded-");
+  const gitIn = (args) => execFileSync("git", args, { cwd: excludedCwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Pi Test", GIT_AUTHOR_EMAIL: "pi@example.invalid", GIT_COMMITTER_NAME: "Pi Test", GIT_COMMITTER_EMAIL: "pi@example.invalid" } });
+  gitIn(["init", "-q"]);
+  for (const file of ["src/owned.js", "src/tokenizer.js", ".pi/extensions/tool.ts"]) {
+    fs.mkdirSync(path.dirname(path.join(excludedCwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(excludedCwd, file), "base\n");
+  }
+  gitIn(["add", "."]);
+  gitIn(["commit", "-qm", "base"]);
+  const workspaces = new SubagentWorkspaceManager({ cwd: excludedCwd });
+  const excludedPatches = fakePatchService();
+  const excluded = makeMutationService(excludedCwd, { patchService: excludedPatches }).service;
+  let producerCapture = null;
+  excluded.executor.executeAttempt = (context) => {
+    const { task, attempt } = context;
+    if (task?.taskId !== "task_code") return handlerFor()(context);
+    const lease = workspaces.acquire({ subagentId: `sub_${attempt.attemptId}`, parentSessionId: "session", task: task.scope });
+    fs.writeFileSync(path.join(lease.cwd, "src/owned.js"), "changed\n");
+    fs.writeFileSync(path.join(lease.cwd, "src/tokenizer.js"), "changed\n");
+    fs.writeFileSync(path.join(lease.cwd, ".pi/extensions/tool.ts"), "changed\n");
+    fs.writeFileSync(path.join(lease.cwd, ".env"), "SYNTHETIC_SECRET=redacted\n");
+    producerCapture = workspaces.capture(lease, { status: "succeeded" });
+    return { ...SwarmSubagentExecutor.mapResult({ status: "succeeded" }, { attempt, task, created: { id: lease.subagentId }, capture: producerCapture }), disposition: "completed" };
+  };
+  const excludedRun = excluded.create(mutationInput(), { defer: true });
+  await excluded.drive(excludedRun.runId);
+  assert.equal(excluded.projection(excludedRun.runId).run.state, "succeeded", "excluded edits no longer fail the producer");
+  assert.deepEqual(candidateOf(excluded, excludedRun.runId).changedPaths.map((entry) => entry.path), ["src/owned.js"]);
+  assert.doesNotMatch(fs.readFileSync(producerCapture.patchFile, "utf8"), /SYNTHETIC_SECRET|tool\.ts|tokenizer/);
+  const excludedReceipt = await excluded.applyCandidate({ runId: excludedRun.runId, candidateDigest: candidateOf(excluded, excludedRun.runId).digest, explicit: true, confirmation: excludedRun.runId });
+  assert.equal(excludedReceipt.applied, true);
+  assert.deepEqual(excludedReceipt.warnings, [
+    ".env was changed by task_code but is not applied: its file name matches the secret-file pattern",
+    ".pi/extensions/tool.ts was changed by task_code but is not applied: .pi/ holds private Pi runtime state",
+    "src/tokenizer.js was changed by task_code but is not applied: its file name matches the secret-file pattern",
+  ]);
+  assert.deepEqual(excludedPatches.applies[0].preview.changedPaths.map((entry) => entry.path), ["src/owned.js"], "only transferable paths reach the parent");
+  assert.equal(excluded.projection(excludedRun.runId).run.applyReceipt.outcome, "applied");
+
+  // The journal keeps a bounded sample with the exact count.
+  const manyCwd = tmpFixture("pi-swarm-m3-many-excluded-");
+  const manyExcluded = Array.from({ length: 20 }, (_, index) => ({ path: `.pi/generated/${String(index).padStart(2, "0")}.json` }));
+  const many = makeMutationService(manyCwd).service;
+  many.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { excludedPaths: manyExcluded }) });
+  const manyRun = many.create(mutationInput(), { defer: true });
+  await many.drive(manyRun.runId);
+  const manyReceipt = await many.applyCandidate({ runId: manyRun.runId, candidateDigest: candidateOf(many, manyRun.runId).digest, explicit: true, confirmation: manyRun.runId });
+  assert.equal(manyReceipt.warnings.length, 17);
+  assert.equal(manyReceipt.warnings.at(-1), "task_code changed 4 more excluded path(s) that are not listed and not applied");
+
+  // An excluded-path record must name a path the workspace actually excludes.
+  const lyingCwd = tmpFixture("pi-swarm-m3-lying-excluded-");
+  const lying = makeMutationService(lyingCwd).service;
+  lying.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { excludedPaths: [{ path: "src/other.js" }] }) });
+  const lyingRun = lying.create(mutationInput(), { defer: true });
+  await assert.rejects(lying.drive(lyingRun.runId), /does not exclude: src\/other\.js/);
+  console.log("mutation excluded-path warnings passed");
 
   // ---- Candidate invalidation after a correction -----------------------------
   const correctionCwd = tmpFixture("pi-swarm-m3-correction-");

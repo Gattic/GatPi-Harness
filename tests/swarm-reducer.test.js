@@ -39,8 +39,8 @@ function baseEvents() {
     ev(4, "member.registered", { memberId: "member_b", handle: "critic", roleId: "reviewer", roleRevision: "sha256:bb", brief: "review", groupIds: [] }),
     ev(5, "run.plan_proposed", { revision: 1, title: "Recovery audit", milestones: [{ title: "Audit", goals: ["collect", "review"] }] }),
     ev(6, "run.plan_approved", { revision: 1, roadmapBinding: { applied: true, roadmapId: "roadmap_x" } }),
-    ev(7, "task.assigned", { taskId: "task_collect", revision: 1, ownerMemberId: "member_a", scope: "collect", acceptanceCriteria: ["packet"], dependencies: [], expectedArtifacts: ["evidence_packet"], priority: 5, ownedPaths: [] }),
-    ev(8, "task.assigned", { taskId: "task_review", revision: 1, ownerMemberId: "member_b", scope: "review", acceptanceCriteria: ["review"], dependencies: ["task_collect"], expectedArtifacts: ["evidence_packet"], priority: 1, ownedPaths: [] }),
+    ev(7, "task.assigned", { taskId: "task_collect", revision: 1, ownerMemberId: "member_a", scope: "collect", acceptanceCriteria: ["packet"], dependencies: [], expectedArtifacts: ["evidence_packet"], priority: 5 }),
+    ev(8, "task.assigned", { taskId: "task_review", revision: 1, ownerMemberId: "member_b", scope: "review", acceptanceCriteria: ["review"], dependencies: ["task_collect"], expectedArtifacts: ["evidence_packet"], priority: 1 }),
     ev(9, "post.accepted", { postId: "post_1", authorId: "member_a", authorKind: "member", recipientIds: ["member_b"], kind: "evidence", taskId: "task_collect", contentRef: "content_1", contentSha256: "sha", bodyChars: 10 }),
     ev(10, "attempt.reserved", { attemptId: "attempt_a1", memberId: "member_a", taskId: "task_collect", taskRevision: 1, leaseEpoch: 1, continuityMode: "context-packet", predecessorAttemptId: null, deliveredSeqs: [], deliveredPostIds: [], tokenSha256: "sha256:tok" }, { actor: SYSTEM }),
     ev(11, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a", receiptId: "rcpt_a", continuityMode: "context-packet" }, { actor: SYSTEM }),
@@ -151,7 +151,7 @@ assert.equal(recoveryResumed.members.member_b.status, "runnable", "resume re-adm
 // A task revision supersedes older artifacts, invalidates verification and counts corrections.
 const corrected = reduceSwarmEvents([
   ...baseEvents(),
-  ev(15, "task.revised", { taskId: "task_collect", revision: 2, ownerMemberId: "member_a", scope: "collect again", acceptanceCriteria: ["packet"], dependencies: [], expectedArtifacts: ["evidence_packet"], priority: 5, ownedPaths: [], correctionOf: "task_collect" }),
+  ev(15, "task.revised", { taskId: "task_collect", revision: 2, ownerMemberId: "member_a", scope: "collect again", acceptanceCriteria: ["packet"], dependencies: [], expectedArtifacts: ["evidence_packet"], priority: 5, correctionOf: "task_collect" }),
 ], RUN);
 assert.equal(corrected.tasks.task_collect.revision, 2);
 assert.equal(corrected.tasks.task_collect.correctionRounds, 1);
@@ -209,7 +209,7 @@ assert.equal(failedAttempt.tasks.task_review.blockedReason, "prerequisite-failed
 // The cascade reaches dependents of dependents.
 const cascaded = reduceSwarmEvents([
   ...baseEvents().slice(0, 10),
-  ev(11, "task.assigned", { taskId: "task_publish", revision: 1, ownerMemberId: "member_b", scope: "publish", acceptanceCriteria: ["publish"], dependencies: ["task_review"], expectedArtifacts: [], priority: 1, ownedPaths: [] }),
+  ev(11, "task.assigned", { taskId: "task_publish", revision: 1, ownerMemberId: "member_b", scope: "publish", acceptanceCriteria: ["publish"], dependencies: ["task_review"], expectedArtifacts: [], priority: 1 }),
   ev(12, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a", receiptId: "rcpt_a", continuityMode: "context-packet" }, { actor: SYSTEM }),
   ev(13, "attempt.settled", { attemptId: "attempt_a1", resultStatus: "failed", disposition: null, reason: { code: "SUBAGENT_PREFLIGHT_BLOCKED" }, subagentId: "sub_a", receiptId: "rcpt_a" }, { actor: SYSTEM }),
 ], RUN);

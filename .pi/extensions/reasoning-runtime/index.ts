@@ -2457,7 +2457,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("swarm", {
-    description: "Start or inspect a durable swarm run: /swarm <task> | mutation <task> --paths a,b | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]",
+    description: "Start or inspect a durable swarm run: /swarm <task> | mutation <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]",
     handler: async (args: any, ctx: any) => {
       if (!runtime) return ctx.ui.notify("Reasoning runtime is not initialized", "warning");
       const swarms = swarmAdapter();
@@ -2489,11 +2489,8 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
           return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted; inspect with /swarm status ${projection.runId} or /swarm board ${projection.runId}.`, "info");
         }
         if (operation === "mutation") {
-          const tokensAfterVerb = rest.replace(/^mutation\s+/i, "").trim().split(/\s+/).filter(Boolean);
-          const pathIndex = tokensAfterVerb.indexOf("--paths");
-          if (pathIndex < 1 || pathIndex === tokensAfterVerb.length - 1) return ctx.ui.notify("Usage: /swarm mutation <task> --paths <repo/path>[,<repo/path>...] — creates an isolated coder+verifier run with an explicitly approved plan and roadmap gate.", "warning");
-          const mutationTask = tokensAfterVerb.slice(0, pathIndex).join(" ");
-          const ownedPaths = tokensAfterVerb.slice(pathIndex + 1).join(" ").split(",").map((entry) => entry.trim()).filter(Boolean);
+          const mutationTask = rest.replace(/^mutation\b/i, "").trim();
+          if (!mutationTask) return ctx.ui.notify("Usage: /swarm mutation <task> — creates an isolated coder+verifier run with an explicitly approved plan and roadmap gate. The coder may change any repository file; the policy enforcer decides which changed paths /swarm apply may write.", "warning");
           const context = swarmContextFor(ctx);
           const projection = swarms.create({
             task: mutationTask,
@@ -2504,11 +2501,11 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
             parentSessionId: context.parentSessionId,
             parentBranchId: context.parentBranchId,
             members: [
-              { handle: "coder", roleId: "coder", brief: "Implement only the explicitly owned paths inside the leased isolated Git workspace; never touch the parent tree." },
+              { handle: "coder", roleId: "coder", brief: "Implement the task inside the leased isolated Git workspace, changing whichever repository files it needs; never touch the parent tree." },
               { handle: "verifier", roleId: "patch-reviewer", brief: "Independently inspect and verify the one integrated candidate against its exact digest." },
             ],
             tasks: [
-              { taskId: "task_code", ownerHandle: "coder", scope: mutationTask, acceptanceCriteria: ["An immutable proposed patch is captured for the owned paths", "Checks actually run are reported"], expectedArtifacts: ["proposed_patch"], ownedPaths },
+              { taskId: "task_code", ownerHandle: "coder", scope: mutationTask, acceptanceCriteria: ["An immutable proposed patch is captured", "Checks actually run are reported"], expectedArtifacts: ["proposed_patch"] },
               { taskId: "task_verify", ownerHandle: "verifier", scope: `Independently verify the integrated candidate for: ${mutationTask}`, acceptanceCriteria: ["The exact candidate digest is inspected", "A passed or failed verdict with checks is reported"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_code"] },
             ],
           }, context);
@@ -2524,11 +2521,12 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
           const parts = remainder.split(/\s+/).filter(Boolean);
           const runId = parts[0];
           const candidateDigest = parts[1];
-          if (!runId || !candidateDigest) return ctx.ui.notify("Usage: /swarm apply <run-id> <candidate-digest> — applies the verified composite patch to the parent working tree after confirmation.", "warning");
+          if (!runId || !candidateDigest) return ctx.ui.notify("Usage: /swarm apply <run-id> <candidate-digest> — applies the verified composite patch to the parent working tree after confirmation; the policy enforcer must allow every changed path.", "warning");
           const confirmed = await ctx.ui.confirm("Apply verified swarm candidate?", `Run ${runId}\nCandidate ${candidateDigest}\nThis writes the verified composite patch to the parent working tree; the existing patch service rolls back on a failed post-apply check.`);
           if (!confirmed) return ctx.ui.notify("Swarm candidate apply cancelled.", "info");
           const receipt = await swarms.applyCandidate({ runId, candidateDigest, explicit: true, confirmation: runId, actor: { kind: "operator", id: "operator" } });
-          return ctx.ui.notify(JSON.stringify(receipt, null, 2), "info");
+          const warnings = receipt.warnings.map((warning: string) => `Warning: ${warning}`);
+          return ctx.ui.notify([...warnings, JSON.stringify(receipt, null, 2)].join("\n"), warnings.length ? "warning" : "info");
         }
         if (operation === "recover") {
           const requested = remainder.split(/\s+/).filter(Boolean)[0];
@@ -2570,7 +2568,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
         if (operation === "graph") return ctx.ui.notify(JSON.stringify(swarms.graph(runId), null, 2), "info");
         if (operation === "artifacts") return ctx.ui.notify(JSON.stringify(swarms.artifacts(runId), null, 2), "info");
         if (operation === "board") return ctx.ui.notify(JSON.stringify(swarms.detail(runId, { includeBodies: true, limit: 40 }), null, 2), "info");
-        return ctx.ui.notify("Usage: /swarm <task> | mutation <task> --paths a,b | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]", "warning");
+        return ctx.ui.notify("Usage: /swarm <task> | mutation <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]", "warning");
       } catch (error: any) { ctx.ui.notify(error?.message || String(error), "warning"); }
     },
   });

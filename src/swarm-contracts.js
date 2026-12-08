@@ -163,7 +163,6 @@ const DEFAULT_SWARM_LIMITS = Object.freeze({
 
 const HANDLE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const ID_PATTERN = /^[a-z][a-z0-9_]{0,79}$/;
-const SAFE_RELATIVE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*(?:^|\/)\.git(?:\/|$))[^\\\u0000-\u001f]+$/;
 
 class SwarmContractError extends Error {
   constructor(code, message) {
@@ -290,12 +289,6 @@ function assertId(value, kind) {
   return id;
 }
 
-function assertSafeRelativePath(value, name = "path") {
-  const path = String(value || "").replace(/\\/g, "/").trim();
-  if (!path || !SAFE_RELATIVE_PATH.test(path)) throw contractError("SWARM_PATH_INVALID", `${name} must be a repository-relative path: ${value}`);
-  return path;
-}
-
 /** Validate a post body against size and the existing secret scanner. */
 function validatePostText(text, { maxPostChars = DEFAULT_SWARM_LIMITS.maxPostChars, file = "swarm-post" } = {}) {
   const sanitized = sanitizePostText(text);
@@ -398,7 +391,6 @@ function validateTaskSpec(input = {}, { memberIds = [] } = {}) {
     if (!ARTIFACT_TYPES.includes(type)) throw contractError("SWARM_ARTIFACT_TYPE_INVALID", `task ${taskId} declares an invalid artifact type: ${type}`);
   }
   const priority = Number.isFinite(Number(input.priority)) ? Math.max(0, Math.floor(Number(input.priority))) : 0;
-  const paths = (input.ownedPaths || []).map((value) => assertSafeRelativePath(value, "ownedPath"));
   return {
     taskId,
     revision: Math.max(1, Math.floor(Number(input.revision || 1))),
@@ -408,7 +400,6 @@ function validateTaskSpec(input = {}, { memberIds = [] } = {}) {
     dependencies,
     expectedArtifacts,
     priority,
-    ownedPaths: [...new Set(paths)].sort(),
     status: TASK_STATES.includes(input.status) ? input.status : "pending",
     correctionOf: input.correctionOf ? assertId(input.correctionOf, "task") : null,
   };
@@ -513,7 +504,6 @@ module.exports = {
   normalizeHandle,
   assertHandle,
   assertId,
-  assertSafeRelativePath,
   validatePostText,
   validatePostKind,
   resolveRecipients,

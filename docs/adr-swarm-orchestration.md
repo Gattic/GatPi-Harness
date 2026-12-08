@@ -44,9 +44,15 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    sidecar refuses to start when its contract does not allow the channel tools.
 6. **Read-only is the default; mutation is opt-in twice and fail-closed.** A mutation run requires
    `PI_SWARM_MUTATION=isolated` and an explicit `mutation: "isolated"` run input, an approved plan,
-   an applied parent roadmap plan, disjoint producer-owned paths, isolated proposed-patch roles and
-   an independent isolated-only verifier. The parent stays unchanged until a separate explicit
-   `/swarm apply <run-id> <candidate-digest>` confirmation; apply uses the existing verified patch
+   an applied parent roadmap plan, isolated proposed-patch roles and an independent isolated-only
+   verifier. Tasks declare no path whitelist: a producer may change any repository file, and two
+   producers may not change the same path. A change to a `.git/`, `.pi/` or secret-named path is
+   left out of the producer's patch; the patch artifact records it (a sample of 16 and the exact
+   count), and `/swarm apply` reports each one as a warning. The parent stays
+   unchanged until a separate explicit `/swarm apply <run-id> <candidate-digest>` confirmation. Apply
+   first puts every changed path to the policy enforcer as a write to the parent, with the same
+   project policy, approval store and shared mode as a session's own write tool call; any refusal
+   applies nothing and names the `/policy-approve` keys. Apply then uses the existing verified patch
    service and its rollback. Auto-routing stays default `off`; creating a run is an explicit
    `/swarm` operator action.
 7. **Extensions reach swarm internals only through the boundary.** `SwarmAdapter` is the single
@@ -84,7 +90,7 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 | Read-only projections and pagination | `src/swarm-projection.js` |
 | Durable run service | `src/swarm-runtime.js` |
 | Subagent-backed attempts and candidate seeding | `src/swarm-subagent-executor.js` |
-| Mutation admission, ownership and patch validation | `src/swarm-mutation.js` |
+| Mutation admission and patch validation | `src/swarm-mutation.js` |
 | Integrated composite candidate | `src/swarm-candidate.js` |
 | Boundary surface | `src/integration-boundary/swarm.js`, `boundary.swarms` |
 | Extension commands/tools/publisher | `.pi/extensions/reasoning-runtime/index.ts` |
@@ -95,7 +101,7 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 - `boundary.swarms` uses the adapter's operation names rather than the illustrative `boundary.swarms`
   method list; behavior and validation are equivalent.
 - Apply is operator-only (`/swarm apply`); it is never a model-callable tool. Mutation creation is
-  also operator-only (`/swarm mutation <task> --paths ...`); models can inspect the candidate but
+  also operator-only (`/swarm mutation <task>`); models can inspect the candidate but
   cannot create or apply it.
 - Mutation tasks must be independent in this release: a producer task with dependencies is refused
   because dependent candidate materialization is not released.
@@ -120,8 +126,8 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 `tests/swarm-journal.test.js`, `tests/swarm-child-channel.test.js`, `tests/swarm-runtime.test.js`,
 `tests/swarm-runtime-controls.test.js`, `tests/swarm-subagent-executor.test.js` (fake adapter plus
 offline real-RPC end-to-end through `SubagentService`), `tests/swarm-mutation.test.js` (admission,
-artifact ownership, candidate verification, correction invalidation, stale/rollback apply and
-negative controls), `tests/swarm-candidate.test.js` (real isolated workspace composite build over a
+unrestricted and same-path patches, candidate verification, policy-enforcer apply authority,
+correction invalidation, stale/rollback apply and negative controls), `tests/swarm-candidate.test.js` (real isolated workspace composite build over a
 dirty baseline with rollback) and `tests/swarm-adapter.test.js` pass.
 `tests/swarm-extension-source.test.js` pins the operator-created read-only run to declare the
 `evidence_packet` its tasks must register and pins the published run view to forward the settlement's

@@ -193,7 +193,6 @@ function applyTaskAssigned(state, event, { revised = false } = {}) {
     dependencies: clone(payload.dependencies || []),
     expectedArtifacts: clone(payload.expectedArtifacts || []),
     priority: Number(payload.priority || 0),
-    ownedPaths: clone(payload.ownedPaths || []),
     status: task ? "pending" : "assigned",
     assignedSeq: task ? task.assignedSeq : event.seq,
     revisedSeq: revised ? event.seq : null,
