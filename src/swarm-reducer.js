@@ -619,6 +619,7 @@ function applyEvent(state, event) {
     case "run.resumed":
       if (runState !== "paused" && runState !== "blocked") return anomaly(state, event, "resume-not-applicable", runState);
       state.run.state = state.run.planApproved ? "running" : "planning";
+      delete state.run.blockedReason;
       for (const member of Object.values(state.members)) {
         if (member.status === "paused") member.status = state.run.planApproved ? "runnable" : "registered";
         // An explicit resume clears a recovery ambiguity block, but a real

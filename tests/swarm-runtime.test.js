@@ -145,9 +145,49 @@ assert.equal(replay.projection.ownership.present, false);
 assert.equal(service.list().length, 1);
 assert.equal(service.list()[0].runId, runId);
 
+async function waitFor(predicate, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("timed out waiting for the scheduled pump");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+// Nobody awaits the pump create() schedules, so a failure there must block the
+// run with its cause instead of leaving it `running` with nothing driving it
+// until the deadline; an explicit resume then re-admits its members.
+const failingCwd = tmpFixture("pi-swarm-pump-failure-");
+const failing = makeService(failingCwd, { handler: evidenceHandler });
+const failingRun = failing.service.create(baseInput());
+// The pump runs on a microtask: a file where the control directory belongs
+// makes it throw before any attempt is reserved.
+const controlPath = path.join(failingCwd, ".pi", "swarm", "runs", failingRun.runId, "control");
+fs.writeFileSync(controlPath, "");
+await waitFor(() => failing.service.projection(failingRun.runId).run.state === "blocked");
+assert.match(failing.service.projection(failingRun.runId).run.blockedReason, /^recovery-pump-failed:ENOTDIR$/);
+assert.equal(failing.executor.calls.length, 0);
+fs.rmSync(controlPath);
+failing.service.resume({ runId: failingRun.runId });
+await waitFor(() => failing.service.projection(failingRun.runId).run.terminal);
+const recovered = failing.service.projection(failingRun.runId);
+assert.equal(recovered.run.state, "succeeded");
+assert.equal(recovered.run.blockedReason, null, "resuming clears the block reason");
+assert.equal(failing.executor.calls.length, 2);
+await failing.service.close();
+
 await service.close();
 assert.equal(service.closed, true);
 assert.equal(service.runs.size, 0);
+
+// A closed service never pumps again, so it refuses work instead of leaving a
+// run `running` under a live owner with no activation until its deadline.
+const closedError = (error) => error.code === "SWARM_SERVICE_CLOSED";
+const runsDir = path.join(cwd, ".pi", "swarm", "runs");
+const runCount = fs.readdirSync(runsDir).length;
+assert.throws(() => service.create(baseInput()), closedError);
+assert.equal(fs.readdirSync(runsDir).length, runCount, "a refused run creates no state");
+assert.throws(() => service.post({ runId, recipients: ["@scout"], kind: "operator_instruction", text: "late instruction" }), closedError);
+await assert.rejects(service.reconcile({ runId, resume: true }), closedError);
 
 console.log("swarm-runtime happy-path tests passed");
 })().catch((error) => {

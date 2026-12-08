@@ -11,7 +11,8 @@
  * The same handler publishes the Fleet run view. A terminal run reports the
  * declared artifacts it could not verify, so the view must forward that detail
  * instead of only the terminal reason; otherwise an operator sees a failed run
- * with no explanation of the missing evidence.
+ * with no explanation of the missing evidence. A blocked run likewise forwards
+ * why it stopped admitting work.
  */
 
 const assert = require("node:assert/strict");
@@ -28,6 +29,7 @@ assert.match(createBlock, /taskId: "task_execute"[\s\S]*expectedArtifacts: \["ev
 const viewBlock = source.slice(source.indexOf("function swarmRunView("), source.indexOf("function swarmSnapshot("));
 assert.ok(viewBlock.length > 0, "the Fleet publisher view is present");
 assert.match(viewBlock, /terminalReason: run\.terminalReason \|\| null/, "the view carries the terminal reason");
+assert.match(viewBlock, /blockedReason: run\.blockedReason \|\| null/, "the view carries why a run is blocked");
 assert.match(viewBlock, /unverified: \(run\.unverified \|\| \[\]\)[\s\S]*?taskId:[\s\S]*?reason:/, "the view forwards the unverified artifact detail");
 for (const field of ["expectedArtifacts", "artifactId", "verificationOutcome"]) {
   assert.match(viewBlock, new RegExp(`${field}:`), `the view carries each task's declared evidence and result: ${field}`);

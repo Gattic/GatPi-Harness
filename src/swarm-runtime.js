@@ -169,6 +169,14 @@ class SwarmService {
     if (!this.enabled) throw runtimeError("SWARM_DISABLED", "swarm orchestration is disabled (set PI_SWARM_ENABLED=1 to admit new runs)");
   }
 
+  /**
+   * A closed service never pumps again, so admitting work into it would leave a
+   * run `running` under a live owner until its deadline with nothing driving it.
+   */
+  assertOpen() {
+    if (this.closed) throw runtimeError("SWARM_SERVICE_CLOSED", "swarm orchestration was closed with its parent session and cannot drive runs");
+  }
+
   assertExecutor() {
     if (!this.executor || typeof this.executor.executeAttempt !== "function") {
       throw runtimeError("SWARM_EXECUTOR_UNAVAILABLE", "swarm orchestration requires a subagent executor; no run was started");
@@ -204,6 +212,7 @@ class SwarmService {
   /** Create a durable read-only swarm run and return its public projection. */
   create(input = {}, options = {}) {
     this.assertEnabled();
+    this.assertOpen();
     const task = sanitizePostText(input.task);
     if (!task) throw runtimeError("SWARM_TASK_REQUIRED", "a swarm run requires a bounded task");
     if (task.length > 4000) throw runtimeError("SWARM_TASK_TOO_LARGE", "swarm task exceeds 4000 characters");
@@ -374,6 +383,7 @@ class SwarmService {
   }
 
   ownedJournal(runId) {
+    this.assertOpen();
     const journal = this.journal(runId);
     if (journal.ownerEpoch == null) {
       const ownership = journal.acquireOwner({ reason: "resume-ownership" });
@@ -1045,11 +1055,34 @@ class SwarmService {
     if (entry.pumping) return;
     queueMicrotask(() => {
       if (this.closed || entry.pumping) return;
-      this.step(runId).catch(() => {
-        // A failed step leaves durable state intact; the caller sees the error
-        // through status/reconcile instead of an unhandled rejection.
-      });
+      this.step(runId).catch((error) => this.recordPumpFailure(runId, error));
     });
+  }
+
+  /**
+   * Nobody awaits a background pump, so a failure would otherwise leave the run
+   * `running` with nothing driving it until the deadline. Block the run with the
+   * cause instead; the `recovery` prefix lets an explicit resume re-admit its
+   * members once the operator has addressed it.
+   */
+  recordPumpFailure(runId, error) {
+    try {
+      const journal = this.journal(runId);
+      const state = journal.state();
+      if (this.closed || state.run.state !== "running") return;
+      const code = String(error?.code || error?.name || "Error");
+      journal.append({
+        type: "run.blocked",
+        actor: { kind: "system", id: "swarm-runtime" },
+        payload: { reason: `recovery-pump-failed:${code}`, code, detail: String(error?.message || error).slice(0, 400) },
+        idempotencyKey: `${runId}:blocked:pump:${state.seq}`,
+      });
+      journal.writeSnapshot();
+      this.emit(runId, { kind: "run.blocked", reason: "pump-failed" });
+    } catch {
+      // The journal itself is unwritable (for example, ownership was lost), so
+      // the run cannot record its own block; reconcile reports that state.
+    }
   }
 
   async pump(runId) {
@@ -1388,6 +1421,7 @@ class SwarmService {
    * operator-forced path, which is recorded as such.
    */
   async reconcile({ runId, takeover = false, force = false, resume = false } = {}) {
+    this.assertOpen();
     const journal = this.journal(runId);
     let ownership = journal.ownerStatus();
     if (journal.ownerEpoch == null && !ownership.live) {
