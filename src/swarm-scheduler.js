@@ -220,8 +220,12 @@ function runOutcomeCandidate(state) {
     const current = (task.artifactIds || [])
       .map((artifactId) => state.artifacts[artifactId])
       .filter((artifact) => artifact && artifact.validation !== "superseded");
+    // An evidence packet is the evidence itself and a read-only run has no
+    // independent verifier for it, so registration satisfies the declaration.
+    // Patches and verification receipts still require a verified receipt, which
+    // is why a run cannot claim success from a settled task alone.
     if (!current.length) unverified.push({ taskId: task.taskId, reason: "missing-artifact" });
-    else if (!current.some((artifact) => artifact.validation === "verified")) unverified.push({ taskId: task.taskId, reason: "artifact-unverified" });
+    else if (!current.some((artifact) => artifact.validation === "verified" || artifact.type === "evidence_packet")) unverified.push({ taskId: task.taskId, reason: "artifact-unverified" });
   }
   if (unverified.length) return { state: "failed", reason: "declared-artifacts-unverified", unverified, applied };
   if (failedMembers.length) return { state: "partial", reason: "member-failed", members: failedMembers.map((member) => member.memberId), applied };

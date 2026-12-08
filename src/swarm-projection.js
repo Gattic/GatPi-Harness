@@ -64,6 +64,7 @@ function runSummary(state, { now, ownership, digest }) {
       settledAt: run.settledAt,
       deadlineAt: run.deadlineAt,
       terminalReason: run.terminalReason,
+      unverified: clone(run.unverified || []),
       blockedReason: run.blockedReason || null,
       terminal: TERMINAL_RUN_STATES.includes(run.state),
       mutation: run.mutation,

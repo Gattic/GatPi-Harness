@@ -82,7 +82,7 @@ const oldFixtureResult = process.env.PI_SUBAGENT_EXECUTION_FIXTURE_RESULT;
 
   const created = service.createSubagent({ parentSessionId: "sess_policy", role: "researcher", task: "Map the launch fixture.", roleContract: researcher, effort: "xhigh", ...inference });
   assert.equal(created.effort, "xhigh");
-  assert.equal(created.budget.wallClockMs, 540000, "the record budget is scaled before launch");
+  assert.equal(created.budget.wallClockMs, researcher.budget.maxModelCalls * 90000, "the record budget is scaled before launch");
   assert.throws(() => service.createSubagent({ parentSessionId: "sess_policy", task: "bad effort", roleContract: researcher, effort: "extreme" }), (error) => error.code === "SUBAGENT_EFFORT_INVALID");
 
   // Queue admission: one slot busy for longer than the queue budget is reported before launch.
@@ -94,7 +94,7 @@ const oldFixtureResult = process.env.PI_SUBAGENT_EXECUTION_FIXTURE_RESULT;
   assert.equal(queued.decision, "degraded");
   assert(queued.degradations.includes("queue-wait-may-exceed-budget"));
   assert.equal(queued.queue.running, 1);
-  assert(queued.queue.worstCaseWaitMs > reviewer.budget.maxQueueWaitMs && queued.queue.worstCaseWaitMs <= 540000);
+  assert(queued.queue.worstCaseWaitMs > reviewer.budget.maxQueueWaitMs && queued.queue.worstCaseWaitMs <= created.budget.wallClockMs, "the worst-case wait is bounded by the running child's budget");
   const free = service.preflightSubagent({ parentSessionId: "sess_policy_2", task: "Run beside the researcher.", roleContract: reviewer, ...inference }, { concurrency: 2 });
   assert.equal(free.queue.worstCaseWaitMs, 0, "a free slot means no queue wait");
   assert.equal(free.degradations.includes("queue-wait-may-exceed-budget"), false);

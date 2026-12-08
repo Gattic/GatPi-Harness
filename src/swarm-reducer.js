@@ -36,6 +36,7 @@ function emptyState(runId) {
       settledAt: null,
       deadlineAt: null,
       terminalReason: null,
+      unverified: [],
       planRevision: 0,
       planTitle: null,
       planMilestones: [],
@@ -436,6 +437,18 @@ function applyPostDelivered(state, event) {
   member.mailboxCursor = Math.max(member.mailboxCursor || 0, Number(payload.throughSeq || 0));
 }
 
+// The settlement reports which declared artifacts were never registered or
+// never verified. Keep the bounded detail so an operator sees why a run failed
+// instead of only the terminal reason.
+const MAX_UNVERIFIED_ROWS = 32;
+function boundedUnverified(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .slice(0, MAX_UNVERIFIED_ROWS)
+    .map((entry) => ({ taskId: String(entry?.taskId || "").slice(0, 80), reason: String(entry?.reason || "").slice(0, 80) }))
+    .filter((entry) => entry.taskId || entry.reason);
+}
+
 function applyRunSettled(state, event) {
   const payload = event.payload;
   const runState = String(payload.state || "failed");
@@ -443,6 +456,7 @@ function applyRunSettled(state, event) {
   state.run.state = runState;
   state.run.settledAt = event.recordedAt;
   state.run.terminalReason = payload.reason || null;
+  state.run.unverified = boundedUnverified(payload.unverified);
   for (const member of Object.values(state.members)) {
     if (member.status === "active") member.status = "waiting";
     if (!["retired", "failed"].includes(member.status)) member.statusReason = `run-${runState}`;

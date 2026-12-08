@@ -97,6 +97,24 @@ assert.equal(settled.artifacts.length, 2);
 assert.equal(settled.posts, undefined, "the run projection carries no posts or bodies");
 assert.equal(settled.diagnostics.anomalyCount, 0);
 
+// A run whose tasks declare an evidence packet cannot settle green when the
+// attempt registered none: the failure names the missing evidence instead of
+// leaving an empty board that looks successful.
+const missingCwd = tmpFixture("pi-swarm-missing-evidence-");
+const missing = makeService(missingCwd, { handler: () => ({ resultStatus: "succeeded", disposition: "completed" }) }).service;
+const missingCreated = missing.create(baseInput());
+const missingDriven = await missing.drive(missingCreated.runId);
+assert.equal(missingDriven.terminal, true);
+assert.equal(missingDriven.reason, "failed");
+const missingProjection = missing.projection(missingCreated.runId);
+assert.equal(missingProjection.run.state, "failed");
+assert.equal(missingProjection.run.terminalReason, "declared-artifacts-unverified");
+assert.equal(missingProjection.counts.artifacts, 0);
+assert.deepEqual(missingProjection.run.unverified, [
+  { taskId: "task_collect", reason: "missing-artifact" },
+  { taskId: "task_review", reason: "missing-artifact" },
+], "the projection names each task whose declared evidence never arrived");
+
 // The board is paginated and only exposes bodies on explicit request.
 const metadataOnly = service.detail(runId, { limit: 1 });
 assert.equal(metadataOnly.posts.length, 1);

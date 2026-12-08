@@ -137,28 +137,41 @@ assert.deepEqual(packet.posts.map((post) => post.postId), ["post_1"]);
 assert.equal(packet.truncated, true);
 assert.deepEqual(packet.seqs, [9]);
 
-// Outcome candidates: unverified declared artifacts fail; verified artifacts succeed.
-const outcomeUnverified = stateFor([
+// Outcome candidates: a declared evidence packet is satisfied by registration
+// (a read-only run has no independent verifier for its own evidence), while a
+// task that declares an artifact and registers nothing still fails.
+const outcomeMissing = stateFor([
   { ...collectTask, expectedArtifacts: ["evidence_packet"], status: "settled" },
-], [
-  ev(9, "artifact.registered", { artifactId: "artifact_a1", taskId: "task_collect", producerAttemptId: null, type: "evidence_packet", digest: "sha256:a", changedPaths: [], artifact: {} }, SYSTEM),
-]);
-outcomeUnverified.tasks.task_collect.status = "settled";
-const unverifiedOutcome = runOutcomeCandidate(outcomeUnverified);
-assert.equal(unverifiedOutcome.state, "failed");
-assert.equal(unverifiedOutcome.reason, "declared-artifacts-unverified");
+], []);
+outcomeMissing.tasks.task_collect.status = "settled";
+const missingOutcome = runOutcomeCandidate(outcomeMissing);
+assert.equal(missingOutcome.state, "failed");
+assert.equal(missingOutcome.reason, "declared-artifacts-unverified");
+assert.deepEqual(missingOutcome.unverified, [{ taskId: "task_collect", reason: "missing-artifact" }], "a settled task with no registered evidence cannot settle the run green");
 
-const outcomeVerified = stateFor([
+const outcomeEvidence = stateFor([
   { ...collectTask, expectedArtifacts: ["evidence_packet"], status: "settled" },
 ], [
   ev(9, "artifact.registered", { artifactId: "artifact_a1", taskId: "task_collect", producerAttemptId: null, type: "evidence_packet", digest: "sha256:a", changedPaths: [], artifact: {} }, SYSTEM),
-  ev(10, "verification.recorded", { verificationId: "verification_a1", candidateDigest: "sha256:a", artifactId: "artifact_a1", taskId: "task_collect", checks: [], outcome: "passed" }, SYSTEM),
 ]);
-outcomeVerified.tasks.task_collect.status = "settled";
-const verifiedOutcome = runOutcomeCandidate(outcomeVerified);
-assert.equal(verifiedOutcome.state, "succeeded");
-assert.equal(verifiedOutcome.applied, false, "a read-only run settles without an apply receipt");
-assert.equal(verifiedOutcome.reason, "declared-scope-settled");
+outcomeEvidence.tasks.task_collect.status = "settled";
+const evidenceOutcome = runOutcomeCandidate(outcomeEvidence);
+assert.equal(evidenceOutcome.state, "succeeded");
+assert.equal(evidenceOutcome.applied, false, "a read-only run settles without an apply receipt");
+assert.equal(evidenceOutcome.reason, "declared-scope-settled");
+
+// A proposed patch still requires a verified receipt; registration alone is not
+// evidence that the change was checked.
+const outcomePatch = stateFor([
+  { ...collectTask, expectedArtifacts: ["proposed_patch"], status: "settled" },
+], [
+  ev(9, "artifact.registered", { artifactId: "artifact_p1", taskId: "task_collect", producerAttemptId: null, type: "proposed_patch", digest: "sha256:p", changedPaths: [], artifact: {} }, SYSTEM),
+]);
+outcomePatch.tasks.task_collect.status = "settled";
+const patchOutcome = runOutcomeCandidate(outcomePatch);
+assert.equal(patchOutcome.state, "failed");
+assert.equal(patchOutcome.reason, "declared-artifacts-unverified");
+assert.deepEqual(patchOutcome.unverified, [{ taskId: "task_collect", reason: "artifact-unverified" }]);
 
 // A settled task with a failed member is partial, and unfinished work blocks settlement.
 const partialState = stateFor([collectTask]);

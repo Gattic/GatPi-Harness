@@ -31,6 +31,12 @@ const MAX_INBOUND_BYTES = 64 * 1024;
 const MAX_YIELD_CHARS = 2000;
 const MAX_DELIVERY_FILE_BYTES = 512 * 1024;
 
+// The child-side collaboration tools the role sidecar registers for a swarm
+// member. They are not part of any role contract: a launch grants them to the
+// member attempt, and both the child tool allowlist and the sidecar policy must
+// name them or the child can read neither its inbox nor the board.
+const SWARM_CHANNEL_TOOLS = Object.freeze(["swarm_inbox", "swarm_post", "swarm_yield"]);
+
 const ENV_KEYS = Object.freeze({
   runId: "PI_SWARM_RUN_ID",
   memberId: "PI_SWARM_MEMBER_ID",
@@ -248,6 +254,7 @@ module.exports = {
   MAX_YIELD_CHARS,
   MAX_DELIVERY_FILE_BYTES,
   POST_KINDS,
+  SWARM_CHANNEL_TOOLS,
   ENV_KEYS,
   swarmBindingFromEnv,
   swarmEnvForAttempt,

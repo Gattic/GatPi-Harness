@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const { ROLE_OUTPUT_SCHEMAS, ROLE_CONTRACT_VERSION } = require("./role-result-schemas");
 const { specialistRoleInputs } = require("./specialist-roles");
 const { skillAwarenessPrompt } = require("./skill-awareness");
+const { SWARM_CHANNEL_TOOLS } = require("./swarm-child-channel");
 
 const ROLE_CONTRACT_SCHEMA_VERSION = 2;
 // Canonical delegate model; keep in sync with the role pins in
@@ -33,7 +34,7 @@ const THINKING_CALL_WALL_CLOCK_MS = Object.freeze({ off: 30000, minimal: 30000, 
 const AUTO_ROUTE_POLICIES = Object.freeze(["never", "suggest", "shadow", "delegate"]);
 const BUILTIN_CHILD_TOOLS = Object.freeze(["read", "grep", "find", "ls", "edit", "write", "bash"]);
 const SIDECAR_TOOLS = Object.freeze(["role_diff", "role_verify", "role_domain", "submit_role_result"]);
-const ACTUAL_CHILD_TOOLS = Object.freeze([...BUILTIN_CHILD_TOOLS, ...SIDECAR_TOOLS]);
+const ACTUAL_CHILD_TOOLS = Object.freeze([...BUILTIN_CHILD_TOOLS, ...SIDECAR_TOOLS, ...SWARM_CHANNEL_TOOLS]);
 const DEFAULT_REJECTED_SUMMARIES = Object.freeze(["placeholder", "todo", "tbd", "n/a", "none", "unknown", "noop", "no-op", "fixme"]);
 
 // Short public purposes rendered into the skills-side specialist roster. Role
@@ -189,7 +190,7 @@ function defineRole(input) {
 const DEFAULT_ROLE_CONTRACTS = Object.freeze([
   defineRole({ roleId: "coordinator", intent: "coordinate", workspacePolicy: "handler-only", mutationPolicy: "forbidden", allowedTools: [], budget: { maxModelCalls: 0, maxToolCalls: 0, wallClockMs: 0, maxQueueWaitMs: 0 }, memoryPolicy: "read-write", autoRoutePolicy: "never", objective: "Aggregate validated upstream role results and make an explicit public coordination decision.", evidenceRules: "Use only typed upstream results and preserve failed/incomplete status.", completion: "Return an aggregation decision through the handler result schema." }),
   defineRole({ roleId: "planner", intent: "plan", workspacePolicy: "shared-readonly", mutationPolicy: "forbidden", allowedTools: ["read", "grep", "find", "ls", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 4, maxToolCalls: 24, wallClockMs: 240000, maxQueueWaitMs: 120000, maxResultChars: 18000 }, memoryPolicy: "read-only", autoRoutePolicy: "suggest", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true }, objective: "Produce a scoped implementation plan with assumptions, risks, dependencies, acceptance checks, and an executable roadmapPlan hierarchy when implementation will follow.", evidenceRules: "Cite repository paths for material assumptions, label uncertainty, and keep roadmap milestones and goals bounded and public.", completion: "Reserve the final model call for correcting or completing one typed submission. Return a meaningful evidence-backed plan; executable plans include a non-placeholder roadmapPlan so the parent can map milestones to tasks and goals to nested subtask roadmaps before implementation." }),
-  defineRole({ roleId: "researcher", intent: "research", workspacePolicy: "shared-readonly", mutationPolicy: "forbidden", allowedTools: ["read", "grep", "find", "ls", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 6, maxToolCalls: 48, wallClockMs: 300000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "shadow", objective: "Gather and synthesize nontrivial bounded repository evidence relevant to the delegated question; use worker for simple lookups.", evidenceRules: "Provide paths, observations, and uncertainty; never copy full files or transcripts.", completion: "Findings distinguish fact, inference, and missing evidence." }),
+  defineRole({ roleId: "researcher", intent: "research", workspacePolicy: "shared-readonly", mutationPolicy: "forbidden", allowedTools: ["read", "grep", "find", "ls", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 8, maxToolCalls: 48, wallClockMs: 300000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "shadow", objective: "Gather and synthesize nontrivial bounded repository evidence relevant to the delegated question; use worker for simple lookups.", evidenceRules: "Provide paths, observations, and uncertainty; never copy full files or transcripts.", completion: "Findings distinguish fact, inference, and missing evidence." }),
   defineRole({ roleId: "reviewer", intent: "review", workspacePolicy: "shared-readonly", mutationPolicy: "forbidden", allowedTools: ["read", "grep", "find", "ls", "role_diff", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 8, maxToolCalls: 48, wallClockMs: 180000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "shadow", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true, requireVerificationVerdict: true }, objective: "Review the requested change for correctness, security, policy, and regression risk.", evidenceRules: "Rank findings by severity and cite exact paths; do not invent defects. Start with one broad role_diff and use path-scoped follow-ups instead of repeating the same broad diff.", completion: "Reserve the final model call for submit_role_result; return a meaningful summary, supporting evidence, severity-ranked findings, and verification.status=passed or failed as the explicit verdict." }),
   defineRole({ roleId: "patch-reviewer", displayName: "Patch Reviewer", intent: "review", workspacePolicy: "isolated-worktree", mutationPolicy: "isolated-only", allowedTools: ["read", "grep", "find", "ls", "role_diff", "submit_role_result"], deniedTools: ["edit", "write", "bash", "powershell"], budget: { maxModelCalls: 8, maxToolCalls: 48, wallClockMs: 180000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "never", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true, requireVerificationVerdict: true }, objective: "Review an upstream isolated proposed patch without applying it to the parent tree.", evidenceRules: "Inspect the isolated patch, rank findings by severity, cite relative paths, and do not mutate files.", completion: "Reserve the final model call for submit_role_result; return a meaningful summary, supporting evidence, severity-ranked findings, and verification.status=passed or failed as the explicit verdict.", outputSchema: ROLE_OUTPUT_SCHEMAS.reviewer }),
   defineRole({ roleId: "coder", intent: "implement", workspacePolicy: "isolated-worktree", mutationPolicy: "proposed-patch", allowedTools: ["read", "grep", "find", "ls", "edit", "write", "bash", "submit_role_result"], budget: { maxModelCalls: 8, maxToolCalls: 64, wallClockMs: 480000, maxQueueWaitMs: 180000 }, memoryPolicy: "read-only", autoRoutePolicy: "delegate", completionPolicy: { minimumSummaryChars: 32, requireEvidence: true, requireVerificationVerdict: true }, settings: { aliases: ["code", "implementer"] }, objective: "Implement the delegated change only inside the leased isolated Git workspace.", evidenceRules: "Report changed paths, checks actually run, and residual risks; never claim parent application.", completion: "Reserve the final model call for one corrected typed submission. Return either a meaningful evidence-backed proposed patch or an authoritatively matched baseline-satisfied disposition, plus a passed/failed verification report; accidental or unchecked no-op submissions are invalid." }),
@@ -246,6 +247,24 @@ function validateRoleContract(input = {}) {
   contract.modelPreference = contract.modelPolicy.preference || null;
   contract.timeoutMs = contract.budget?.wallClockMs ?? null;
   return contract;
+}
+
+/**
+ * Grant the swarm collaboration channel to one member launch.
+ *
+ * A swarm member runs as an ordinary role sidecar, so its tool surface is
+ * derived from the role contract: `--tools` and the sidecar's own policy gate
+ * both read `toolPolicy`. A role contract never names the channel tools, so a
+ * swarm attempt must extend its launch contract instead of editing the role.
+ * The returned contract is what createSubagent stores, so the launch digest,
+ * the child tool allowlist and the sidecar policy stay one source of truth.
+ */
+function grantSwarmChannelTools(contractInput) {
+  const contract = validateRoleContract(contractInput);
+  const deniedChannel = contract.toolPolicy.deniedTools.filter((tool) => SWARM_CHANNEL_TOOLS.includes(tool));
+  if (deniedChannel.length) throw new Error(`role ${contract.roleId} denies the swarm channel tools: ${deniedChannel.join(", ")}`);
+  const allowedTools = unique([...contract.toolPolicy.allowedTools, ...SWARM_CHANNEL_TOOLS]);
+  return validateRoleContract({ ...contract, toolPolicy: { allowedTools, deniedTools: contract.toolPolicy.deniedTools } });
 }
 
 function createCustomReadOnlyContract({ roleId, systemPrompt, budget = {}, modelPolicy } = {}) {
@@ -444,10 +463,12 @@ module.exports = {
   AUTO_ROUTE_POLICIES,
   BUILTIN_CHILD_TOOLS,
   SIDECAR_TOOLS,
+  SWARM_CHANNEL_TOOLS,
   ACTUAL_CHILD_TOOLS,
   DEFAULT_ROLE_CONTRACTS,
   normalizeRoleId,
   validateRoleContract,
+  grantSwarmChannelTools,
   createCustomReadOnlyContract,
   narrowRoleContract,
   roleRevisionHash,

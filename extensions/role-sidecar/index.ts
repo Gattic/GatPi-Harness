@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const { SpecialistToolsAdapter } = require("../../src/integration-boundary.js");
-const { swarmBindingFromEnv, writeSwarmPost, writeSwarmYield, readSwarmInbox } = require("../../src/swarm-child-channel.js");
+const { swarmBindingFromEnv, writeSwarmPost, writeSwarmYield, readSwarmInbox, SWARM_CHANNEL_TOOLS } = require("../../src/swarm-child-channel.js");
 const { POST_KINDS: SWARM_POST_KINDS, DISPOSITIONS: SWARM_DISPOSITIONS } = require("../../src/swarm-contracts.js");
 const specialistTools = new SpecialistToolsAdapter();
 
@@ -291,6 +291,10 @@ export default function roleSidecar(pi: ExtensionAPI) {
 
   const swarmBinding = swarmBindingFromEnv(process.env);
   if (swarmBinding) {
+    // A member that cannot reach its inbox or the board is a silent failure, so
+    // refuse the launch instead of running a child that cannot collaborate.
+    const missingChannel = SWARM_CHANNEL_TOOLS.filter((name: string) => !specialistTools.toolAllowedByPolicy(contract.toolPolicy, name));
+    if (missingChannel.length) throw new Error(`swarm member role contract must allow the channel tools: ${missingChannel.join(", ")}`);
     pi.registerTool({
       name: "swarm_inbox",
       label: "Swarm inbox",

@@ -6,6 +6,7 @@ const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 const { CAPABILITIES, assertPrivateMode } = require("./helpers/capabilities");
 const channel = require("../src/swarm-child-channel");
+const { ACTUAL_CHILD_TOOLS, grantSwarmChannelTools, DEFAULT_ROLE_CONTRACTS, toolAllowedByPolicy } = require("../src/role-contracts");
 
 const RUN = "swarm_00000000000000aa";
 const MEMBER = "member_00000000000000bb";
@@ -136,5 +137,19 @@ if (CAPABILITIES.symlinks) {
 
 // A missing yield or inbox is absence, not failure.
 assert.equal(channel.takeSwarmYield(controlDir, "attempt_00000000000000dd"), null);
+
+// The channel tools are part of the child tool vocabulary, and a swarm launch
+// grants them to a role contract without editing the role itself.
+assert.deepEqual([...channel.SWARM_CHANNEL_TOOLS], ["swarm_inbox", "swarm_post", "swarm_yield"]);
+for (const tool of channel.SWARM_CHANNEL_TOOLS) assert.ok(ACTUAL_CHILD_TOOLS.includes(tool), `${tool} is a known child tool`);
+const researcher = DEFAULT_ROLE_CONTRACTS.find((contract) => contract.roleId === "researcher");
+assert.equal(toolAllowedByPolicy(researcher.toolPolicy, "swarm_post"), false, "the role contract alone never grants the channel");
+const granted = grantSwarmChannelTools(researcher);
+for (const tool of channel.SWARM_CHANNEL_TOOLS) assert.equal(toolAllowedByPolicy(granted.toolPolicy, tool), true, `a swarm launch grants ${tool}`);
+assert.equal(toolAllowedByPolicy(granted.toolPolicy, "submit_role_result"), true, "the role's own tools survive the grant");
+assert.equal(toolAllowedByPolicy(granted.toolPolicy, "bash"), false, "the grant adds no unrelated capability");
+assert.deepEqual(grantSwarmChannelTools(granted).toolPolicy.allowedTools, granted.toolPolicy.allowedTools, "granting twice is idempotent");
+const denied = { ...researcher, toolPolicy: { allowedTools: researcher.toolPolicy.allowedTools, deniedTools: ["swarm_post"] } };
+assert.throws(() => grantSwarmChannelTools(denied), /denies the swarm channel tools: swarm_post/, "a role that denies its own channel cannot launch as a swarm member");
 
 console.log("swarm-child-channel tests passed");
