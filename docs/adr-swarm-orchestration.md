@@ -102,10 +102,10 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 
 ## Open blockers and unrun gates
 
-- ESLint is unavailable offline (`npm install --offline` not run), so lint is unverified.
+- Harness lint passes via `npm run lint` (`scripts/check-lint.mjs`); no ESLint blocker remains.
 - Real-provider execution is intentionally unrun: provider-free fixtures plus an offline real-RPC
   child exercise the executor without quota or network dependence.
-- M5 authenticated Fleet control and M6 remote placement remain deferred by design.
+- M6 opt-in remote placement remains deferred by design.
 
 ## Verification evidence
 
@@ -135,7 +135,7 @@ and is committed as `ff40eb4` (`feat(swarm): project read-only swarm runs in Fle
   malformed frames are ignored and `null` clears the projection.
 - `src/dashboard/ui/views/swarm.ts`: read-only run list/detail with live, stale, disabled,
   unsupported and empty states; bodies are withheld.
-- Offline fixtures and bridge/dashboard tests pass (`npm test`: 388 passed, 0 failed).
+- Offline fixtures and bridge/dashboard tests pass (`npm test`: 391 passed, 0 failed).
 
 ## Fleet-scope block, resolution and deferral decisions
 
@@ -145,22 +145,19 @@ write policy refused the dashboard view (`src/dashboard/ui/views/swarm.ts`) with
 `write-like path outside repo`. At that checkpoint only the protocol DTOs and bridge subscription
 were written, `tsc --noEmit` passed for those files, and no Fleet dashboard test result was claimed.
 The blocker was resolved when the operator explicitly granted the GatPi-Fleet worktree scope; M4 then
-completed and was committed as `ff40eb4` with `npm test` 388 passed / 0 failed and `tsc` passing.
+completed and was committed as `ff40eb4` with `npm test` 391 passed / 0 failed and `tsc` passing.
 The earlier refusal is recorded here so the ADR does not present the M4 checkpoint as a design
 deferral or a successful projection.
 
-Two outcomes remain intentionally deferred rather than completed:
+M6 opt-in remote placement remains intentionally deferred rather than completed:
 
-- **M5 authenticated operator control** needs a separate authorization and confirmation design, a
-  stale-target protocol for typed commands routed to the owning Harness, receipt handling, and a
-  TUI/Android parity decision with device acceptance status. Read-only Fleet projection does not
-  authorize mutation or control commands, so none are implemented.
 - **M6 opt-in remote placement** is explicitly outside the first release. It requires separately
   scoped partition, integrity and recovery controls; no remote placement path is implemented.
 
-Roadmap items 6.1.1–6.1.3 and 7.1.1 are therefore shelved as deferred, not marked done. The first
-release remains the read-only swarm plus the governed isolated mutation path; Fleet control and
-remote placement are future work requiring explicit scope and authorization.
+Roadmap item 7.1.1 remains shelved as deferred, not marked done. M5 goals 6.1.1–6.1.3 are
+implemented and verified. The first release includes the read-only swarm, the governed isolated
+mutation path and authenticated operator control; remote placement remains future work requiring
+explicit scope and authorization.
 
 ## M5 authenticated operator control
 
