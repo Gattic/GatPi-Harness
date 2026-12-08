@@ -36,7 +36,7 @@ function fakeSubagents() {
         status: "succeeded",
         subagent_id: subagentId,
         receiptId: `receipt_${subagentId}`,
-        submission: { summary: "adapter evidence packet", evidence: [{ kind: "trace", ref: "adapter-fixture" }] },
+        submitted_result: { summary: "adapter evidence packet", evidence: [{ kind: "trace", ref: "adapter-fixture" }] },
         diagnostics: { token_usage: { totalTokens: 11, cost: { total: 0 } } },
       };
     },

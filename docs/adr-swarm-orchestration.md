@@ -37,7 +37,11 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 5. **Child collaboration is a capability channel.** The parent creates a private run-scoped control
    directory; the child writes typed posts/yields into `inbound/` and reads its bounded activation
    packet from `delivered/`. The parent re-validates every inbound record against the attempt it
-   launched. Children never touch the journal or coordinator tools.
+   launched. Children never touch the journal or coordinator tools. The channel tools are granted to
+   the member launch, not declared by a role: `SwarmSubagentExecutor` extends the launch contract with
+   `swarm_inbox`/`swarm_post`/`swarm_yield` before `createSubagent`, so the stored tool policy, the
+   child `--tools` allowlist and the sidecar's own policy gate stay one source of truth. A swarm-bound
+   sidecar refuses to start when its contract does not allow the channel tools.
 6. **Read-only is the default; mutation is opt-in twice and fail-closed.** A mutation run requires
    `PI_SWARM_MUTATION=isolated` and an explicit `mutation: "isolated"` run input, an approved plan,
    an applied parent roadmap plan, disjoint producer-owned paths, isolated proposed-patch roles and
@@ -51,7 +55,15 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 8. **Publication mirrors the roadmap pattern.** The owning Harness extension emits `swarm:service`
    and bounded `swarm:changed` snapshots on the Pi extension bus. Fleet consumes projections; it
    never schedules, settles or writes the journal. A missing publisher is `unsupported`, not empty
-   success.
+   success. The published run view forwards `terminalReason` and the settlement's bounded
+   `unverified` rows (`{taskId, reason}`), so Fleet can name the tasks whose declared evidence never
+   arrived instead of showing a failed run with no explanation; Fleet re-bounds that field at the
+   bridge and renders each task's `expectedArtifacts`, registered artifact and verification outcome.
+9. **Settlement must be evidence-backed.** A task that declares `expectedArtifacts` cannot count as
+   settled until those artifacts are registered: a registered `evidence_packet` satisfies the
+   declaration for a read-only run, while patches and verification receipts must still carry a
+   `verified` receipt. The settlement reports the unmet declarations as `unverified` rows, so a run
+   with an empty board fails as `declared-artifacts-unverified` rather than settling green.
 
 ## Source mapping
 
@@ -104,6 +116,10 @@ offline real-RPC end-to-end through `SubagentService`), `tests/swarm-mutation.te
 artifact ownership, candidate verification, correction invalidation, stale/rollback apply and
 negative controls), `tests/swarm-candidate.test.js` (real isolated workspace composite build over a
 dirty baseline with rollback) and `tests/swarm-adapter.test.js` pass.
+`tests/swarm-extension-source.test.js` pins the operator-created read-only run to declare the
+`evidence_packet` its tasks must register and pins the published run view to forward the settlement's
+`unverified` detail, so a run cannot settle `succeeded` with an empty board and a failed run names
+its missing evidence.
 `node scripts/check-types.mjs` passes, and the extension import policy accepts the two child-channel
 surfaces.
 

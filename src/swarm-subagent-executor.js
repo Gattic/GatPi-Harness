@@ -14,6 +14,7 @@
 const path = require("node:path");
 const channel = require("./swarm-child-channel");
 const { sanitizePostText, clone } = require("./swarm-contracts");
+const { grantSwarmChannelTools } = require("./role-contracts");
 
 const MAX_TASK_TEXT = 12000;
 
@@ -95,7 +96,7 @@ class SwarmSubagentExecutor {
   static mapResult(result, { attempt, task, created, capture = null }) {
     const status = String(result?.status || "");
     const resultStatus = status === "succeeded" ? "succeeded" : status === "cancelled" ? "cancelled" : status === "timed_out" ? "timed_out" : "failed";
-    const submission = result?.submission && typeof result.submission === "object" ? result.submission : null;
+    const submission = result?.submitted_result && typeof result.submitted_result === "object" ? result.submitted_result : null;
     const artifacts = [];
     if (submission) {
       artifacts.push({
@@ -169,7 +170,10 @@ class SwarmSubagentExecutor {
   }
 
   async executeAttempt({ runId, state, member, attempt, task, packet, limits, signal, token, controlDir, onLaunched }) {
-    const contract = this.roleRegistry.resolve(member.roleId);
+    // A member child must be able to read its inbox and post to the board, so
+    // its launch contract carries the swarm channel tools in addition to the
+    // role's own tool policy.
+    const contract = grantSwarmChannelTools(this.roleRegistry.resolve(member.roleId));
     const context = this.contextFor(runId, state);
     const candidate = state.run.mutation === "isolated" && state.candidate && !state.candidate.invalidatedSeq ? state.candidate : null;
     const verifier = Boolean(task && (task.expectedArtifacts || []).includes("verification_receipt") && contract.mutationPolicy === "isolated-only");

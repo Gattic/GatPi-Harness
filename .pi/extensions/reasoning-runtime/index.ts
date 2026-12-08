@@ -730,6 +730,7 @@ function swarmRunView(swarms: any, runId: string) {
     title: run.title || "",
     terminal: run.terminal === true,
     terminalReason: run.terminalReason || null,
+    unverified: (run.unverified || []).slice(0, 32).map((entry: any) => ({ taskId: String(entry?.taskId || ""), reason: String(entry?.reason || "") })),
     mutation: run.mutation || "read-only",
     createdAt: run.createdAt || null,
     settledAt: run.settledAt || null,
@@ -2480,8 +2481,8 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
               { handle: "worker", roleId: "worker", brief: "Execute the assigned scope from the lead's published plan and register evidence." },
             ],
             tasks: [
-              { taskId: "task_plan", ownerHandle: "lead", scope: `Analyze this run scope and publish an execution plan to @worker: ${remainder}`, acceptanceCriteria: ["A bounded plan is posted for @worker", "Evidence is registered in the role submission"] },
-              { taskId: "task_execute", ownerHandle: "worker", dependencies: ["task_plan"], scope: `Execute the declared scope using the lead's published plan: ${remainder}`, acceptanceCriteria: ["The declared scope is addressed", "Evidence is registered in the role submission"] },
+              { taskId: "task_plan", ownerHandle: "lead", scope: `Analyze this run scope and publish an execution plan to @worker: ${remainder}`, acceptanceCriteria: ["A bounded plan is posted for @worker", "Evidence is registered in the role submission"], expectedArtifacts: ["evidence_packet"] },
+              { taskId: "task_execute", ownerHandle: "worker", dependencies: ["task_plan"], scope: `Execute the declared scope using the lead's published plan: ${remainder}`, acceptanceCriteria: ["The declared scope is addressed", "Evidence is registered in the role submission"], expectedArtifacts: ["evidence_packet"] },
             ],
           }, context);
           return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted; inspect with /swarm status ${projection.runId} or /swarm board ${projection.runId}.`, "info");

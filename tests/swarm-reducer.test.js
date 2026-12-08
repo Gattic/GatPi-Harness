@@ -96,6 +96,28 @@ assert.equal(terminal.attempts.attempt_b9, undefined, "no attempt is created aft
 assert.equal(terminal.members.member_a.status, "waiting");
 assert.equal(terminal.run.terminalReason, "declared-scope-settled");
 
+// The settlement's unverified detail survives the fold, bounded and sanitized.
+const unverifiedRun = reduceSwarmEvents([
+  ...baseEvents(),
+  ev(15, "run.settled", {
+    state: "failed",
+    reason: "declared-artifacts-unverified",
+    applied: false,
+    unverified: [
+      { taskId: "task_collect", reason: "missing-artifact" },
+      { taskId: "task_review", reason: "artifact-unverified" },
+      { reason: "" },
+      "not-an-entry",
+    ],
+  }, { actor: SYSTEM }),
+], RUN);
+assert.equal(unverifiedRun.run.terminalReason, "declared-artifacts-unverified");
+assert.deepEqual(unverifiedRun.run.unverified, [
+  { taskId: "task_collect", reason: "missing-artifact" },
+  { taskId: "task_review", reason: "artifact-unverified" },
+], "rows without a task or reason are dropped");
+assert.deepEqual(reduceSwarmEvents([...baseEvents(), ev(15, "run.settled", { state: "succeeded", reason: "declared-scope-settled" }, { actor: SYSTEM })], RUN).run.unverified, [], "a clean settlement records no unverified rows");
+
 // Unknown ids are anomalies, never new state.
 const unknown = reduceSwarmEvents([...baseEvents(), ev(15, "attempt.settled", { attemptId: "attempt_ghost", resultStatus: "succeeded" }, { actor: SYSTEM })], RUN);
 assert.ok(unknown.anomalies.some((entry) => entry.code === "attempt-unknown"));

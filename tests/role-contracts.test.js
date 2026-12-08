@@ -51,6 +51,7 @@ assert.match(coder.systemPrompt, /baseline-satisfied.*exact inherited changedPat
 const researcher = registry.get("researcher");
 const verifier = registry.get("verifier");
 assert.equal(researcher.budget.wallClockMs, 300000, "researcher budgets leave bounded headroom for evidence synthesis before planning");
+assert.equal(researcher.budget.maxModelCalls, 8, "a researcher survey keeps two calls past the inspection phase so it can submit before the budget aborts it");
 assert.equal(coder.budget.wallClockMs, 480000, "coder budgets leave bounded headroom for repository-wide verification");
 assert.equal(verifier.budget.wallClockMs, 540000, "verifier budgets leave bounded headroom for repository-wide verification");
 assert.match(verifier.systemPrompt, /workspaceDisposition is baseline-satisfied.*role_diff has no child-local patch/i, "verifiers are instructed to check an inherited baseline even when no child patch exists");

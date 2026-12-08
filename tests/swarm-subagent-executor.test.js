@@ -68,7 +68,7 @@ function attemptContext(overrides = {}) {
   fake.setResult({
     status: "succeeded",
     final_response: "collected evidence",
-    submission: { summary: "recovery evidence", disposition: "completed", evidence: [{ kind: "trace", ref: "line 42" }], verification: { outcome: "passed", checks: [{ name: "packet", outcome: "passed" }] } },
+    submitted_result: { summary: "recovery evidence", disposition: "completed", evidence: [{ kind: "trace", ref: "line 42" }], verification: { outcome: "passed", checks: [{ name: "packet", outcome: "passed" }] } },
     diagnostics: { token_usage: { totalTokens: 120, cost: { total: 0.01 } } },
   });
   const settlement = await executor.executeAttempt(context);
@@ -87,6 +87,10 @@ function attemptContext(overrides = {}) {
   assert.equal(created.parentBranchId, "branch_parent");
   assert.equal(created.role, "researcher");
   assert.equal(created.roleContract.roleId, "researcher");
+  // A swarm member must be able to read its inbox and post to the board; the
+  // role contract never names the channel tools, so the launch grants them.
+  assert.deepEqual(created.roleContract.toolPolicy.allowedTools, ["read", "grep", "find", "ls", "submit_role_result", "swarm_inbox", "swarm_post", "swarm_yield"], "the launch contract carries the swarm channel tools");
+  assert.deepEqual(created.toolPolicy.allowedTools, created.roleContract.toolPolicy.allowedTools, "the stored record and the child contract share one tool policy");
   assert.equal(created.modelPreference, "openai/gpt-5");
   assert.equal(created.mergePolicy, "none");
   assert.equal(created.metadata.swarmAttemptId, "attempt_00000000000000cc");
@@ -124,7 +128,7 @@ function attemptContext(overrides = {}) {
   fake.setRecord({ id: "sub_fixture", status: "running", metadata: { swarmRunId: "swarm_00000000000000aa", swarmAttemptId: "attempt_00000000000000cc" }, launchDigest: "sha256:digest" });
   assert.equal(recoveryExecutor.resolveAttempt({ runId: "swarm_00000000000000aa", attempt: { attemptId: "attempt_00000000000000cc" } }).settled, false, "a running subagent stays ambiguous");
   fake.setRecord({ id: "sub_fixture", status: "succeeded", metadata: { swarmRunId: "swarm_00000000000000aa", swarmAttemptId: "attempt_00000000000000cc" }, launchDigest: "sha256:digest" });
-  fake.setResult({ status: "succeeded", final_response: "done", submission: { summary: "evidence" } });
+  fake.setResult({ status: "succeeded", final_response: "done", submitted_result: { summary: "evidence" } });
   const resolved = recoveryExecutor.resolveAttempt({ runId: "swarm_00000000000000aa", attempt: { attemptId: "attempt_00000000000000cc" } });
   assert.equal(resolved.settled, true);
   assert.equal(resolved.resultStatus, "succeeded");
@@ -148,11 +152,13 @@ function attemptContext(overrides = {}) {
   const parent = branchManager.createBranch({ type: "verification", name: "swarm-parent", states: { contextState: { sessionId: "sess_swarm_e2e" } } });
   const fakeRpc = path.join(cwd, "fake-swarm-rpc.js");
   const envDump = path.join(cwd, "fake-swarm-env.json");
+  const argsDump = path.join(cwd, "fake-swarm-args.json");
   fs.writeFileSync(fakeRpc, `
 const fs = require("node:fs");
 const path = require("node:path");
 const env = process.env;
-fs.writeFileSync(${JSON.stringify(envDump)}, JSON.stringify(Object.fromEntries(Object.keys(env).filter((key) => key.startsWith("PI_SWARM_") || key === "PI_ROLE_SIDECAR").map((key) => [key, env[key]]))));
+fs.writeFileSync(${JSON.stringify(argsDump)}, JSON.stringify(process.argv.slice(2)));
+fs.writeFileSync(${JSON.stringify(envDump)}, JSON.stringify(Object.fromEntries(Object.keys(env).filter((key) => key.startsWith("PI_SWARM_") || key === "PI_ROLE_SIDECAR" || key === "PI_ROLE_CONTRACT_B64").map((key) => [key, env[key]]))));
 const contract = env.PI_ROLE_CONTRACT_B64 ? JSON.parse(Buffer.from(env.PI_ROLE_CONTRACT_B64, "base64url").toString("utf8")) : null;
 if (env.PI_SWARM_CONTROL_DIR) {
   const controlDir = env.PI_SWARM_CONTROL_DIR;
@@ -262,6 +268,13 @@ process.stdin.on("data", (chunk) => {
   assert.equal(detail.posts[0].authorHandle, "scout");
 
   const envDumpContent = JSON.parse(fs.readFileSync(envDump, "utf8"));
+  const childArgs = JSON.parse(fs.readFileSync(argsDump, "utf8"));
+  const toolsFlag = childArgs.indexOf("--tools");
+  assert.ok(toolsFlag > -1, "the child launch names an explicit tool allowlist");
+  const childTools = String(childArgs[toolsFlag + 1]).split(",");
+  assert.deepEqual(childTools.filter((name) => name.startsWith("swarm_")).sort(), ["swarm_inbox", "swarm_post", "swarm_yield"], "the child tool allowlist exposes the swarm channel, not just registers it");
+  const childContract = JSON.parse(Buffer.from(envDumpContent.PI_ROLE_CONTRACT_B64, "base64url").toString("utf8"));
+  assert.deepEqual(childContract.toolPolicy.allowedTools.filter((name) => name.startsWith("swarm_")).sort(), ["swarm_inbox", "swarm_post", "swarm_yield"], "the sidecar policy allows the channel tools it registers");
   assert.equal(envDumpContent.PI_ROLE_SIDECAR, "1", "the child is launched as a role sidecar");
   assert.deepEqual(Object.keys(envDumpContent).filter((key) => key.startsWith("PI_SWARM_")).sort(), ["PI_SWARM_ATTEMPT_ID", "PI_SWARM_CONTROL_DIR", "PI_SWARM_MAX_POST_CHARS", "PI_SWARM_MEMBER_ID", "PI_SWARM_RUN_ID", "PI_SWARM_TOKEN"].sort(), "only the swarm capability binding is forwarded");
   assert.equal(envDumpContent.PI_SWARM_ENABLED, undefined, "ambient swarm admission config is not forwarded");

@@ -40,6 +40,7 @@ assert(source.includes("Object.prototype.hasOwnProperty.call(params || {}, field
 assert(source.includes('"not-run", "not-checked", "unverified"') && source.includes('? "unchecked" : value'), "natural no-verification statuses normalize to the role-v2 unchecked status at the sidecar boundary");
 assert(source.includes("pi.getAllTools()"), "required tools are resolved against the actual child registry");
 assert(source.includes("pi.setActiveTools"), "the resolved allowlist becomes the active child tool set");
+assert(source.includes("SWARM_CHANNEL_TOOLS") && source.includes("must allow the channel tools"), "a swarm-bound child refuses to launch without the channel tools instead of running blind");
 
 const reviewer = new AgentRoleRegistry().get("reviewer");
 const runner = new SubagentRunner();
