@@ -62,6 +62,17 @@ assert.equal(first.tasks.task_collect.status, "settled");
 assert.equal(first.artifacts.artifact_a1.validation, "verified", "a passed verification validates its artifact");
 assert.equal(first.posts.length, 1);
 
+// Only a verdict changes validation: a check that never ran leaves the artifact
+// unverified, and only a failed check rejects it.
+function validationAfter(outcome) {
+  const events = baseEvents();
+  events[events.length - 1] = ev(14, "verification.recorded", { verificationId: "verification_a1", candidateDigest: null, artifactId: "artifact_a1", taskId: "task_collect", checks: [], outcome }, { actor: SYSTEM });
+  return reduceSwarmEvents(events, RUN).artifacts.artifact_a1.validation;
+}
+assert.equal(validationAfter("not-run"), "unverified");
+assert.equal(validationAfter("not-applicable"), "unverified");
+assert.equal(validationAfter("failed"), "rejected");
+
 // A delivery acknowledges exactly the posts it names and advances the cursor.
 const delivered = reduceSwarmEvents([...baseEvents(), ev(15, "post.delivered", { memberId: "member_b", attemptId: "attempt_b1", postIds: ["post_1"], throughSeq: 9 }, { actor: SYSTEM })], RUN);
 assert.equal(delivered.members.member_b.mailboxCursor, 9);

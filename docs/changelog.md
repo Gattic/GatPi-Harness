@@ -1,5 +1,29 @@
 # Changelog
 
+## swarm-dependency-handoff - 2026-12-08
+
+- A dependent swarm task receives the newest evidence packet of each settled
+  prerequisite as activation input: in its task text (summary, plan
+  milestones, findings) and in full through `swarm_inbox` (`inputs`). The
+  handoff no longer depends on the prerequisite member posting before its
+  budget closes. Each attempt records the `inputArtifactIds` it received.
+- Evidence packets keep the submitted `roadmapPlan` and `findings`;
+  `/swarm artifacts` and `swarm_orchestrate artifacts` with `includeBodies`
+  return each artifact's registered body.
+- A verification that did not run leaves its artifact `unverified`; only a
+  `failed` verdict marks it `rejected`.
+- `/swarm <task>` is described and composed as a read-only analysis run: the
+  lead submits a plan as `roadmapPlan`, and the worker checks it and turns it
+  into file-level change steps (`task_refine`) instead of being asked to
+  execute changes it cannot make. `/swarm mutation <task>` implements changes.
+- A role child is told its result-size bound (`maxResultChars`) in its budget
+  instruction and in both submission-phase notices. A live swarm lead wrote a
+  ~25k-character plan against a 12k bound and learned the limit only on its
+  last reserved call, after a schema error had used the first. An oversized
+  result also reports its serialized size and the overrun.
+- A failed swarm attempt records its reason as the error code string instead
+  of a serialized Error object, so the member status and Fleet show a code.
+
 ## swarm-policy-authority - 2026-12-08
 
 - `/swarm mutation <task>` no longer takes `--paths`: swarm tasks have no

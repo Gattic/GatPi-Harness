@@ -119,7 +119,7 @@ class SwarmAdapter {
   detail(runId, options) { return this.enabled ? this.service.detail(runId, options) : null; }
   status(runId) { return this.enabled ? this.service.status(runId) : null; }
   list(options) { return this.enabled ? this.service.list(options) : []; }
-  artifacts(runId) { return this.enabled ? this.service.artifacts({ runId }) : []; }
+  artifacts(runId, options = {}) { return this.enabled ? this.service.artifacts({ runId, includeBodies: options.includeBodies === true }) : []; }
   graph(runId) { return this.enabled ? this.service.graph({ runId }) : null; }
   post(input) { return this.enabled ? this.service.post(input) : noopResult("swarms.post"); }
   assign(input) { return this.enabled ? this.service.assign(input) : noopResult("swarms.assign"); }

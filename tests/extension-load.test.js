@@ -735,6 +735,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           const injectedPrompt = await beforeAgentStart({ systemPrompt: "base" }, { model: { provider: "provider", id: "role-test" }, thinkingLevel: "high" });
           assert.match(injectedPrompt.systemPrompt, /call submit_role_result once.*never more than once.*reserved model call/i, "the active model sees the single-submission and correction-reserve contract");
           assert.match(injectedPrompt.systemPrompt, /at most 6 model calls and 40 tool calls\. Inspection and editing close after model call 4; model calls 5-6 are reserved for submit_role_result/, "the child sees its exact budget and submission turn");
+          assert.match(injectedPrompt.systemPrompt, /submit_role_result arguments must serialize to at most 12000 characters/, "the child sees the result-size bound before it writes the result");
 
           process.env.PI_ROLE_CONTRACT_B64 = Buffer.from(JSON.stringify({ ...contract, budget: null })).toString("base64url");
           const unbudgeted = { commands: [], tools: [], toolDefs: [], hooks: [], activeTools: [] };
@@ -819,6 +820,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.equal(closing.entries[1].type, "custom_message");
         assert.equal(closing.entries[1].customType, "role-submission-phase");
         assert.match(closing.entries[1].content, /inspection budget is closed after 4 of 6 model calls\. Call submit_role_result now/i, "the child is told explicitly that inspection closed and it must submit");
+        assert.match(closing.entries[1].content, /must serialize to at most 12000 characters/, "the submission request restates the result-size bound");
         assert.deepEqual(sidecar.activeTools, contract.toolPolicy.allowedTools, "inspection tools stay active so blocked calls return an explicit reason instead of tool-not-found");
         const closedRead = await toolCall({ toolName: "read", toolCallId: "read-after-close", input: { path: "README.md" } }, { cwd: process.cwd() });
         assert.equal(closedRead.block, true);
@@ -829,6 +831,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.match(duplicateSubmit.reason, /only one submit_role_result call is allowed per model response/, "parallel duplicate submissions in one response are rejected deterministically");
         const reminder = await turnEnd({ outcome: "completed", entries: [] });
         assert.match(reminder.entries[0].content, /No role result has been submitted and 2 model call\(s\) remain/, "a rejected or missing submission gets a bounded reminder");
+        assert.match(reminder.entries[0].content, /must serialize to at most 12000 characters/, "the correction request restates the result-size bound");
         assert.equal(await turnEnd({ outcome: "aborted", entries: [] }), undefined, "aborted turns are never continued");
         await beforeProvider({ payload: { correction: true } }, { model: { provider: "provider", id: "role-test" }, thinkingLevel: "high", abort: () => { aborted += 1; } });
         await turnEnd({ outcome: "completed", entries: [] });
@@ -858,6 +861,13 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert(validateJsonSchema(contract.outputSchema, placeholderAudit).some((error) => error.includes("summary")), "the canonical result schema still rejects the same empty summary");
         await assert.rejects(() => submit.execute("invalid-placeholder", { ...validAudit, summary: "placeholder" }, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } }), /placeholder rather than a meaningful result/, "placeholder submissions are rejected semantically after admission");
         await assert.rejects(() => submit.execute("invalid-roadmap", { ...validAudit, roadmapPlan: { title: "noop2", milestones: [{ title: "noop", goals: ["noop"] }] } }, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } }), /roadmapPlan .*placeholder/, "no-op roadmap fields are rejected before submission");
+        // An oversized result names its size and the overrun, so the single
+        // reserved correction call can cut enough in one pass.
+        const oversizedAudit = { ...validAudit, findings: [{ id: "F1", statement: "x".repeat(12500) }] };
+        await assert.rejects(() => submit.execute("oversized", oversizedAudit, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } }), (error) => {
+          const match = /role result is (\d+) serialized characters and exceeds the 12000-character limit by (\d+); shorten/.exec(error.message);
+          return Boolean(match) && Number(match[1]) > 12500 && Number(match[1]) - 12000 === Number(match[2]);
+        }, "an oversized submission reports its size and overrun");
         const submitted = await submit.execute("submit", validAudit, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } });
         assert.equal(submitted.terminate, true);
         assert.equal(submitted.details.result.schemaVersion, 2);

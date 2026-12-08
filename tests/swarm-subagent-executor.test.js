@@ -119,6 +119,11 @@ function attemptContext(overrides = {}) {
   assert.equal(failed.resultStatus, "failed");
   assert.equal(failed.disposition, null);
   assert.equal(failed.reason, "tool-budget");
+  // A budget abort carries only serialized Error diagnostics; the settlement
+  // reason is its code string, never the object.
+  const budgetAbort = SwarmSubagentExecutor.mapResult({ status: "failed", diagnostics: { errors: [{ message: "subagent budget_model_calls limit exceeded (9 > 8)", name: "Error", code: "SUBAGENT_BUDGET_MODEL_CALLS" }] } }, { attempt: { attemptId: "a" }, task: null, created: null });
+  assert.equal(budgetAbort.reason, "SUBAGENT_BUDGET_MODEL_CALLS");
+  assert.equal(SwarmSubagentExecutor.mapResult({ status: "failed", diagnostics: { errors: [{ message: "uncoded failure" }] } }, { attempt: { attemptId: "a" }, task: null, created: null }).reason, "uncoded failure");
   assert.equal(SwarmSubagentExecutor.mapResult({ status: "timed_out" }, { attempt: { attemptId: "a" }, task: null, created: null }).resultStatus, "timed_out");
   assert.equal(SwarmSubagentExecutor.mapResult({ status: "cancelled" }, { attempt: { attemptId: "a" }, task: null, created: null }).resultStatus, "cancelled");
 
@@ -138,6 +143,31 @@ function attemptContext(overrides = {}) {
   const huge = attemptContext({ posts: [{ postId: "p", seq: 1, kind: "progress_summary", authorHandle: "critic", body: "x".repeat(4000) }] });
   const bounded = composeAttemptTask({ runId: huge.runId, state: huge.state, member: huge.member, task: huge.task, packet: huge.packet, limits: huge.limits });
   assert.ok(bounded.length <= 12000);
+
+  // The evidence packet keeps the submitted plan and findings: the plan is the
+  // handoff a dependent member needs, so dropping it leaves the dependent blind.
+  const plan = { title: "Consolidate the IBL owners", milestones: [{ title: "Map owners", goals: ["List IBLSystem callers", "List IblEnvironment callers"] }, { title: "Merge presets", goals: ["One preset table"] }] };
+  const planned = SwarmSubagentExecutor.mapResult({ status: "succeeded", submitted_result: { summary: "plan ready", findings: [{ id: "F1", statement: "two IBL bakes coexist" }], evidence: [{ id: "E1", source: "IBLSystem.h" }], roadmapPlan: plan } }, { attempt: { attemptId: "attempt_plan" }, task: { taskId: "task_plan", expectedArtifacts: ["evidence_packet"] }, created: null });
+  assert.deepEqual(planned.artifacts[0].artifact.roadmapPlan, plan, "the submitted plan is registered with the evidence packet");
+  assert.deepEqual(planned.artifacts[0].artifact.findings, [{ id: "F1", statement: "two IBL bakes coexist" }], "the submitted findings are registered with the evidence packet");
+
+  // A dependent's task text carries its prerequisites' plan and findings.
+  const dependentTask = { taskId: "task_refine", revision: 1, scope: "refine the plan", acceptanceCriteria: ["steps registered"], expectedArtifacts: ["evidence_packet"], dependencies: ["task_plan"] };
+  const dependent = attemptContext({ task: dependentTask, posts: [], inputs: [{ taskId: "task_plan", artifactId: "artifact_attempt_plan", digest: "sha256:plan", producerHandle: "lead", summary: "plan ready", roadmapPlan: plan, findings: [{ id: "F1", statement: "two IBL bakes coexist" }], evidence: [] }] });
+  const dependentText = composeAttemptTask({ runId: dependent.runId, state: dependent.state, member: dependent.member, task: dependentTask, packet: dependent.packet, limits: dependent.limits });
+  assert.match(dependentText, /Inputs from settled prerequisite tasks/);
+  assert.match(dependentText, /task_plan by @lead \(artifact_attempt_plan\): plan ready/);
+  assert.match(dependentText, /Plan: Consolidate the IBL owners/);
+  assert.match(dependentText, /1\. Map owners: List IBLSystem callers; List IblEnvironment callers/);
+  assert.match(dependentText, /2\. Merge presets: One preset table/);
+  assert.match(dependentText, /Finding: two IBL bakes coexist/);
+  // A dependent whose prerequisites registered nothing is told so rather than
+  // being left to assume an empty inbox means there was nothing to hand off.
+  const orphan = attemptContext({ task: dependentTask, posts: [], inputs: [] });
+  assert.match(composeAttemptTask({ runId: orphan.runId, state: orphan.state, member: orphan.member, task: dependentTask, packet: orphan.packet, limits: orphan.limits }), /Inputs: no prerequisite registered an evidence packet\./);
+  // Oversized prerequisite evidence stays bounded.
+  const flood = attemptContext({ task: dependentTask, posts: [], inputs: Array.from({ length: 20 }, (_, index) => ({ taskId: `task_${index}`, artifactId: `artifact_${index}`, digest: "d", producerHandle: "lead", summary: "s".repeat(1500), roadmapPlan: plan, findings: [], evidence: [] })) });
+  assert.ok(composeAttemptTask({ runId: flood.runId, state: flood.state, member: flood.member, task: dependentTask, packet: flood.packet, limits: flood.limits }).length <= 12000);
 
   // ---- Real SubagentService + offline RPC subprocess -------------------------
   if (!CAPABILITIES.symlinks) {

@@ -742,7 +742,7 @@ function swarmRunView(swarms: any, runId: string) {
     ownership: detail.ownership || null,
     members: (detail.members || []).map((member: any) => ({ memberId: member.memberId, handle: member.handle, roleId: member.roleId, status: member.status, statusReason: member.statusReason || null, attemptCount: member.attemptCount || 0, lastDisposition: member.lastDisposition || null, currentAttemptId: member.currentAttemptId || null })),
     tasks: (detail.tasks || []).map((task: any) => ({ taskId: task.taskId, revision: task.revision, ownerHandle: task.ownerHandle, status: task.status, scope: task.scope, dependencies: task.dependencies || [], expectedArtifacts: task.expectedArtifacts || [], artifactId: task.artifactId || null, verificationOutcome: task.verificationOutcome || null })),
-    attempts: (detail.attempts || []).map((attempt: any) => ({ attemptId: attempt.attemptId, memberHandle: attempt.memberHandle, taskId: attempt.taskId || null, status: attempt.status, resultStatus: attempt.resultStatus || null, disposition: attempt.disposition || null, subagentId: attempt.subagentId || null, startedAt: attempt.startedAt || null, settledAt: attempt.settledAt || null })),
+    attempts: (detail.attempts || []).map((attempt: any) => ({ attemptId: attempt.attemptId, memberHandle: attempt.memberHandle, taskId: attempt.taskId || null, status: attempt.status, resultStatus: attempt.resultStatus || null, disposition: attempt.disposition || null, subagentId: attempt.subagentId || null, inputArtifactIds: attempt.inputArtifactIds || [], startedAt: attempt.startedAt || null, settledAt: attempt.settledAt || null })),
     artifacts: (detail.artifacts || []).map((artifact: any) => ({ artifactId: artifact.artifactId, taskId: artifact.taskId || null, type: artifact.type, revision: artifact.revision, digest: artifact.digest, validation: artifact.validation })),
     verifications: (detail.verifications || []).map((verification: any) => ({ verificationId: verification.verificationId, artifactId: verification.artifactId || null, taskId: verification.taskId || null, outcome: verification.outcome, invalidated: verification.invalidated === true })),
     alerts: (detail.alerts || []).map((alert: any) => ({ code: alert.code, seq: alert.seq, reason: alert.reason, memberHandle: alert.memberHandle || null })),
@@ -2470,23 +2470,26 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       const remainder = operation === "create" ? rest.replace(/^create\s+/i, "").trim() : tokens.slice(1).join(" ").trim();
       try {
         if (operation === "create") {
-          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates a read-only researcher+worker run and starts orchestration through the subagent runtime.", "warning");
+          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates a read-only researcher+worker analysis run (no files change; use /swarm mutation <task> to implement changes) and starts orchestration through the subagent runtime.", "warning");
           const context = swarmContextFor(ctx);
           const projection = swarms.create({
             task: remainder,
             title: remainder.slice(0, 120),
             parentSessionId: context.parentSessionId,
             parentBranchId: context.parentBranchId,
+            // Members of a read-only run cannot change files, so the worker checks
+            // and details the lead's plan rather than claiming to execute it. The
+            // runtime hands the lead's registered plan to the worker as input.
             members: [
-              { handle: "lead", roleId: "researcher", brief: "Analyze the run scope, publish a bounded plan to @worker, and register evidence." },
-              { handle: "worker", roleId: "worker", brief: "Execute the assigned scope from the lead's published plan and register evidence." },
+              { handle: "lead", roleId: "researcher", brief: "Analyze the run scope and submit a bounded execution plan as roadmapPlan with supporting evidence; the runtime hands it to @worker." },
+              { handle: "worker", roleId: "worker", brief: "Check the lead's plan, delivered as your task input, against the repository and register concrete, evidence-backed change steps." },
             ],
             tasks: [
-              { taskId: "task_plan", ownerHandle: "lead", scope: `Analyze this run scope and publish an execution plan to @worker: ${remainder}`, acceptanceCriteria: ["A bounded plan is posted for @worker", "Evidence is registered in the role submission"], expectedArtifacts: ["evidence_packet"] },
-              { taskId: "task_execute", ownerHandle: "worker", dependencies: ["task_plan"], scope: `Execute the declared scope using the lead's published plan: ${remainder}`, acceptanceCriteria: ["The declared scope is addressed", "Evidence is registered in the role submission"], expectedArtifacts: ["evidence_packet"] },
+              { taskId: "task_plan", ownerHandle: "lead", scope: `Analyze this scope and submit a bounded execution plan as roadmapPlan with supporting evidence: ${remainder}`, acceptanceCriteria: ["A bounded roadmapPlan is registered in the role submission", "Plan steps cite repository evidence"], expectedArtifacts: ["evidence_packet"] },
+              { taskId: "task_refine", ownerHandle: "worker", dependencies: ["task_plan"], scope: `Check the plan delivered from task_plan against the repository and turn each milestone into concrete, file-level change steps (read-only: no files change in this run): ${remainder}`, acceptanceCriteria: ["Each plan milestone is checked against cited repository evidence", "Concrete change steps are registered in the role submission"], expectedArtifacts: ["evidence_packet"] },
             ],
           }, context);
-          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted; inspect with /swarm status ${projection.runId} or /swarm board ${projection.runId}.`, "info");
+          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted a read-only analysis run: members cannot change files, and the result is a checked plan (/swarm artifacts ${projection.runId}). Use /swarm mutation <task> to implement changes. Inspect with /swarm status ${projection.runId} or /swarm board ${projection.runId}.`, "info");
         }
         if (operation === "mutation") {
           const mutationTask = rest.replace(/^mutation\b/i, "").trim();
@@ -2566,7 +2569,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
         if (operation === "status") return ctx.ui.notify(JSON.stringify(swarms.projection(runId), null, 2), "info");
         if (operation === "members") return ctx.ui.notify(JSON.stringify(swarms.projection(runId).members, null, 2), "info");
         if (operation === "graph") return ctx.ui.notify(JSON.stringify(swarms.graph(runId), null, 2), "info");
-        if (operation === "artifacts") return ctx.ui.notify(JSON.stringify(swarms.artifacts(runId), null, 2), "info");
+        if (operation === "artifacts") return ctx.ui.notify(JSON.stringify(swarms.artifacts(runId, { includeBodies: true }), null, 2), "info");
         if (operation === "board") return ctx.ui.notify(JSON.stringify(swarms.detail(runId, { includeBodies: true, limit: 40 }), null, 2), "info");
         return ctx.ui.notify("Usage: /swarm <task> | mutation <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]", "warning");
       } catch (error: any) { ctx.ui.notify(error?.message || String(error), "warning"); }
@@ -2610,7 +2613,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       kind: Type.Optional(Type.String()),
       text: Type.Optional(Type.String()),
       taskId: Type.Optional(Type.String()),
-      includeBodies: Type.Optional(Type.Boolean()),
+      includeBodies: Type.Optional(Type.Boolean({ description: "board: include post bodies; artifacts: include each artifact's registered body (summary, plan, findings, evidence)." })),
       afterSeq: Type.Optional(Type.Number()),
       limit: Type.Optional(Type.Number()),
       maxSteps: Type.Optional(Type.Number()),
@@ -2630,7 +2633,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       if (operation === "detail") return reply(swarms.detail(runId, { includeBodies: false, afterSeq: Number(params.afterSeq || 0), limit: Math.max(1, Math.min(200, Number(params.limit || 50))) }));
       if (operation === "board") return reply(swarms.detail(runId, { includeBodies: params.includeBodies === true, afterSeq: Number(params.afterSeq || 0), limit: Math.max(1, Math.min(200, Number(params.limit || 50))) }));
       if (operation === "graph") return reply(swarms.graph(runId));
-      if (operation === "artifacts") return reply({ artifacts: swarms.artifacts(runId) });
+      if (operation === "artifacts") return reply({ artifacts: swarms.artifacts(runId, { includeBodies: params.includeBodies === true }) });
       if (operation === "post") {
         if (!params.text || !Array.isArray(params.recipients) || !params.recipients.length) throw new Error("post requires text and at least one recipient");
         return reply(swarms.post({ runId, author: { kind: "operator", id: "swarm-coordinator-tool" }, recipients: params.recipients, kind: params.kind || "system_notice", text: params.text, taskId: params.taskId || null }));

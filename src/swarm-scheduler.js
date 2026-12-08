@@ -45,6 +45,24 @@ function readyTaskFor(state, memberId) {
   return tasks[0] || null;
 }
 
+/**
+ * The newest current evidence packet of each prerequisite, in dependency order.
+ * A dependent receives its prerequisites' registered evidence (including a
+ * submitted plan) as activation input, so the handoff never depends on a
+ * prerequisite member choosing to post before its budget closes.
+ */
+function dependencyInputIds(state, task) {
+  const inputs = [];
+  for (const dependency of task.dependencies || []) {
+    const newest = (state.tasks[dependency]?.artifactIds || [])
+      .map((artifactId) => state.artifacts[artifactId])
+      .filter((artifact) => artifact && artifact.type === "evidence_packet" && artifact.validation !== "superseded")
+      .sort((left, right) => right.registeredSeq - left.registeredSeq)[0];
+    if (newest) inputs.push(newest.artifactId);
+  }
+  return inputs;
+}
+
 /** Unread posts bounded by count and projected bytes, oldest first. */
 function deliveryPacket(state, memberId, limits) {
   const unread = unreadPosts(state, memberId);
@@ -125,6 +143,7 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
       taskRevision: task?.task.revision || null,
       deliveredPostIds: packet.posts.map((post) => post.postId),
       deliveredSeqs: packet.seqs,
+      inputArtifactIds: task ? dependencyInputIds(state, task.task) : [],
       deliveryBytes: packet.bytes,
       deliveryTruncated: packet.truncated,
       priority: task?.task.priority ?? 0,

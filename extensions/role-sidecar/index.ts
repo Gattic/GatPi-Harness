@@ -188,13 +188,19 @@ function completionPolicyError(submission: any, policy: RoleContract["completion
 function budgetInstruction(budget: RoleContract["budget"], submissionPhaseAfterModelCalls: number) {
   if (budget === null) return "";
   const maxModelCalls = Number(budget.maxModelCalls);
-  return `Budget: at most ${maxModelCalls} model calls and ${Number(budget.maxToolCalls)} tool calls. Inspection and editing close after model call ${submissionPhaseAfterModelCalls}; model calls ${submissionPhaseAfterModelCalls + 1}-${maxModelCalls} are reserved for submit_role_result and one correction, and every other tool call is then blocked. Submit before the budget runs out; a child that exhausts its budget without a submission fails.`;
+  return `Budget: at most ${maxModelCalls} model calls and ${Number(budget.maxToolCalls)} tool calls. Inspection and editing close after model call ${submissionPhaseAfterModelCalls}; model calls ${submissionPhaseAfterModelCalls + 1}-${maxModelCalls} are reserved for submit_role_result and one correction, and every other tool call is then blocked. Submit before the budget runs out; a child that exhausts its budget without a submission fails. ${resultSizeInstruction(Number(budget.maxResultChars))}`;
 }
-function submissionPhaseNotice(modelCalls: number, maxModelCalls: number, entering: boolean) {
+// The size bound is stated before the child writes its result: learning it from
+// a rejection costs the single reserved correction call, which a schema error
+// in the same submission may already have used.
+function resultSizeInstruction(maxResultChars: number) {
+  return `The submit_role_result arguments must serialize to at most ${maxResultChars} characters, so keep each evidence observation, finding and plan goal to one short sentence; a larger result is rejected.`;
+}
+function submissionPhaseNotice(modelCalls: number, maxModelCalls: number, maxResultChars: number, entering: boolean) {
   const remaining = maxModelCalls - modelCalls;
   return entering
-    ? `Role inspection budget is closed after ${modelCalls} of ${maxModelCalls} model calls. Call submit_role_result now with the evidence already collected; every other tool call is blocked. ${remaining} model call(s) remain, including one for a corrected submission if validation rejects the first.`
-    : `No role result has been submitted and ${remaining} model call(s) remain. Call submit_role_result now; every other tool call is blocked.`;
+    ? `Role inspection budget is closed after ${modelCalls} of ${maxModelCalls} model calls. Call submit_role_result now with the evidence already collected; every other tool call is blocked. ${remaining} model call(s) remain, including one for a corrected submission if validation rejects the first. ${resultSizeInstruction(maxResultChars)}`
+    : `No role result has been submitted and ${remaining} model call(s) remain. Call submit_role_result now; every other tool call is blocked. ${resultSizeInstruction(maxResultChars)}`;
 }
 function completionPolicyInstruction(policy: RoleContract["completionPolicy"]) {
   return [
@@ -351,7 +357,8 @@ export default function roleSidecar(pi: ExtensionAPI) {
       if (submission.roadmapPlan && (!submission.roadmapPlan.title || submission.roadmapPlan.milestones.some((milestone: any) => !milestone.title || milestone.goals.some((goal: string) => !goal)))) throw new Error("roadmapPlan titles and goals must not be blank");
       const serialized = JSON.stringify(submission);
       const maxResultChars = contract.budget?.maxResultChars ?? 131072;
-      if (serialized.length > maxResultChars) throw new Error(`role result exceeds ${maxResultChars} serialized characters`);
+      // The size is reported so the one correction call can cut enough in one pass.
+      if (serialized.length > maxResultChars) throw new Error(`role result is ${serialized.length} serialized characters and exceeds the ${maxResultChars}-character limit by ${serialized.length - maxResultChars}; shorten evidence observations and findings and resubmit`);
       const result = {
         schemaVersion: 2,
         contractVersion: "role-v2",
@@ -432,7 +439,7 @@ export default function roleSidecar(pi: ExtensionAPI) {
     const maxModelCalls = Number(contract.budget.maxModelCalls);
     if (modelCalls >= maxModelCalls) return undefined;
     return {
-      entries: [...(event?.entries || []), { type: "custom_message", customType: "role-submission-phase", content: submissionPhaseNotice(modelCalls, maxModelCalls, entering), display: false }],
+      entries: [...(event?.entries || []), { type: "custom_message", customType: "role-submission-phase", content: submissionPhaseNotice(modelCalls, maxModelCalls, Number(contract.budget.maxResultChars), entering), display: false }],
       continue: true,
     };
   });

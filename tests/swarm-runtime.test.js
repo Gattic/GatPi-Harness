@@ -115,6 +115,50 @@ assert.deepEqual(missingProjection.run.unverified, [
   { taskId: "task_review", reason: "missing-artifact" },
 ], "the projection names each task whose declared evidence never arrived");
 
+// Dependency handoff: a prerequisite member whose budget closed before it could
+// post still hands its registered plan to the dependent. The runtime delivers
+// the prerequisite's evidence packet as activation input, the child reads it
+// through its inbox, and the attempt records which evidence it received.
+const handoffCwd = tmpFixture("pi-swarm-handoff-");
+const handoffPlan = { title: "Recovery repair plan", milestones: [{ title: "Trace the replay", goals: ["Name the failing fold"] }] };
+const received = [];
+const handoff = makeService(handoffCwd, {
+  handler: ({ task, packet, binding }) => {
+    received.push({ taskId: task.taskId, posts: packet.posts.length, inputs: packet.inputs, inbox: channel.readSwarmInbox({ binding }).inputs });
+    const artifactId = `artifact_${task.taskId}`;
+    const artifact = task.taskId === "task_collect"
+      ? { summary: "recovery plan", evidence: [{ id: "E1", source: "src/swarm-journal.js" }], findings: [{ id: "F1", statement: "replay folds twice" }], roadmapPlan: handoffPlan }
+      : { summary: "plan checked", evidence: [{ id: "E2", source: "src/swarm-reducer.js" }], findings: [], roadmapPlan: null };
+    return {
+      resultStatus: "succeeded",
+      disposition: "completed",
+      artifacts: [{ artifactId, type: "evidence_packet", taskId: task.taskId, digest: `sha256:${artifactId}`, artifact }],
+      verification: { artifactId, taskId: task.taskId, checks: ["read-only inspection"], outcome: "not-run" },
+    };
+  },
+});
+const handoffRun = handoff.service.create(baseInput());
+assert.equal((await handoff.service.drive(handoffRun.runId)).reason, "succeeded");
+assert.deepEqual(received.map((entry) => entry.taskId), ["task_collect", "task_review"]);
+assert.deepEqual(received[0].inputs, [], "a task without prerequisites receives no inputs");
+assert.equal(received[1].posts, 0, "the prerequisite member posted nothing");
+assert.equal(received[1].inputs.length, 1, "the dependent still receives the prerequisite evidence");
+assert.equal(received[1].inputs[0].taskId, "task_collect");
+assert.equal(received[1].inputs[0].artifactId, "artifact_task_collect");
+assert.equal(received[1].inputs[0].producerHandle, "scout");
+assert.deepEqual(received[1].inputs[0].roadmapPlan, handoffPlan);
+assert.deepEqual(received[1].inputs[0].findings, [{ id: "F1", statement: "replay folds twice" }]);
+assert.deepEqual(received[1].inbox, received[1].inputs, "the child reads the same inputs through swarm_inbox");
+const handoffProjection = handoff.service.projection(handoffRun.runId);
+assert.deepEqual(handoffProjection.attempts.map((attempt) => attempt.inputArtifactIds), [[], ["artifact_task_collect"]], "each attempt records the evidence it received");
+// A check that never ran is not a rejection: read-only evidence stays unverified.
+assert.deepEqual(handoffProjection.artifacts.map((artifact) => artifact.validation), ["unverified", "unverified"]);
+assert.deepEqual(handoffProjection.tasks.map((task) => task.verificationOutcome), ["not-run", "not-run"]);
+// Artifact bodies, including the plan, are readable on explicit request only.
+assert.equal(handoff.service.artifacts({ runId: handoffRun.runId })[0].body, undefined);
+assert.deepEqual(handoff.service.artifacts({ runId: handoffRun.runId, includeBodies: true })[0].body.roadmapPlan, handoffPlan);
+await handoff.service.close();
+
 // The board is paginated and only exposes bodies on explicit request.
 const metadataOnly = service.detail(runId, { limit: 1 });
 assert.equal(metadataOnly.posts.length, 1);

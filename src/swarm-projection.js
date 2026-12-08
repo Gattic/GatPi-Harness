@@ -184,6 +184,7 @@ function projectSwarmRun(state, { now = Date.now(), ownership = null, digest = n
       disposition: attempt.disposition,
       ambiguous: attempt.ambiguous === true,
       continuityMode: attempt.continuityMode,
+      inputArtifactIds: attempt.inputArtifactIds || [],
       subagentId: attempt.subagentId,
       receiptId: attempt.receiptId,
       startedAt: attempt.startedAt,
