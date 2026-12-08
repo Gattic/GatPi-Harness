@@ -84,6 +84,10 @@ function parsePorcelainV2(output, cwd = process.cwd()) {
     const type = record[0];
     try {
       if (type === "?") {
+        // Untracked harness state and generated indexes are local-only. They must
+        // not make a repository look dirty or a graph look stale, while tracked
+        // files under .pi (project extensions, topologies) still count.
+        if (isUntrackedRuntimeState(record.slice(2))) continue;
         changes.push(normalizeChange(cwd, { kind: "untracked", path: record.slice(2), unstaged: true, worktreeStatus: "?" }));
       } else if (type === "1") {
         const parsed = splitFields(record.slice(2), 7);
@@ -119,6 +123,13 @@ async function runGitAsync(cwd, args, options = {}) {
   } catch (error) {
     return { ok: false, stdout: String(error?.stdout || ""), stderr: String(error?.stderr || error?.message || "git command failed"), status: error?.code };
   }
+}
+// Untracked harness runtime state and generated indexes are local-only. They
+// must not make a repository look dirty or a graph look stale.
+const UNTRACKED_RUNTIME_PREFIXES = Object.freeze([".pi", ".codegraph", ".worktrees"]);
+function isUntrackedRuntimeState(file) {
+  const value = String(file || "");
+  return UNTRACKED_RUNTIME_PREFIXES.some((prefix) => value === prefix || value.startsWith(`${prefix}/`));
 }
 function configurationHash(configuration) {
   if (typeof configuration === "string" && /^[a-f0-9]{16,64}$/i.test(configuration)) return configuration.toLowerCase();
@@ -215,6 +226,7 @@ module.exports = {
   sourceKindForPath,
   parsePorcelainV2,
   normalizeChange,
+  isUntrackedRuntimeState,
   readChangeSet,
   readChangeSetAsync,
   fileContentIdentity,

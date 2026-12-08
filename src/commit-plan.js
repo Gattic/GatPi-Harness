@@ -117,7 +117,9 @@ function applyCommitGroup(cwd, files, message) {
   git(root, ["add", "--", ...normalized]);
   git(root, ["commit", "-m", String(message).trim(), "--", ...normalized]);
   const head = git(root, ["log", "--oneline", "-1"]).trim();
-  return { ok: true, head, files: normalized };
+  // The repository root lets the caller keep CodeGraph fresh for the checkout
+  // that actually received the commit.
+  return { ok: true, head, files: normalized, root };
 }
 
 function formatCommitPlan(plan) {
