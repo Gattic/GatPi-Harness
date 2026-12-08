@@ -70,6 +70,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    declaration for a read-only run, while patches and verification receipts must still carry a
    `verified` receipt. The settlement reports the unmet declarations as `unverified` rows, so a run
    with an empty board fails as `declared-artifacts-unverified` rather than settling green.
+   Validation records verdicts only: `passed` verifies an artifact, `failed` rejects it, and a
+   verification that did not run (`not-run`, `not-applicable`) leaves it `unverified`, so a
+   read-only evidence packet is never shown as rejected merely because nothing could check it.
 10. **Orchestration ends with its parent session, and a run never idles silently.** The extension
     caches the integration boundary per working directory across `/new`, `/resume`, `/fork` and
     `/reload`, so `SwarmAdapter.close()` closes the session's service and binds a fresh one for the
@@ -77,6 +80,21 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     with `SWARM_SERVICE_CLOSED` instead of accepting a run it can never pump. A background pump that
     throws blocks the run as `recovery-pump-failed:<code>`; the published run view forwards
     `blockedReason`, and an explicit resume re-admits the members once the cause is addressed.
+11. **Dependencies hand off registered evidence, not posts.** When a task becomes ready, the
+    scheduler selects the newest current `evidence_packet` of each prerequisite as the
+    activation's `inputArtifactIds`; the reservation journals them, the delivery packet carries
+    them as `inputs` (summary, `roadmapPlan`, findings, evidence) and the task text renders the
+    plan and findings. A prerequisite member whose inspection budget closes before it posts
+    still hands its submitted plan to the dependent. Board posts remain the channel for
+    collaboration beyond that handoff. A dependent with no registered prerequisite evidence is
+    told so explicitly. The published run view forwards each attempt's `inputArtifactIds`, and
+    Fleet flags a dependent attempt that received none (`⚠ no prerequisite evidence`).
+12. **The default `/swarm <task>` run is an analysis run.** Its members cannot change files, so
+    the lead submits a bounded `roadmapPlan` and the worker checks it against the repository
+    and turns it into file-level change steps (`task_refine`). Neither task asks for execution
+    or a board post the runtime does not require; the operator is pointed at
+    `/swarm mutation <task>` to implement changes. Artifact bodies, including the plan, are
+    readable through `/swarm artifacts` and `swarm_orchestrate artifacts` with `includeBodies`.
 
 ## Source mapping
 
@@ -105,9 +123,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
   cannot create or apply it.
 - Mutation tasks must be independent in this release: a producer task with dependencies is refused
   because dependent candidate materialization is not released.
-- `/swarm <task>` creates a bounded default researcher+worker run because a coordinator role is
-  `handler-only` and cannot launch as a sidecar. Operators can create custom runs through the service
-  and typed plan/assign operations.
+- `/swarm <task>` creates a bounded default researcher+worker analysis run (decision 12) because a
+  coordinator role is `handler-only` and cannot launch as a sidecar. Operators can create custom
+  runs through the service and typed plan/assign operations.
 - A partial integration config no longer yields partial run limits: constructor limits are merged over
   the full default set, so scheduler budget arithmetic can never produce `NaN`.
 - `SUBAGENT_BRANCH_METADATA_FIELDS` gained six `swarm*` lineage fields so recovery can find attempts
@@ -129,8 +147,15 @@ offline real-RPC end-to-end through `SubagentService`), `tests/swarm-mutation.te
 unrestricted and same-path patches, candidate verification, policy-enforcer apply authority,
 correction invalidation, stale/rollback apply and negative controls), `tests/swarm-candidate.test.js` (real isolated workspace composite build over a
 dirty baseline with rollback) and `tests/swarm-adapter.test.js` pass.
+Dependency handoff is covered by `tests/swarm-scheduler.test.js` (newest current prerequisite
+packet selected), `tests/swarm-runtime.test.js` (a prerequisite that posts nothing still hands its
+plan to the dependent through the packet and `swarm_inbox`; attempts record `inputArtifactIds`;
+`not-run` leaves artifacts `unverified`; bodies only on request), `tests/swarm-reducer.test.js`
+(verdict-only validation) and `tests/swarm-subagent-executor.test.js` (plan and findings kept in
+the packet and rendered into the dependent's task text, bounded).
 `tests/swarm-extension-source.test.js` pins the operator-created read-only run to declare the
-`evidence_packet` its tasks must register and pins the published run view to forward the settlement's
+`evidence_packet` its tasks must register, to ask the lead for a `roadmapPlan` and the worker for
+checked change steps rather than execution and pins the published run view to forward the settlement's
 `unverified` detail, so a run cannot settle `succeeded` with an empty board and a failed run names
 its missing evidence.
 `node scripts/check-types.mjs` passes, and the extension import policy accepts the two child-channel

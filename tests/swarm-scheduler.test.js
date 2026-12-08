@@ -68,6 +68,20 @@ const firstWave = nextActivations(dependent, { now: NOW, limits });
 assert.deepEqual(firstWave.activations.map((entry) => entry.memberId), ["member_a"]);
 assert.ok(firstWave.deferred.some((entry) => entry.memberId === "member_b" && entry.reason === "task-not-ready"));
 assert.deepEqual(dependencyBlockers(dependent).map((entry) => entry.taskId), ["task_review"]);
+assert.deepEqual(firstWave.activations[0].inputArtifactIds, [], "a task without prerequisites has no inputs");
+
+// A ready dependent receives the newest current evidence packet of each
+// prerequisite as activation input; a superseded packet is never delivered.
+const handedOff = stateFor([collectTask, reviewTask], [
+  ev(0, "attempt.reserved", { attemptId: "attempt_a1", memberId: "member_a", taskId: "task_collect", taskRevision: 1, leaseEpoch: 1 }, SYSTEM),
+  ev(0, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a" }, SYSTEM),
+  ev(0, "attempt.settled", { attemptId: "attempt_a1", resultStatus: "succeeded", disposition: "completed" }, SYSTEM),
+  ev(0, "artifact.registered", { artifactId: "artifact_old", taskId: "task_collect", producerAttemptId: "attempt_a1", type: "evidence_packet", digest: "sha256:old", artifact: { summary: "old" } }, SYSTEM),
+  ev(0, "artifact.registered", { artifactId: "artifact_new", taskId: "task_collect", producerAttemptId: "attempt_a1", type: "evidence_packet", digest: "sha256:new", supersedes: "artifact_old", artifact: { summary: "new" } }, SYSTEM),
+]);
+assert.equal(handedOff.tasks.task_collect.status, "settled");
+const handoffWave = nextActivations(handedOff, { now: NOW, limits });
+assert.deepEqual(handoffWave.activations.map((entry) => [entry.memberId, entry.inputArtifactIds]), [["member_b", ["artifact_new"]]]);
 
 // Concurrency admission admits exactly one attempt per step.
 assert.equal(firstWave.activations.length, 1);

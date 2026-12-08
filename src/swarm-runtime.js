@@ -551,6 +551,19 @@ class SwarmService {
           body,
         };
       });
+    const inputs = (activation.inputArtifactIds || [])
+      .map((artifactId) => state.artifacts[artifactId])
+      .filter(Boolean)
+      .map((artifact) => ({
+        taskId: artifact.taskId,
+        artifactId: artifact.artifactId,
+        digest: artifact.digest,
+        producerHandle: state.members[state.attempts[artifact.producerAttemptId]?.memberId]?.handle || null,
+        summary: artifact.payload.summary || "",
+        roadmapPlan: clone(artifact.payload.roadmapPlan || null),
+        findings: clone(artifact.payload.findings || []),
+        evidence: clone(artifact.payload.evidence || []),
+      }));
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
     const corrections = task ? (state.run.corrections?.[task.taskId] || 0) : 0;
     return {
@@ -574,6 +587,7 @@ class SwarmService {
             dependencies: clone(task.dependencies),
           }
         : null,
+      inputs,
       posts,
       postsTruncated: activation.deliveryTruncated === true,
       correctionsRemaining: Math.max(0, limits.maxCorrections - corrections),
@@ -614,6 +628,7 @@ class SwarmService {
           predecessorAttemptId: continuity.predecessorAttemptId,
           deliveredSeqs: activation.deliveredSeqs,
           deliveredPostIds: activation.deliveredPostIds,
+          inputArtifactIds: activation.inputArtifactIds || [],
           tokenSha256,
           wakeReason: activation.wakeReason,
         },
@@ -1577,7 +1592,8 @@ class SwarmService {
     }).filter(Boolean);
   }
 
-  artifacts({ runId }) {
+  /** Registered artifacts; `includeBodies` adds each artifact's registered body (summary, plan, evidence or patch metadata). */
+  artifacts({ runId, includeBodies = false }) {
     const state = this.journal(runId).state();
     return Object.values(state.artifacts).map((artifact) => ({
       artifactId: artifact.artifactId,
@@ -1591,6 +1607,7 @@ class SwarmService {
       validation: artifact.validation,
       supersedes: artifact.supersedes,
       registeredSeq: artifact.registeredSeq,
+      ...(includeBodies ? { body: clone(artifact.payload) } : {}),
     }));
   }
 

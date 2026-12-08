@@ -251,6 +251,7 @@ function applyAttemptReserved(state, event) {
     continuityMode: payload.continuityMode || null,
     predecessorAttemptId: payload.predecessorAttemptId || null,
     deliveredSeqs: clone(payload.deliveredSeqs || []),
+    inputArtifactIds: clone(payload.inputArtifactIds || []),
     tokenSha256: payload.tokenSha256 || null,
     resultStatus: null,
     disposition: null,
@@ -565,8 +566,12 @@ function applyVerificationRecorded(state, event) {
     invalidatedSeq: null,
     invalidatedReason: null,
   };
+  // Only a verdict changes validation: a check that never ran (a read-only
+  // evidence packet has no verifier) leaves the artifact unverified, not rejected.
   if (payload.artifactId && state.artifacts[payload.artifactId]) {
-    state.artifacts[payload.artifactId].validation = payload.outcome === "passed" ? "verified" : "rejected";
+    const artifact = state.artifacts[payload.artifactId];
+    if (payload.outcome === "passed") artifact.validation = "verified";
+    else if (payload.outcome === "failed") artifact.validation = "rejected";
   }
 }
 
