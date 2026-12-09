@@ -189,6 +189,16 @@ class SwarmSubagentExecutor {
     };
   }
 
+  /**
+   * Whether this session can launch the run's members. With a per-run resolver,
+   * a run reloaded after a restart has no launch context until an operator
+   * drive, step or reconcile binds one, and a child launched without it is
+   * refused before any model call, failing its member.
+   */
+  launchReady(runId) {
+    return typeof this.resolveContext !== "function" || Boolean(this.resolveContext({ runId }));
+  }
+
   /** Per-run session/launch context, falling back to the constructor binding. */
   contextFor(runId, state = null) {
     const bound = this.resolveContext?.({ runId, state }) || null;

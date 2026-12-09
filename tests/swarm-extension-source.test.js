@@ -60,6 +60,11 @@ assert.match(readOnlyBlock, /Use \/swarm <task> to implement changes/, "the oper
 
 const toolBlock = source.slice(source.indexOf('name: "swarm_orchestrate"'), source.indexOf('if (operation === "post")', source.indexOf('name: "swarm_orchestrate"')));
 assert.match(toolBlock, /swarms\.artifacts\(runId, \{ includeBodies: params\.includeBodies === true \}\)/, "the artifacts operation exposes registered bodies on request");
+assert.match(toolBlock, /\["post", "assign", "propose_plan", "approve_plan"\]\.includes\(operation\)\) swarms\.bindContext\(runId, swarmContextFor\(ctx\)\)/, "tool operations that can wake members bind this session's launch context first");
+const messageBlock = swarmBlock('if (operation === "message")', 'if (["pause", "resume", "cancel"].includes(operation))');
+assert.match(messageBlock, /swarms\.bindContext\(runId, swarmContextFor\(ctx\)\);\s*return ctx\.ui\.notify\(JSON\.stringify\(swarms\.post\(/, "/swarm message binds the launch context before waking its recipient");
+const controlBlock = swarmBlock('if (["pause", "resume", "cancel"].includes(operation))', 'if (operation === "status")');
+assert.match(controlBlock, /if \(operation === "resume"\) swarms\.bindContext\(runId, swarmContextFor\(ctx\)\);\s*const projection = swarms\.control\(/, "/swarm resume binds the launch context before re-admitting members");
 
 const viewBlock = source.slice(source.indexOf("function swarmRunView("), source.indexOf("function swarmSnapshot("));
 assert.ok(viewBlock.length > 0, "the Fleet publisher view is present");

@@ -91,6 +91,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     with `SWARM_SERVICE_CLOSED` instead of accepting a run it can never pump. A background pump that
     throws blocks the run as `recovery-pump-failed:<code>`; the published run view forwards
     `blockedReason`, and an explicit resume re-admits the members once the cause is addressed.
+    A run carried over a restart has no launch context until the new session binds one; its pump
+    reserves no attempt meanwhile (`launch-context-unbound`) instead of launching a child that can
+    only be refused, and every session operation that can wake a member binds the context first.
     A failed task with no dependents stays open for operator correction: an operator assignment
     or revision of that task re-admits its failed owner. A retired member stays retired, and a
     system revision never re-admits a failed member.
