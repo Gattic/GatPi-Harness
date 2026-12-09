@@ -68,6 +68,7 @@ const EXTENSION_IMPORT_ALLOWLIST = Object.freeze([
   "src/prompt-suggestion-model.js",
   "src/swarm-child-channel.js",
   "src/swarm-contracts.js",
+  "src/role-result-schemas.js",
 ]);
 
 const FORBIDDEN_INTERNAL_MODULES = Object.freeze([

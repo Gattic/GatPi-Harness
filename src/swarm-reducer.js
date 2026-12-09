@@ -198,9 +198,13 @@ function applyTaskAssigned(state, event, { revised = false } = {}) {
     correctionRounds: task?.correctionRounds || 0,
   };
   const owner = memberOf(state, payload.ownerMemberId);
-  if (owner && state.run.planApproved && ["registered", "waiting"].includes(owner.status)) {
+  // An operator assigning or revising a task is the explicit retry of a member
+  // whose last attempt failed; a retired member stays retired, and a system
+  // revision never re-admits a failed member.
+  const readmitted = owner?.status === "failed" && event.actor?.kind === "operator";
+  if (owner && state.run.planApproved && (readmitted || ["registered", "waiting"].includes(owner.status))) {
     owner.status = "runnable";
-    owner.statusReason = "task-assigned";
+    owner.statusReason = readmitted ? "operator-readmitted" : "task-assigned";
     owner.waitingSinceSeq = event.seq;
   }
   if (task) {

@@ -8,6 +8,7 @@ const require = createRequire(import.meta.url);
 const { SpecialistToolsAdapter } = require("../../src/integration-boundary.js");
 const { swarmBindingFromEnv, writeSwarmPost, writeSwarmYield, readSwarmInbox, SWARM_CHANNEL_TOOLS } = require("../../src/swarm-child-channel.js");
 const { POST_KINDS: SWARM_POST_KINDS, DISPOSITIONS: SWARM_DISPOSITIONS } = require("../../src/swarm-contracts.js");
+const { roleResultCharLimit, roleResultChars } = require("../../src/role-result-schemas.js");
 const specialistTools = new SpecialistToolsAdapter();
 
 const MAX_DIAGNOSTIC_CHARS = 4000;
@@ -189,11 +190,11 @@ function completionPolicyError(submission: any, policy: RoleContract["completion
 function budgetInstruction(budget: RoleContract["budget"], submissionPhaseAfterModelCalls: number) {
   if (budget === null) return "";
   const maxModelCalls = Number(budget.maxModelCalls);
-  return `Budget: at most ${maxModelCalls} model calls and ${Number(budget.maxToolCalls)} tool calls. Inspection and editing close after model call ${submissionPhaseAfterModelCalls}; model calls ${submissionPhaseAfterModelCalls + 1}-${maxModelCalls} are reserved for submit_role_result and one correction, and every other tool call is then blocked. Submit before the budget runs out; a child that exhausts its budget without a submission fails. ${resultSizeInstruction(Number(budget.maxResultChars))}`;
+  return `Budget: at most ${maxModelCalls} model calls and ${Number(budget.maxToolCalls)} tool calls. Inspection and editing close after model call ${submissionPhaseAfterModelCalls}; model calls ${submissionPhaseAfterModelCalls + 1}-${maxModelCalls} are reserved for submit_role_result and one correction, and every other tool call is then blocked. Submit before the budget runs out; a child that exhausts its budget without a submission fails.`;
 }
-// The size bound is stated before the child writes its result: learning it from
-// a rejection costs the single reserved correction call, which a schema error
-// in the same submission may already have used.
+// Every contract, budgeted or not, states the size bound before the child
+// writes its result: a budgeted child would otherwise spend its single reserved
+// correction call learning it.
 function resultSizeInstruction(maxResultChars: number) {
   return `The submit_role_result arguments must serialize to at most ${maxResultChars} characters, so keep each evidence observation, finding and plan goal to one short sentence; a larger result is rejected.`;
 }
@@ -221,6 +222,7 @@ function submissionTransportSchema(schema: RoleContract["outputSchema"]) {
 export default function roleSidecar(pi: ExtensionAPI) {
   if (process.env.PI_ROLE_SIDECAR !== "1") return;
   const contract = decodeContract();
+  const maxResultChars = roleResultCharLimit(contract);
   if (contract.workspacePolicy === "handler-only") throw new Error(`handler-only role ${contract.roleId} cannot launch as a sidecar`);
   // An unrestricted (swarm) workspace transfers .pi/ source, so its file tools
   // may reach it. Its cwd is an isolated checkout; a shared-readonly child works
@@ -361,10 +363,6 @@ export default function roleSidecar(pi: ExtensionAPI) {
       const completionError = completionPolicyError(submission, contract.completionPolicy);
       if (completionError) throw new Error(completionError);
       if (submission.roadmapPlan && (!submission.roadmapPlan.title || submission.roadmapPlan.milestones.some((milestone: any) => !milestone.title || milestone.goals.some((goal: string) => !goal)))) throw new Error("roadmapPlan titles and goals must not be blank");
-      const serialized = JSON.stringify(submission);
-      const maxResultChars = contract.budget?.maxResultChars ?? 131072;
-      // The size is reported so the one correction call can cut enough in one pass.
-      if (serialized.length > maxResultChars) throw new Error(`role result is ${serialized.length} serialized characters and exceeds the ${maxResultChars}-character limit by ${serialized.length - maxResultChars}; shorten evidence observations and findings and resubmit`);
       const result = {
         schemaVersion: 2,
         contractVersion: "role-v2",
@@ -387,6 +385,11 @@ export default function roleSidecar(pi: ExtensionAPI) {
           childSessionFile: ctx.sessionManager?.getSessionFile?.() || null,
         },
       };
+      // Measured as the parent measures the envelope, so an accepted result is
+      // never rejected for size after the child has finished. The size is
+      // reported so one correction can cut enough in one pass.
+      const resultChars = roleResultChars(result, maxResultChars);
+      if (resultChars > maxResultChars) throw new Error(`role result is ${resultChars} serialized characters and exceeds the ${maxResultChars}-character limit by ${resultChars - maxResultChars}; shorten evidence observations and findings and resubmit`);
       submissionAccepted = true;
       return { content: [{ type: "text", text: "Role result submitted." }], details: { result }, terminate: true };
     },
@@ -414,6 +417,7 @@ export default function roleSidecar(pi: ExtensionAPI) {
     const contractReminder = [
       `Active role-v2 contract ${contract.roleId}. Workspace=${contract.workspacePolicy}; mutation=${contract.mutationPolicy}.`,
       budgetInstruction(contract.budget, submissionPhaseAfterModelCalls),
+      resultSizeInstruction(maxResultChars),
       completionPolicyInstruction(contract.completionPolicy),
       "Finish only through submit_role_result.",
     ].filter(Boolean).join(" ");
@@ -445,7 +449,7 @@ export default function roleSidecar(pi: ExtensionAPI) {
     const maxModelCalls = Number(contract.budget.maxModelCalls);
     if (modelCalls >= maxModelCalls) return undefined;
     return {
-      entries: [...(event?.entries || []), { type: "custom_message", customType: "role-submission-phase", content: submissionPhaseNotice(modelCalls, maxModelCalls, Number(contract.budget.maxResultChars), entering), display: false }],
+      entries: [...(event?.entries || []), { type: "custom_message", customType: "role-submission-phase", content: submissionPhaseNotice(modelCalls, maxModelCalls, maxResultChars, entering), display: false }],
       continue: true,
     };
   });

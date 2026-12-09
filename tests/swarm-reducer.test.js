@@ -228,6 +228,28 @@ assert.equal(cascaded.tasks.task_review.status, "blocked");
 assert.equal(cascaded.tasks.task_publish.status, "blocked");
 assert.equal(cascaded.tasks.task_publish.blockedReason, "prerequisite-failed");
 
+// An operator revision of a failed task is the explicit retry of its failed
+// owner: the member is re-admitted and the task is pending again. A system
+// revision does not re-admit it, and a retired member stays retired.
+const failedReview = [
+  ...baseEvents(),
+  ev(15, "attempt.reserved", { attemptId: "attempt_b1", memberId: "member_b", taskId: "task_review", taskRevision: 1, leaseEpoch: 1, continuityMode: "context-packet", predecessorAttemptId: null, deliveredSeqs: [], deliveredPostIds: [], tokenSha256: "sha256:tok" }, { actor: SYSTEM }),
+  ev(16, "attempt.launched", { attemptId: "attempt_b1", subagentId: "sub_b", receiptId: "rcpt_b", continuityMode: "context-packet" }, { actor: SYSTEM }),
+  ev(17, "attempt.settled", { attemptId: "attempt_b1", resultStatus: "failed", disposition: null, reason: { code: "SUBAGENT_INVALID_RESULT" }, subagentId: "sub_b", receiptId: "rcpt_b" }, { actor: SYSTEM }),
+];
+const reviseReview = (seq, actor) => ev(seq, "task.revised", { taskId: "task_review", revision: 2, ownerMemberId: "member_b", scope: "review within the result bound", acceptanceCriteria: ["review"], dependencies: ["task_collect"], expectedArtifacts: ["evidence_packet"], priority: 1 }, { actor });
+const failedReviewState = reduceSwarmEvents(failedReview, RUN);
+assert.equal(failedReviewState.members.member_b.status, "failed");
+assert.equal(failedReviewState.tasks.task_review.status, "failed");
+const readmitted = reduceSwarmEvents([...failedReview, reviseReview(18, OPERATOR)], RUN);
+assert.equal(readmitted.members.member_b.status, "runnable", "an operator revision re-admits the failed owner");
+assert.equal(readmitted.members.member_b.statusReason, "operator-readmitted");
+assert.equal(readmitted.tasks.task_review.status, "pending");
+assert.equal(readmitted.tasks.task_review.revision, 2);
+assert.equal(reduceSwarmEvents([...failedReview, reviseReview(18, SYSTEM)], RUN).members.member_b.status, "failed", "a system revision never re-admits a failed member");
+const retiredReviewer = reduceSwarmEvents([...failedReview, ev(18, "member.retired", { memberId: "member_b", reason: "operator" }), reviseReview(19, OPERATOR)], RUN);
+assert.equal(retiredReviewer.members.member_b.status, "retired", "a retired member stays retired");
+
 // A child that ended asking for input or approval is waiting on an operator, not
 // dead: the member stays non-terminal and its task stays retryable.
 const waitingInput = reduceSwarmEvents([

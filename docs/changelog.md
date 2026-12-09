@@ -1,5 +1,23 @@
 # Changelog
 
+## swarm-result-cap-readmit - 2026-12-09
+
+- An unbudgeted role child is held at submission to the result-size bound the
+  parent enforces. With `budget: null` the sidecar accepted a
+  `submit_role_result` of up to 131,072 characters and never stated a bound,
+  while the parent validated the same result against 12,000 characters, so a
+  swarm verifier's finished 17,642-character review ended the member with
+  `SUBAGENT_INVALID_RESULT`. `roleResultCharLimit` in
+  `src/role-result-schemas.js` is now the one bound for both sides, every
+  sidecar prompt states it, and the sidecar measures the result envelope as
+  the parent does (`roleResultChars`), so an oversized result is rejected
+  while the child can still shorten and resubmit it.
+- An operator assignment or revision of a task re-admits its owner when that
+  member's last attempt failed. A failed task with no dependents stayed open
+  for operator correction, but its failed owner was never scheduled again, so
+  the correction sat pending. A retired member stays retired, and a system
+  revision does not re-admit a failed member.
+
 ## swarm-list-recency - 2026-12-09
 
 - `SwarmService.list` (and so `swarm_orchestrate list`, `/swarm doctor`, the

@@ -4,6 +4,7 @@ const { DOSSIER_SCHEMA, VISUAL_CRITIQUE_SCHEMA } = require("./specialist-schemas
 const { validateJsonSchema } = require("./specialist-contracts");
 const ROLE_RESULT_SCHEMA_VERSION = 2;
 const ROLE_CONTRACT_VERSION = "role-v2";
+const DEFAULT_ROLE_RESULT_CHARS = 12000;
 const ROADMAP_GOAL_MAX_LENGTH = 400;
 const EVIDENCE_TEXT_MAX_LENGTH = 2000;
 const EVIDENCE_ID_MAX_LENGTH = 128;
@@ -304,7 +305,7 @@ function normalizeRoadmapPlan(input) {
   return { title: String(input.title || "").trim(), milestones };
 }
 
-function normalizePublicSubmission(input = {}, { maxResultChars = 12000 } = {}) {
+function normalizePublicSubmission(input = {}, { maxResultChars = DEFAULT_ROLE_RESULT_CHARS } = {}) {
   const roadmapPlan = normalizeRoadmapPlan(input.roadmapPlan ?? input.roadmap_plan);
   const result = {
     ...(input.schemaVersion != null ? { schemaVersion: Number(input.schemaVersion) } : {}),
@@ -326,7 +327,21 @@ function normalizePublicSubmission(input = {}, { maxResultChars = 12000 } = {}) 
   return result;
 }
 
-function validateRoleSubmission(input, { schema = ROLE_OUTPUT_SCHEMAS.generic, maxResultChars = 12000, allowEmptySummary = false } = {}) {
+/**
+ * The serialized-size bound the parent enforces on a contract's result. An
+ * unbudgeted contract has no task budget but keeps this bound, so a child must
+ * enforce the same value at submission instead of a larger transport limit.
+ */
+function roleResultCharLimit(contract) {
+  return Number(contract?.budget?.maxResultChars) || DEFAULT_ROLE_RESULT_CHARS;
+}
+
+/** Serialized size of a result envelope exactly as validateRoleSubmission measures it. */
+function roleResultChars(envelope, maxResultChars) {
+  return JSON.stringify(normalizePublicSubmission(envelope, { maxResultChars })).length;
+}
+
+function validateRoleSubmission(input, { schema = ROLE_OUTPUT_SCHEMAS.generic, maxResultChars = DEFAULT_ROLE_RESULT_CHARS, allowEmptySummary = false } = {}) {
   const result = normalizePublicSubmission(input, { maxResultChars });
   const errors = validateJsonSchema(schema, result);
   if (result.dossier && !errors.length) {
@@ -373,7 +388,7 @@ function completionPolicyErrors(result, contract = {}) {
 }
 
 function createRoleResultEnvelope({ contract, subagentId, status = "succeeded", termination, submission = {}, diagnostics = {} } = {}) {
-  const publicResult = normalizePublicSubmission(submission, { maxResultChars: contract?.budget?.maxResultChars || 12000 });
+  const publicResult = normalizePublicSubmission(submission, { maxResultChars: roleResultCharLimit(contract) });
   return {
     schemaVersion: ROLE_RESULT_SCHEMA_VERSION,
     contractVersion: ROLE_CONTRACT_VERSION,
@@ -416,7 +431,7 @@ function validateRoleResultEnvelope(envelope, { contract, subagentId } = {}) {
   for (const field of effectiveSchema.required || []) if (!Object.prototype.hasOwnProperty.call(envelope, field) || envelope[field] === undefined) errors.push(`$.${field} missing required property`);
   const submission = validateRoleSubmission(envelope, {
     schema: effectiveSchema,
-    maxResultChars: contract?.budget?.maxResultChars || 12000,
+    maxResultChars: roleResultCharLimit(contract),
     allowEmptySummary: contract?.completionPolicy?.allowEmptySummary === true,
   });
   errors.push(...submission.errors);
@@ -465,6 +480,8 @@ module.exports = {
   ROLE_OUTPUT_SCHEMAS,
   validateJsonSchema,
   normalizePublicSubmission,
+  roleResultCharLimit,
+  roleResultChars,
   validateRoleSubmission,
   isPlaceholderText,
   hasMeaningfulEvidenceDetail,

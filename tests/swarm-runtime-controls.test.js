@@ -101,10 +101,11 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
 
   // ---- Correction rounds are unlimited ----------------------------------------
   const correctionCwd = tmpFixture("pi-swarm-correction-");
+  let reviewerAvailable = false;
   const correction = makeService(correctionCwd, {
     config: { limits: { maxConcurrentAttempts: 2 } },
     handler: ({ task, binding }) => {
-      if (task?.taskId === "task_review") return { resultStatus: "failed", disposition: null, reason: "reviewer-unavailable" };
+      if (task?.taskId === "task_review" && !reviewerAvailable) return { resultStatus: "failed", disposition: null, reason: "reviewer-unavailable" };
       const artifactId = `artifact_${task.taskId}_${task.revision}`;
       channel.writeSwarmPost({ binding, kind: "artifact_ready", recipients: ["@critic"], text: `${task.taskId} r${task.revision}`, taskId: task.taskId });
       return {
@@ -147,6 +148,19 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   assert.equal(unlimitedTask.revision, 5);
   assert.equal(unlimitedTask.correctionRounds, 4);
   assert.equal(unlimitedTask.verificationOutcome, "passed");
+
+  // An operator revision of the failed review re-admits its failed reviewer, so
+  // the review runs again instead of leaving the run open forever.
+  assert.equal(afterUnlimited.members.find((member) => member.handle === "critic").status, "failed");
+  reviewerAvailable = true;
+  correction.assign({ runId: correctionRunId, task: { taskId: "task_review", ownerHandle: "critic", scope: "Review collected evidence within the result bound", acceptanceCriteria: ["Review recorded"], dependencies: ["task_collect"], expectedArtifacts: ["evidence_packet"], priority: 1 } });
+  await correction.drive(correctionRunId);
+  const afterReadmit = correction.projection(correctionRunId);
+  const reviewTask = afterReadmit.tasks.find((task) => task.taskId === "task_review");
+  assert.equal(reviewTask.revision, 2);
+  assert.equal(reviewTask.status, "settled", "the re-admitted reviewer ran the revised review");
+  assert.equal(reviewTask.verificationOutcome, "passed");
+  assert.notEqual(afterReadmit.members.find((member) => member.handle === "critic").status, "failed");
 
   // ---- Cancellation -----------------------------------------------------------
   const cancelCwd = tmpFixture("pi-swarm-cancel-");
