@@ -1,5 +1,16 @@
 # Changelog
 
+## acp-discovery-cwd - 2026-12-09
+
+- Antigravity ACP model discovery no longer writes into the project. The
+  lookup started the ACP server and opened its catalog session in
+  `process.cwd()`, where the server provisions
+  `skills/system/run-workflow/SKILL.md`. Every Pi process that loads
+  multi-login, including every subagent child, could leave that file in its
+  cwd, and an editing swarm captured it into its candidate and applied it. The
+  lookup now runs in `antigravity-acp/model-discovery` beside the server's own
+  state (`GEMINI_HOME`, default `~/.gemini`), created `0700`.
+
 ## swarm-default-edit - 2026-12-09
 
 - `/swarm <task>` creates an editing run: a `coder` changes whichever
