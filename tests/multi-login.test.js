@@ -9,10 +9,28 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { requirePiPackageRoot } = require("./helpers/pi-install");
 
-const { expandPriority, nextCandidate, isAccountFailure, validateConfig, CooldownStore, DirectoryModelStore } = require("../src/multi-login.js");
+const { expandPriority, nextCandidate, isAccountFailure, validateConfig, loadConfig, CooldownStore, DirectoryModelStore } = require("../src/multi-login.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const model = (provider, id) => ({ provider, id, api: "test-api" });
+
+// The product default configures nothing. A deployment's file replaces it, and the user's replaces both.
+{
+  const dir = tmpFixture("pi-multi-login-config-");
+  const agentDir = path.join(dir, "agent");
+  fs.mkdirSync(agentDir);
+  const defaultFile = path.join(__dirname, "..", "config", "multi-login.json");
+  const siteFile = path.join(dir, "site.json");
+  const product = loadConfig({ agentDir, siteFile, defaultFile });
+  assert.deepEqual([product.file, product.accounts, product.priority], [defaultFile, {}, []]);
+  assert.deepEqual(expandPriority(product.priority, product.accounts), [], "no failover order");
+  fs.writeFileSync(siteFile, JSON.stringify({ accounts: { anthropic: 2 }, priority: ["anthropic/opus"] }));
+  assert.equal(loadConfig({ agentDir, siteFile, defaultFile }).file, siteFile);
+  fs.writeFileSync(path.join(agentDir, "multi-login.json"), JSON.stringify({ priority: ["openai/astra"] }));
+  const user = loadConfig({ agentDir, siteFile, defaultFile });
+  assert.deepEqual([user.file, user.accounts], [path.join(agentDir, "multi-login.json"), {}], "the user's file replaces the deployment's as a whole");
+  assert.throws(() => validateConfig({ accounts: {} }, "fixture"), /priority must be a list/);
+}
 
 function registry(models, signedIn) {
   return {
@@ -813,7 +831,16 @@ globalThis.fetch = async () => { throw new Error("multi-login test attempted an 
   assert.equal(fs.readFileSync(path.join(agentDir, "multi-login-state.json"), "utf8"), stateBeforeThrottle, "throttling does not extend an existing cooldown");
   assert.deepEqual(fallback.selected, [nextModel]);
 
-  // The shipped priority must resolve against the actual built-in catalog and Codex login.
+  // Without a priority list an account failure moves nowhere and cools nothing down.
+  fs.writeFileSync(path.join(agentDir, "multi-login.json"), JSON.stringify({ accounts: {}, priority: [] }));
+  const unorderedCtx = context(path.join(agentDir, "unordered-project"));
+  const unordered = loadExtension(unorderedCtx);
+  const cooledBefore = fs.readFileSync(path.join(agentDir, "multi-login-state.json"), "utf8");
+  assert.equal(await unordered.handlers.get("message_end")(failure("anthropic", "429 No more usage available"), unorderedCtx), undefined);
+  assert.deepEqual([unordered.selected, unorderedCtx.notices], [[], []]);
+  assert.equal(fs.readFileSync(path.join(agentDir, "multi-login-state.json"), "utf8"), cooledBefore);
+
+  // The deployment's priority must resolve against the actual built-in catalog and Codex login.
   fs.unlinkSync(path.join(agentDir, "multi-login.json"));
   const { builtinProviders } = await jiti.import(path.join(aiRoot, "dist", "providers", "all.js"));
   const nativeModels = builtinProviders().flatMap((provider) => provider.getModels());

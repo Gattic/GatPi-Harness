@@ -123,7 +123,7 @@ function doctor(cwd: string, options: { includeGlobal?: boolean } = {}) {
   if (memory.retainedSubagentWorkspaces > 0) risks.push(`${memory.retainedSubagentWorkspaces} retained isolated subagent workspace(s) are available for patch recovery; preview cleanup before pruning.`);
   if (!roleRuntime.promotionAuthorized) risks.push(`Role rollout ${roleRuntime.requestedStage} is not authorized; effective stage is ${roleRuntime.effectiveStage}.`);
   if (roleRuntime.evidenceOverride) risks.push(`Role rollout uses configured operator authority at ${roleRuntime.effectiveStage}; evidence currently authorizes ${roleRuntime.evidenceAuthorizedStage}.`);
-  if (roleRuntime.workerShadowCanaryEnabled) risks.push("Automatic bounded worker shadow canary is enabled; eligible interactive prompts add one separate DeepSeek-V4.1-Flash/low provider run.");
+  if (roleRuntime.workerShadowCanaryEnabled) risks.push("Automatic bounded worker shadow canary is enabled; eligible interactive prompts add one separate low-effort provider run on the delegate model.");
   if (roleRuntime.stateSplit.split) risks.push(`Role state contains legacy/current cohorts (legacy=${roleRuntime.stateSplit.legacy}, currentV2=${roleRuntime.stateSplit.currentV2}); rollback preserves both.`);
   if (latency.slowest[0]?.duration_ms > 3000) risks.push(`Slow trace event observed: ${latency.slowest[0].subsystem}:${latency.slowest[0].name} ${Math.round(latency.slowest[0].duration_ms)}ms.`);
   if (git.length > 50) risks.push("Large working tree change set; verification and context packing may be noisier.");

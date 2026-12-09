@@ -4,6 +4,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const DEFAULTS_FILE = path.join("config", "harness-defaults.env");
+// What one deployment adds to the product defaults or changes in them: its model
+// names, its services. The directory is absent from a packaged harness.
+const SITE_DEFAULTS_FILE = path.join("config", "site", "defaults.env");
 const KEY_PATTERN = /^PI_[A-Z0-9_]+$/;
 const VALUE_PATTERN = /^[A-Za-z0-9_./:+,-]+$/;
 // Conflict records are persisted in .pi/harness-defaults/posture.json, so an
@@ -42,7 +45,17 @@ function readHarnessEnvironment(options = {}) {
   const root = path.resolve(options.root || path.join(__dirname, ".."));
   const file = path.resolve(options.file || path.join(root, DEFAULTS_FILE));
   const values = parseHarnessEnvironment(fs.readFileSync(file, "utf8"));
-  return { root, file, values };
+  const siteFile = path.join(root, SITE_DEFAULTS_FILE);
+  // An explicit file is read alone; the site file belongs to the product defaults of its root.
+  if (options.file || !fs.existsSync(siteFile)) return { root, file, values };
+  return { root, file, siteFile, values: { ...values, ...parseHarnessEnvironment(fs.readFileSync(siteFile, "utf8")) } };
+}
+
+// One default for code that runs before, or without, the extension that applies
+// them all to the environment: a module's load-time constant, a script, a test.
+function harnessDefault(key, options = {}) {
+  const env = options.env || process.env;
+  return env[key] !== undefined ? env[key] : readHarnessEnvironment(options).values[key];
 }
 
 function applyHarnessEnvironmentDefaults(options = {}) {
@@ -74,6 +87,8 @@ function applyHarnessEnvironmentDefaults(options = {}) {
 
 module.exports = {
   DEFAULTS_FILE,
+  SITE_DEFAULTS_FILE,
+  harnessDefault,
   REDACTED,
   conflictOverride,
   parseHarnessEnvironment,

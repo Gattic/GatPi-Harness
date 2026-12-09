@@ -163,7 +163,7 @@ function buildWorkerShadowCanaryTopology() {
   return {
     topologyId: WORKER_SHADOW_CANARY_TOPOLOGY_ID,
     name: "Worker Shadow Canary",
-    description: "One bounded read-only DeepSeek-V4.1-Flash/low worker whose result remains separate from the parent turn.",
+    description: `One bounded read-only ${WORKER_SHADOW_CANARY_MODEL || "delegate"}/${WORKER_SHADOW_CANARY_THINKING_LEVEL} worker whose result remains separate from the parent turn.`,
     nodes: [{ id: "worker", roleId: SAFE_WORKER_ROLE_ID, task: "Complete this bounded read-only lookup exactly as scoped: {{task}}", contextPolicy: "task-only", executionMode: "subagent" }],
     edges: [],
     terminalNodes: ["worker"],

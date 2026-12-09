@@ -17,7 +17,10 @@ const { writePrivateJson } = require(join(LIB_ROOT, "src", "project-memory-decis
 const EFFECTIVE = applyHarnessEnvironmentDefaults({ root: LIB_ROOT });
 const DECLARED = readProjectMemoryPosture({ root: LIB_ROOT });
 const ROLLOUT = resolveProjectMemoryRollout(applyProjectMemoryPosture(process.env, { root: LIB_ROOT }).env);
-const POSTURE_FILE = join(LIB_ROOT, ".pi", "harness-defaults", "posture.json");
+// The record is kept beside the harness in a checkout. A packaged harness is replaced on every
+// update and is not written to, so its installer names a directory that outlives a version.
+const STATE_ROOT = process.env.PI_HARNESS_STATE_DIR ? resolve(process.env.PI_HARNESS_STATE_DIR) : join(LIB_ROOT, ".pi");
+const POSTURE_FILE = join(STATE_ROOT, "harness-defaults", "posture.json");
 const DECLARED_FILE = "config/memory-posture.json";
 const EXTENSION_VERSION = "harness-defaults-2026-10-25.1";
 

@@ -5,13 +5,15 @@ const { ROLE_OUTPUT_SCHEMAS, ROLE_CONTRACT_VERSION } = require("./role-result-sc
 const { specialistRoleInputs } = require("./specialist-roles");
 const { skillAwarenessPrompt } = require("./skill-awareness");
 const { SWARM_CHANNEL_TOOLS } = require("./swarm-child-channel");
+const { harnessDefault } = require("./harness-environment");
 
 const ROLE_CONTRACT_SCHEMA_VERSION = 2;
-// Canonical delegate model; keep in sync with the role pins in
-// config/harness-defaults.env. The value is a provider-neutral model id: the
-// launch path resolves a configured provider and falls back to the parent's
-// resolved model when the id is unavailable.
-const DEFAULT_DELEGATE_MODEL = "DeepSeek-V4.1-Flash-1017";
+// The model of a delegated role or subagent that names none, or null when the
+// deployment sets no PI_ROLE_DELEGATE_MODEL: delegates then run on the model
+// they inherit. The value is a provider-neutral model id: the launch path
+// resolves a configured provider and falls back to the parent's resolved model
+// when the id is unavailable.
+const DEFAULT_DELEGATE_MODEL = harnessDefault("PI_ROLE_DELEGATE_MODEL") || null;
 // Legacy placeholder provider: role pins used to say local/<model>; the launch
 // path must remap that to a provider the session actually configured.
 const PLACEHOLDER_MODEL_PROVIDERS = Object.freeze(["local"]);
@@ -27,7 +29,7 @@ const THINKING_SUFFIX = new RegExp(`:(${THINKING_LEVELS.join("|")})$`, "i");
 // verification. Role defaults live in config/harness-defaults.env.
 const SUBAGENT_EFFORT_LEVELS = Object.freeze(["low", "medium", "high", "xhigh"]);
 // Wall-clock allowance per model call at each thinking level. The slowest
-// DeepSeek-V4.1-Flash delegate runs observed in the field took 257 s for 6
+// delegate runs observed in the field, on a fast local model, took 257 s for 6
 // medium calls and 469 s for 8 high calls, so medium and high keep at least
 // 1.4x headroom; the other levels are unmeasured estimates.
 const THINKING_CALL_WALL_CLOCK_MS = Object.freeze({ off: 30000, minimal: 30000, low: 30000, medium: 60000, high: 90000, xhigh: 150000, max: 150000 });
@@ -164,7 +166,7 @@ function defineRole(input) {
     workspacePolicy,
     mutationPolicy,
     toolPolicy: { allowedTools, deniedTools: unique(input.deniedTools || []) },
-    modelPolicy: { mode: workspacePolicy === "handler-only" ? "inherit" : "preferred", preference: workspacePolicy === "handler-only" ? null : DEFAULT_DELEGATE_MODEL, fallback: "inherit", thinkingLevel: "inherit", ...(input.modelPolicy || {}) },
+    modelPolicy: { mode: workspacePolicy === "handler-only" || !DEFAULT_DELEGATE_MODEL ? "inherit" : "preferred", preference: workspacePolicy === "handler-only" ? null : DEFAULT_DELEGATE_MODEL, fallback: "inherit", thinkingLevel: "inherit", ...(input.modelPolicy || {}) },
     budget: input.budget === null ? null : {
       maxModelCalls: input.budget?.maxModelCalls ?? 6,
       maxToolCalls: input.budget?.maxToolCalls ?? 48,

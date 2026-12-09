@@ -1,0 +1,30 @@
+{
+  "files": [
+    ".pi/extensions",
+    ".pi/topologies",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "config/harness-defaults.env",
+    "config/memory-posture.json",
+    "config/multi-login.json",
+    "extensions",
+    "package.json",
+    "scripts/codegraph-hook.sh",
+    "scripts/extension-smoke-runner.js",
+    "scripts/install-agent-skills.mjs",
+    "scripts/install-codegraph-hooks.mjs",
+    "scripts/install-project-extensions.mjs",
+    "scripts/lib",
+    "scripts/run-monitor-check.js",
+    "scripts/visual-capture-runner.js",
+    "skills/LICENSE",
+    "skills/catalog.json",
+    "skills/skills",
+    "src"
+  ],
+  "exclude": [
+    "extensions/pi-queue",
+    "src/pi-queue",
+    "src/pi-queue-adapter.js"
+  ]
+}

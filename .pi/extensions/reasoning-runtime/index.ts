@@ -1376,7 +1376,7 @@ function formatAutoRouteStatus(rt: Runtime | undefined) {
     "Auto role router",
     `mode=${rt.autoRouteMode || TOPOLOGY_AUTO_ROUTE_DEFAULT_MODE} envDefault=${TOPOLOGY_AUTO_ROUTE_DEFAULT_MODE}`,
     `subagentBacked=${TOPOLOGY_AUTO_ROUTE_SUBAGENTS} minChars=${TOPOLOGY_AUTO_ROUTE_MIN_CHARS} cooldownMs=${TOPOLOGY_AUTO_ROUTE_COOLDOWN_MS}`,
-    `workerShadowCanary=${WORKER_SHADOW_CANARY_ENABLED ? "enabled" : "disabled"} profile=${WORKER_SHADOW_CANARY_MODEL}/${WORKER_SHADOW_CANARY_THINKING_LEVEL} separateResult=true`,
+    `workerShadowCanary=${WORKER_SHADOW_CANARY_ENABLED ? "enabled" : "disabled"} profile=${WORKER_SHADOW_CANARY_MODEL || "none"}/${WORKER_SHADOW_CANARY_THINKING_LEVEL} separateResult=true`,
     `defaultTopology=${TOPOLOGY_AUTO_ROUTE_DEFAULT_TOPOLOGY}`,
     `roleRuntimeVersion=${ROLE_RUNTIME_CONFIG.selectedVersion} compatibility=${ROLE_RUNTIME_CONFIG.compatibilityMode} contractVersion=${ROLE_CONTRACT_VERSION} resultSchemaVersion=${ROLE_RESULT_SCHEMA_VERSION}`,
     `classifierVersion=${ROUTER_CLASSIFIER_VERSION}`,
