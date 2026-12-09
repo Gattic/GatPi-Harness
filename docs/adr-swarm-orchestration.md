@@ -124,9 +124,10 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     correction rounds; it ends by settling, an operator cancel, or closing the parent session.
     The remaining run limits shape work rather than end it: member count, concurrent attempts,
     post size, delivery packet size and the watchdog interval. A member's typed result keeps the
-    role result-size bound (`roleResultCharLimit`): the sidecar states it up front and rejects an
-    oversized `submit_role_result` measured exactly as the parent validates it, so the member can
-    shorten and resubmit instead of failing after it has finished. The projection reports usage
+    role result-size bound (`roleResultCharLimit`): the sidecar states it up front and validates
+    `submit_role_result` with the parent's own validator (`validateRoleResultEnvelope`), so an
+    oversized or otherwise invalid result is rejected while the member can still correct and
+    resubmit it, instead of failing after it has finished. The projection reports usage
     through `counts` only.
 
 ## Source mapping

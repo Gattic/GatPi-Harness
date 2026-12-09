@@ -1,5 +1,21 @@
 # Changelog
 
+## role-submit-validation-parity - 2026-12-10
+
+- A role child's `submit_role_result` validates its result envelope with the
+  parent's validator (`validateRoleResultEnvelope`), so anything the parent
+  would reject is rejected while the child can still correct and resubmit
+  it. The sidecar checked only a copied subset, and a swarm patch-reviewer's
+  passing review whose dossier claim cited evidence IDs absent from
+  `dossier.evidenceRefs` was accepted by the child and then rejected by
+  `verifyDossier` in the parent, ending the member with
+  `SUBAGENT_INVALID_RESULT`. The sidecar's copied completion-policy, roadmap
+  and size checks are removed; the size error with its overrun now comes from
+  `validateRoleSubmission`, and `roleResultChars` is removed.
+- `verifyDossier` names each missing ID and the dossier list it must come
+  from, for example `dangling-evidenceIds:C1 (E3, E4 not in
+  dossier.evidenceRefs)`, so one correction can fix every link.
+
 ## swarm-unbound-launch-context - 2026-12-09
 
 - A swarm run carried over a Pi restart no longer fails a member when an

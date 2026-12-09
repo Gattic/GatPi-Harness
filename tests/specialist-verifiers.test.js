@@ -26,6 +26,7 @@ function glb({ nonfinite = false, external = false, asset = { version: "2.0", ex
   assert.equal(verifyDossier({ dossier: { ...dossier, claims: [{ ...dossier.claims[0], status: "conjecture" }] } }).ok, false);
   const dangling = { ...dossier, claims: [{ ...dossier.claims[0], assumptionIds: ["missing"] }] };
   assert.equal(verifyDossier({ dossier: dangling }).ok, false);
+  assert.match(verifyDossier({ dossier: dangling }).stderr, /^dangling-assumptionIds:c1 \(missing not in dossier\.assumptions\)$/m, "a dangling link names each missing ID and the list it must come from");
   const rejected = validateRoleSubmission({ summary: "A dossier cannot omit the evidence behind its assumptions.", dossier: dangling }, { schema: DEFAULT_ROLE_CONTRACTS.find(role => role.roleId === "mathematical-researcher").outputSchema });
   assert(rejected.errors.some(error => error.includes("dangling-assumptionIds")), "bad links are rejected at submission, even without a separate dossier criterion");
   const linked = { ...dossier, assumptions: [{ id: "A1", statement: "The fixture value is fixed." }], proofObligations: [{ id: "P1", statement: "Prove the proposed extension." }], claims: [{ ...dossier.claims[0], status: "conjecture", assumptionIds: ["A1"], proofObligationIds: ["P1"] }] };

@@ -227,6 +227,44 @@ test("an unbudgeted role is held at submission to the size bound the parent enfo
   assert.equal(validated.ok, true, JSON.stringify(validated));
 });
 
+test("a dossier claim citing an undefined evidence ID is rejected at submission, while the child can still correct it", async () => {
+  const { role, tools } = await sidecar("patch-reviewer");
+  const submit = tools.get("submit_role_result");
+  const ctx = { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } };
+  const review = evidenceIds => ({
+    summary: "Reviewed the integrated candidate against its declared scope.",
+    findings: [{ id: "F1", detail: "The shared extents replace both producers' copies." }],
+    evidence: [{ id: "E1", check: "scope", result: "Six changed paths match the candidate." }, { id: "E3", check: "callers", result: "No caller restates the extents." }],
+    artifacts: [],
+    proposedPatch: null,
+    verification: { status: "passed", evidence: [{ check: "scope", result: "passed" }] },
+    dossier: {
+      assumptions: [],
+      proofObligations: [],
+      limitations: [{ id: "L1", statement: "Builds were not re-run in this role." }],
+      claims: [{ id: "C1", statement: "The patch is internally consistent.", status: "observed", assumptionIds: [], evidenceIds, limitationIds: ["L1"], proofObligationIds: [] }],
+      evidenceRefs: [{ id: "E1", source: "role_diff", locator: "6 changed paths", observation: "The path set matches the candidate." }],
+    },
+  });
+  // The observed failure: a swarm verifier's passing review cited top-level
+  // evidence IDs from its dossier claim. The child accepted it and the parent
+  // then ended the member with SUBAGENT_INVALID_RESULT.
+  const dangling = review(["E1", "E3", "E4"]);
+  assert(validateRoleSubmission({ schemaVersion: 2, contractVersion: "role-v2", ...dangling }, { schema: role.outputSchema }).errors.some(error => error.includes("dangling-evidenceIds:C1")), "the parent rejects this dossier");
+  await assert.rejects(() => submit.execute("dangling", dangling, undefined, undefined, ctx), /dangling-evidenceIds:C1 \(E3, E4 not in dossier\.evidenceRefs\)/);
+  // Completion policy comes from the same validator: a review without a verdict
+  // is rejected here as well.
+  await assert.rejects(() => submit.execute("no-verdict", { ...review(["E1"]), verification: { status: "not-run", evidence: [] } }, undefined, undefined, ctx), /verification\.status must be passed or failed/);
+  const corrected = review(["E1"]);
+  const reply = await submit.execute("corrected", corrected, undefined, undefined, ctx);
+  const messages = [
+    { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "corrected", name: "submit_role_result", arguments: corrected }] },
+    { role: "toolResult", toolCallId: "corrected", toolName: "submit_role_result", isError: false, ...reply },
+  ];
+  const validated = validateRpcCompletion({ agentEnd: { type: "agent_end", messages }, messages, budget: role.budget, roleContract: role, requireRoleResultV2: true, subagentId: "boundary-fixture" });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+});
+
 test("vision critiques survive the actual sidecar and parent RPC validation", async () => {
   const { tools, role, hooks } = await sidecar("3d-critic", { taskPolicy: { readZones: [], writeZones: [] } });
   const visualCritique = {

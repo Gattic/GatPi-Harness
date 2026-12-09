@@ -862,12 +862,12 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.deepEqual(validateJsonSchema(submit.parameters, placeholderAudit), [], "a completion-invalid attempt reaches the submission lifecycle gate");
         assert(validateJsonSchema(contract.outputSchema, placeholderAudit).some((error) => error.includes("summary")), "the canonical result schema still rejects the same empty summary");
         await assert.rejects(() => submit.execute("invalid-placeholder", { ...validAudit, summary: "placeholder" }, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } }), /placeholder rather than a meaningful result/, "placeholder submissions are rejected semantically after admission");
-        await assert.rejects(() => submit.execute("invalid-roadmap", { ...validAudit, roadmapPlan: { title: "noop2", milestones: [{ title: "noop", goals: ["noop"] }] } }, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } }), /roadmapPlan .*placeholder/, "no-op roadmap fields are rejected before submission");
+        await assert.rejects(() => submit.execute("invalid-roadmap", { ...validAudit, roadmapPlan: { title: "noop2", milestones: [{ title: "noop", goals: ["noop"] }] } }, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } }), /\$\.roadmapPlan\.title is a placeholder/, "no-op roadmap fields are rejected before submission");
         // An oversized result names its size and the overrun, so the single
         // reserved correction call can cut enough in one pass.
         const oversizedAudit = { ...validAudit, findings: [{ id: "F1", statement: "x".repeat(12500) }] };
         await assert.rejects(() => submit.execute("oversized", oversizedAudit, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } }), (error) => {
-          const match = /role result is (\d+) serialized characters and exceeds the 12000-character limit by (\d+); shorten/.exec(error.message);
+          const match = /\$ is (\d+) serialized characters and exceeds the 12000-character limit by (\d+); shorten/.exec(error.message);
           return Boolean(match) && Number(match[1]) > 12500 && Number(match[1]) - 12000 === Number(match[2]);
         }, "an oversized submission reports its size and overrun");
         const submitted = await submit.execute("submit", validAudit, undefined, undefined, { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } });
