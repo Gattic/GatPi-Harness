@@ -742,6 +742,8 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           fn(stubPi(unbudgeted));
           const inherited = { model: { provider: "provider", id: "role-test" }, thinkingLevel: "high", cwd: process.cwd(), abort: () => assert.fail("no task call budget") };
           await unbudgeted.hooks.find(hook => hook.event === "session_start").handler({}, inherited);
+          const unbudgetedPrompt = await unbudgeted.hooks.find(hook => hook.event === "before_agent_start").handler({ systemPrompt: "base" }, inherited);
+          assert.match(unbudgetedPrompt.systemPrompt, /submit_role_result arguments must serialize to at most 12000 characters/, "an unbudgeted child sees the result-size bound the parent enforces");
           for (let count = 0; count < 100; count++) {
             await unbudgeted.hooks.find(hook => hook.event === "before_provider_request").handler({ payload: {} }, inherited);
             await unbudgeted.hooks.find(hook => hook.event === "turn_end").handler({}, inherited);

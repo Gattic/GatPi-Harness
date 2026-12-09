@@ -91,6 +91,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     with `SWARM_SERVICE_CLOSED` instead of accepting a run it can never pump. A background pump that
     throws blocks the run as `recovery-pump-failed:<code>`; the published run view forwards
     `blockedReason`, and an explicit resume re-admits the members once the cause is addressed.
+    A failed task with no dependents stays open for operator correction: an operator assignment
+    or revision of that task re-admits its failed owner. A retired member stays retired, and a
+    system revision never re-admits a failed member.
 11. **Dependencies hand off registered evidence, not posts.** When a task becomes ready, the
     scheduler selects the newest current `evidence_packet` of each prerequisite as the
     activation's `inputArtifactIds`; the reservation journals them, the delivery packet carries
@@ -117,7 +120,10 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     `waitSubagent`. A run has no deadline and no cap on activations, attempts per member, posts or
     correction rounds; it ends by settling, an operator cancel, or closing the parent session.
     The remaining run limits shape work rather than end it: member count, concurrent attempts,
-    post size, delivery packet size and the watchdog interval. The projection reports usage
+    post size, delivery packet size and the watchdog interval. A member's typed result keeps the
+    role result-size bound (`roleResultCharLimit`): the sidecar states it up front and rejects an
+    oversized `submit_role_result` measured exactly as the parent validates it, so the member can
+    shorten and resubmit instead of failing after it has finished. The projection reports usage
     through `counts` only.
 
 ## Source mapping

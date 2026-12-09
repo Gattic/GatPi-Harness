@@ -193,6 +193,40 @@ test("dossiers survive the actual sidecar tool and parent RPC validation", async
   });
 });
 
+test("an unbudgeted role is held at submission to the size bound the parent enforces", async () => {
+  const role = structuredClone(DEFAULT_ROLE_CONTRACTS.find(contract => contract.roleId === "patch-reviewer"));
+  role.budget = null;
+  const { tools } = await sidecar("patch-reviewer", {}, { PI_ROLE_CONTRACT_B64: Buffer.from(JSON.stringify(role)).toString("base64url") });
+  const submit = tools.get("submit_role_result");
+  const ctx = { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } };
+  // Exactly the canonical public fields, so the transport form is what is measured.
+  const review = detail => ({
+    summary: "Reviewed the integrated candidate against its declared scope.",
+    findings: [{ id: "F1", detail }],
+    evidence: [{ summary: "Inspected every declared changed path." }],
+    artifacts: [],
+    proposedPatch: null,
+    verification: { status: "passed", evidence: [{ check: "scope", result: "passed" }] },
+  });
+  // The observed failure: the child accepted a 17,642-character review that the
+  // parent then rejected, ending the member with SUBAGENT_INVALID_RESULT.
+  await assert.rejects(() => submit.execute("oversized", review("x".repeat(17000)), undefined, undefined, ctx), /exceeds the 12000-character limit by \d+; shorten/);
+  // Within the bound as sent, but over it once the envelope's version fields are
+  // counted the way the parent counts them.
+  const nearLimit = review("x".repeat(11990 - JSON.stringify(review("")).length));
+  assert.equal(JSON.stringify(nearLimit).length, 11990);
+  assert.equal(validateRoleSubmission({ schemaVersion: 2, contractVersion: "role-v2", ...nearLimit }, { schema: role.outputSchema, maxResultChars: 12000 }).ok, false, "the parent rejects this envelope");
+  await assert.rejects(() => submit.execute("near-limit", nearLimit, undefined, undefined, ctx), /exceeds the 12000-character limit/);
+  const params = review("The shared capture helper preserves the face loop.");
+  const reply = await submit.execute("compact", params, undefined, undefined, ctx);
+  const messages = [
+    { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "compact", name: "submit_role_result", arguments: params }] },
+    { role: "toolResult", toolCallId: "compact", toolName: "submit_role_result", isError: false, ...reply },
+  ];
+  const validated = validateRpcCompletion({ agentEnd: { type: "agent_end", messages }, messages, budget: null, roleContract: role, requireRoleResultV2: true, subagentId: "boundary-fixture" });
+  assert.equal(validated.ok, true, JSON.stringify(validated));
+});
+
 test("vision critiques survive the actual sidecar and parent RPC validation", async () => {
   const { tools, role, hooks } = await sidecar("3d-critic", { taskPolicy: { readZones: [], writeZones: [] } });
   const visualCritique = {
