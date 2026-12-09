@@ -38,7 +38,8 @@ class SwarmAdapter {
     if (!subagents || typeof subagents.createSubagent !== "function") throw new Error("SwarmAdapter requires the subagent service");
     if (!roleRegistry || typeof roleRegistry.resolve !== "function") throw new Error("SwarmAdapter requires the role registry");
     this.candidateBuilder = new SwarmCandidateBuilder({ cwd, workspaces: subagents.workspaceManager || null });
-    try { this.patchService = new SubagentPatchService({ cwd }); }
+    // Swarm workspaces are unrestricted; applyCandidate puts every changed path to the policy enforcer first.
+    try { this.patchService = new SubagentPatchService({ cwd, pathPolicy: "unrestricted" }); }
     catch { this.patchService = null; }
     this.dependencies = { cwd, config, subagents, roleRegistry, publish, journalFactory };
     this.open();

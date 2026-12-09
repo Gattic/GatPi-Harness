@@ -102,7 +102,73 @@ function hash(file) { return crypto.createHash("sha256").update(fs.readFileSync(
     assert.match(patch, /child tracked/);
     assert.doesNotMatch(patch, /SYNTHETIC_SECRET|tool\.ts|tokenizer/, "excluded changes never enter the patch");
     assert.deepEqual(manager.diagnostics(capture).excludedPaths, [".env", ".pi/tool.ts", "tokenizer.js"], "subagent diagnostics name the excluded paths");
+    assert.equal(capture.pathPolicy, "protected", "a subagent workspace is protected unless a caller asks otherwise");
     manager.release(lease, { remove: true });
+  }
+
+  {
+    // A swarm workspace is unrestricted: it seeds and transfers .pi/ source and
+    // secret-named files like any other path. Its own Pi runtime state stays
+    // ignored, while .pi/ source the repository re-includes is captured.
+    const cwd = repo();
+    fs.writeFileSync(path.join(cwd, ".gitignore"), ".pi/*\n!.pi/extensions/\n");
+    fs.mkdirSync(path.join(cwd, ".pi", "extensions"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, ".pi", "extensions", "tool.ts"), "base\n");
+    fs.writeFileSync(path.join(cwd, "tokenizer.js"), "base\n");
+    git(cwd, ["add", "."]); git(cwd, ["commit", "-qm", "pi source"]);
+    // A checkout set up by an earlier harness excluded .pi/ itself, which hides re-included source.
+    const exclude = git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
+    fs.appendFileSync(exclude, "# Pi role runtime private state\n.pi/\n");
+    fs.writeFileSync(path.join(cwd, ".env"), "SYNTHETIC_SECRET=parent\n");
+    const manager = new SubagentWorkspaceManager({ cwd });
+    assert.throws(() => manager.acquire({ subagentId: "sub_bad_policy", parentSessionId: "sess", task: "bad policy", pathPolicy: "anything" }), (error) => error.code === "SUBAGENT_WORKSPACE_PATH_POLICY_INVALID");
+    const lease = manager.acquire({ subagentId: "sub_unrestricted", parentSessionId: "sess", task: "unrestricted edits", pathPolicy: "unrestricted" });
+    assert.match(fs.readFileSync(exclude, "utf8"), /# Pi role runtime private state\n\.pi\/\*\n/, "the harness's own .pi/ exclusion becomes .pi/*");
+    assert.doesNotMatch(fs.readFileSync(exclude, "utf8"), /^\.pi\/$/m);
+    assert.equal(lease.pathPolicy, "unrestricted");
+    assert.equal(fs.readFileSync(path.join(lease.cwd, ".env"), "utf8"), "SYNTHETIC_SECRET=parent\n", "secret-named untracked parent files are seeded");
+    assert.deepEqual(lease.inheritedChangedPaths, [".env"]);
+    fs.writeFileSync(path.join(lease.cwd, ".pi", "extensions", "tool.ts"), "child\n");
+    fs.writeFileSync(path.join(lease.cwd, ".pi", "extensions", "new.ts"), "new extension\n");
+    fs.mkdirSync(path.join(lease.cwd, ".pi", "codegraph"));
+    fs.writeFileSync(path.join(lease.cwd, ".pi", "codegraph", "index.db"), "child runtime state\n");
+    fs.unlinkSync(path.join(lease.cwd, "tokenizer.js"));
+    fs.writeFileSync(path.join(lease.cwd, ".env"), "SYNTHETIC_SECRET=child\n");
+    const capture = manager.capture(lease, { status: "succeeded" });
+    assert.equal(capture.pathPolicy, "unrestricted");
+    assert.deepEqual(capture.changedPaths.map((entry) => entry.path), [".env", ".pi/extensions/new.ts", ".pi/extensions/tool.ts", "tokenizer.js"]);
+    assert.deepEqual(capture.excludedPaths, [], "an unrestricted workspace excludes nothing");
+    assert.doesNotMatch(fs.readFileSync(capture.patchFile, "utf8"), /child runtime state/, "ignored Pi runtime state never enters the patch");
+    // Fingerprints and transferable paths differ between policies, so a seed must match the workspace's.
+    assert.throws(() => manager.acquire({ subagentId: "sub_protected_seed", parentSessionId: "sess", task: "protected verifier", seedPatches: [capture] }), (error) => error.code === "SUBAGENT_WORKSPACE_SEED_PATH_POLICY");
+    const verifier = manager.acquire({ subagentId: "sub_unrestricted_seed", parentSessionId: "sess", task: "unrestricted verifier", seedPatches: [capture], pathPolicy: "unrestricted" });
+    assert.equal(fs.readFileSync(path.join(verifier.cwd, ".pi", "extensions", "new.ts"), "utf8"), "new extension\n", "an unrestricted downstream workspace receives the upstream .pi/ change");
+    manager.release(verifier, { remove: true });
+    manager.release(lease, { remove: true });
+  }
+
+  {
+    // The subagent service leases the workspace under the path policy its caller
+    // asked for; only the swarm executor asks for unrestricted.
+    const cwd = repo();
+    fs.mkdirSync(path.join(cwd, ".pi"));
+    fs.writeFileSync(path.join(cwd, ".pi", "tool.ts"), "base\n");
+    git(cwd, ["add", "."]); git(cwd, ["commit", "-qm", "pi source"]);
+    const runner = new SubagentRunner({ execute: async ({ context }) => {
+      fs.writeFileSync(path.join(context.cwd, ".pi", "tool.ts"), "child\n");
+      return { summary: "edited", final_response: "edited" };
+    } });
+    const service = new SubagentService({ cwd, runner });
+    const coder = { parentSessionId: "sess_path_policy", role: "coder", workspacePolicy: "isolated-worktree", mutationPolicy: "proposed-patch" };
+    assert.throws(() => service.createSubagent({ ...coder, task: "bad policy", workspacePathPolicy: "anything" }), (error) => error.code === "SUBAGENT_WORKSPACE_PATH_POLICY_INVALID");
+    const protectedSub = service.createSubagent({ ...coder, task: "ordinary edit" });
+    assert.equal(protectedSub.workspacePathPolicy, "protected");
+    const unrestrictedSub = service.createSubagent({ ...coder, task: "swarm edit", workspacePathPolicy: "unrestricted" });
+    const ordinary = (await service.runSubagent({ subagentId: protectedSub.id })).diagnostics.workspace;
+    assert.deepEqual([ordinary.changedPaths, ordinary.excludedPaths], [[], [".pi/tool.ts"]], "a protected workspace excludes the .pi/ edit");
+    const swarm = (await service.runSubagent({ subagentId: unrestrictedSub.id })).diagnostics.workspace;
+    assert.deepEqual([swarm.changedPaths, swarm.excludedPaths], [[".pi/tool.ts"], []], "an unrestricted workspace transfers the .pi/ edit");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(swarm.path, "capture.json"), "utf8")).pathPolicy, "unrestricted");
   }
 
   {

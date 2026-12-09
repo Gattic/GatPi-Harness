@@ -1,5 +1,37 @@
 # Changelog
 
+## swarm-default-edit - 2026-12-09
+
+- `/swarm <task>` creates an editing run: a `coder` changes whichever
+  repository files the task needs in an isolated Git workspace and a
+  `patch-reviewer` verifies the one candidate. The parent tree changes only
+  through `/swarm apply`, where the policy enforcer authorizes every changed
+  path as it does a session's own write. The `mutation` subcommand is gone.
+- `/swarm readonly <task>` creates the researcher+worker analysis run whose
+  members cannot change files.
+- `PI_SWARM_MUTATION` is removed: editing needs no environment opt-in. A run
+  that does not select editing is read-only and refuses a mutation-capable
+  member with `SWARM_READ_ONLY_MUTATING_MEMBER`, naming the members.
+- The published swarm run view carries the candidate digest (`candidate`) and
+  whether it was applied (`applied`), so Fleet can name what `/swarm apply`
+  needs.
+- Swarm workspaces use the new `unrestricted` path policy: `.pi/` source and
+  secret-named files are seeded, captured, built into the candidate and
+  applied like any other path, with the policy enforcer deciding each one at
+  `/swarm apply`. Ordinary subagent workspaces stay `protected`. Leases and
+  captures record `pathPolicy`; a patch service takes its policy from its
+  caller and refuses a capture taken under another one
+  (`SUBAGENT_PATCH_PATH_POLICY`), and a seed must share its workspace's policy
+  (`SUBAGENT_WORKSPACE_SEED_PATH_POLICY`). Git itself never stages or applies
+  `.git` paths, so no workspace patch changes Git metadata.
+- The swarm's excluded-path warnings are removed: an unrestricted workspace
+  excludes nothing, so `/swarm apply` prints the receipt only.
+- The harness ignores Pi runtime state as `.pi/*` instead of `.pi/` in the
+  shared `info/exclude`, and rewrites its own earlier `.pi/` line. Excluding
+  the directory hid tracked `.pi/` source that a repository's `.gitignore`
+  re-includes, such as a new extension file, from Git and from workspace
+  captures.
+
 ## swarm-dependency-handoff - 2026-12-08
 
 - A dependent swarm task receives the newest evidence packet of each settled

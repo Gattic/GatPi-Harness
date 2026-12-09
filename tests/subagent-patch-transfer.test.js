@@ -72,6 +72,20 @@ function proposed(cwd, id = "sub_patch") { const manager = new SubagentWorkspace
   }
 
   {
+    // The transfer's path policy is the caller's authority, not the capture's: an
+    // ordinary subagent transfer is protected and refuses an unrestricted (swarm)
+    // capture even when it changes only ordinary paths, and vice versa.
+    const cwd = repo();
+    const manager = new SubagentWorkspaceManager({ cwd });
+    const lease = manager.acquire({ subagentId: "sub_unrestricted", parentSessionId: "sess", task: "swarm change", pathPolicy: "unrestricted" });
+    fs.writeFileSync(path.join(lease.cwd, "app.txt"), "swarm change\n");
+    const capture = manager.capture(lease, { status: "succeeded" });
+    assert.throws(() => new SubagentPatchService({ cwd }).preview(capture), (error) => error.code === "SUBAGENT_PATCH_PATH_POLICY");
+    assert.throws(() => new SubagentPatchService({ cwd, pathPolicy: "unrestricted" }).preview(proposed(cwd, "sub_protected").capture), (error) => error.code === "SUBAGENT_PATCH_PATH_POLICY");
+    assert.throws(() => new SubagentPatchService({ cwd, pathPolicy: "anything" }), (error) => error.code === "SUBAGENT_WORKSPACE_PATH_POLICY_INVALID");
+  }
+
+  {
     const cwd = repo();
     const { capture } = proposed(cwd, "sub_verify_fail");
     const patches = new SubagentPatchService({ cwd });

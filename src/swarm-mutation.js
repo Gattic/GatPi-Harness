@@ -3,8 +3,7 @@
 /**
  * Governed mutation rules for swarm runs.
  *
- * A mutation run is admitted only when every gate is available: the operator
- * selected isolated mutation twice (environment and run input), the plan and
+ * A mutation run is admitted only when every gate is available: the plan and
  * roadmap were explicitly approved, the executor can build an integrated
  * candidate, and an explicit apply service exists. A producer may change any
  * repository path its task needs; the policy enforcer decides at apply time
@@ -17,13 +16,10 @@
 
 const path = require("node:path");
 const { sha256, clone } = require("./swarm-contracts");
-const { safeRelative, pathForbidden, forbiddenPathReason } = require("./subagent-workspaces");
+const { safeRelative } = require("./subagent-workspaces");
 
 const HEX64 = /^[a-f0-9]{64}$/;
 const MAX_CHANGED_PATHS = 64;
-// Excluded paths are reported, never applied; a bounded sample keeps the
-// journal event small while the count stays exact.
-const MAX_EXCLUDED_PATHS = 16;
 
 class SwarmMutationError extends Error {
   constructor(code, message, details = null) {
@@ -43,8 +39,10 @@ function assertSafeChangedPaths(changedPaths, { label = "patch" } = {}) {
   if (changedPaths.length > MAX_CHANGED_PATHS) throw mutationError("SWARM_PATCH_PATH_LIMIT", `${label} exceeds ${MAX_CHANGED_PATHS} changed paths`);
   const seen = new Set();
   const normalized = changedPaths.map((entry) => {
+    // Swarm workspaces are unrestricted: any repository path may change, and the
+    // policy enforcer decides at apply which ones reach the parent.
     const relative = safeRelative(typeof entry === "string" ? entry : entry?.path);
-    if (!relative || pathForbidden(relative)) throw mutationError("SWARM_PATCH_FORBIDDEN_PATH", `${label} contains a forbidden path: ${entry?.path ?? entry}`);
+    if (!relative) throw mutationError("SWARM_PATCH_PATH_ESCAPE", `${label} contains a path outside the repository: ${entry?.path ?? entry}`);
     const key = relative.toLowerCase();
     if (seen.has(key)) throw mutationError("SWARM_PATCH_PATH_DUPLICATE", `${label} names the same path twice: ${relative}`);
     seen.add(key);
@@ -61,26 +59,6 @@ function assertSafeChangedPaths(changedPaths, { label = "patch" } = {}) {
     };
   });
   return normalized.sort((left, right) => left.path.localeCompare(right.path));
-}
-
-/**
- * Paths a producer changed that its workspace never transfers. They are not in
- * the patch; the record lets apply warn the operator that they were left out.
- * The reason is derived here, not taken from the capture.
- */
-function normalizeExcludedPaths(entries, count, { label = "patch" } = {}) {
-  const total = Number(count);
-  if (!Array.isArray(entries) || !Number.isSafeInteger(total) || total < entries.length) throw mutationError("SWARM_PATCH_EXCLUSIONS_INVALID", `${label} requires a valid excluded-path record`);
-  const normalized = entries.map((entry) => {
-    const relative = safeRelative(entry?.path);
-    const reason = relative ? forbiddenPathReason(relative) : null;
-    if (!reason) throw mutationError("SWARM_PATCH_EXCLUSIONS_INVALID", `${label} records a path the workspace does not exclude: ${entry?.path}`);
-    return { path: relative, reason };
-  });
-  return {
-    excludedPaths: normalized.sort((left, right) => left.path.localeCompare(right.path)).slice(0, MAX_EXCLUDED_PATHS),
-    excludedPathCount: total,
-  };
 }
 
 function proposedPatchDigest(artifact) {
@@ -119,7 +97,6 @@ function validateProposedPatch({ artifact, task, priorPatches = [] }) {
   if (!payload.parentStatusFingerprint || typeof payload.parentStatusFingerprint !== "object") throw mutationError("SWARM_PATCH_BASELINE_INVALID", "proposed patch requires the full parent fingerprint");
   if (payload.parentStatusFingerprint.statusHash !== baseFingerprint) throw mutationError("SWARM_PATCH_BASELINE_INVALID", "proposed patch baseline does not match its parent fingerprint");
   const changedPaths = assertSafeChangedPaths(payload.changedPaths, { label: `task ${task.taskId} patch` });
-  const exclusions = normalizeExcludedPaths(payload.excludedPaths, payload.excludedPathCount, { label: `task ${task.taskId} patch` });
   const revision = Math.max(1, Math.floor(Number(artifact.revision || task.revision || 1)));
   const normalized = {
     artifactId: String(artifact.artifactId || ""),
@@ -142,7 +119,6 @@ function validateProposedPatch({ artifact, task, priorPatches = [] }) {
       workspaceCwd: payload.workspaceCwd || null,
       subagentId: payload.subagentId || null,
       changedPaths,
-      ...exclusions,
     },
   };
   normalized.digest = proposedPatchDigest(normalized);
@@ -221,22 +197,10 @@ function producerTasks(tasks, contractsByHandle) {
   return tasks.filter((task) => contractsByHandle.get(String(task.ownerHandle || "").replace(/^@/, ""))?.mutationPolicy === "proposed-patch");
 }
 
-/** One apply warning per excluded path a candidate's producers changed. */
-function excludedPathWarnings(patches) {
-  return patches.flatMap((patch) => {
-    const { excludedPaths, excludedPathCount } = patch.payload;
-    const warnings = excludedPaths.map((entry) => `${entry.path} was changed by ${patch.taskId} but is not applied: ${entry.reason}`);
-    if (excludedPathCount > excludedPaths.length) warnings.push(`${patch.taskId} changed ${excludedPathCount - excludedPaths.length} more excluded path(s) that are not listed and not applied`);
-    return warnings;
-  });
-}
-
 /**
  * Admission gate. Any missing gate is a refusal, never a degraded mutation run.
  */
-function assertMutationAdmission({ config, input, members, tasks, contractFor, candidateBuilder, patchService }) {
-  if (config?.mutation !== "isolated") throw mutationError("SWARM_MUTATION_DISABLED", "isolated mutation is disabled; set PI_SWARM_MUTATION=isolated to admit mutating runs");
-  if (input?.mutation !== "isolated") throw mutationError("SWARM_MUTATION_OPT_IN_REQUIRED", "a mutation run requires an explicit mutation=isolated opt-in");
+function assertMutationAdmission({ input, members, tasks, contractFor, candidateBuilder, patchService }) {
   if (input?.planApproved !== true) throw mutationError("SWARM_PLAN_NOT_APPROVED", "a mutation run requires an explicitly approved plan");
   if (input?.bindRoadmap !== true) throw mutationError("SWARM_ROADMAP_GATE_REQUIRED", "a mutation run requires an applied parent roadmap plan");
   if (!candidateBuilder || typeof candidateBuilder.build !== "function") throw mutationError("SWARM_CANDIDATE_BUILDER_MISSING", "a mutation run requires an integrated candidate builder");
@@ -273,8 +237,6 @@ module.exports = {
   SwarmMutationError,
   mutationError,
   assertSafeChangedPaths,
-  normalizeExcludedPaths,
-  excludedPathWarnings,
   proposedPatchDigest,
   validateProposedPatch,
   candidateDigest,

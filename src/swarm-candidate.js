@@ -5,7 +5,9 @@
  *
  * The builder reuses the existing isolated workspace service: it leases a fresh
  * workspace from the recorded parent baseline, applies the selected immutable
- * producer patches as seeds, and captures one composite patch. It never touches
+ * producer patches as seeds, and captures one composite patch. Like every swarm
+ * workspace it is unrestricted, so the composite carries every path a producer
+ * changed and the policy enforcer decides each one at apply. It never touches
  * the parent tree. The runtime fingerprints and verifies the capture; applying
  * it remains a separate explicit operator action through the patch service.
  */
@@ -27,6 +29,7 @@ class SwarmCandidateBuilder {
       parentSessionId,
       task: `Integrated candidate for ${runId}: ${String(task).slice(0, 400)}`,
       seedPatches: artifacts.map((artifact) => ({ patchFile: artifact.patchFile, patchHash: artifact.patchHash })),
+      pathPolicy: "unrestricted",
     });
     const capture = this.workspaces.capture(lease, { status: "succeeded" });
     if (!capture.changedPaths.length) throw Object.assign(new Error("integrated candidate contains no changed paths"), { code: "SWARM_CANDIDATE_EMPTY" });

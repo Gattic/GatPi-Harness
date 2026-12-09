@@ -93,6 +93,7 @@ function attemptContext(overrides = {}) {
   assert.deepEqual(created.toolPolicy.allowedTools, created.roleContract.toolPolicy.allowedTools, "the stored record and the child contract share one tool policy");
   assert.equal(created.modelPreference, "openai/gpt-5");
   assert.equal(created.mergePolicy, "none");
+  assert.equal(created.workspacePathPolicy, "unrestricted", "a swarm workspace transfers .pi/ and secret-named edits; the policy enforcer decides them at apply");
   assert.equal(created.metadata.swarmAttemptId, "attempt_00000000000000cc");
   assert.equal(created.metadata.swarmTaskId, "task_collect");
   assert.match(created.task, /you are @scout/);
@@ -258,7 +259,7 @@ process.stdin.on("data", (chunk) => {
   const roadmap = { applied: [], reconciled: [], applier: ({ roadmapPlan, runId }) => ({ applied: true, roadmapId: `roadmap_${runId}`, planFingerprint: "p", roadmapFingerprint: "r", itemCount: roadmapPlan.milestones.length }), reconciler: ({ status }) => ({ reconciled: true, outcome: status === "succeeded" ? "completed" : "shelved" }) };
   const service = new SwarmService({
     cwd,
-    config: { enabled: true, mutation: "read-only", limits: { maxConcurrentAttempts: 1, wallClockMs: 60000 } },
+    config: { enabled: true, limits: { maxConcurrentAttempts: 1, wallClockMs: 60000 } },
     roleRegistry: roleRegistry(),
     executor: adapter,
     roadmapApplier: roadmap.applier,
@@ -280,7 +281,7 @@ process.stdin.on("data", (chunk) => {
   // Regression: ambient swarm config in the parent must not cross into the
   // child. The child receives only its own capability binding, never the
   // parent's ambient PI_SWARM_* settings or a parent binding.
-  const ambientSwarm = { PI_SWARM_ENABLED: "1", PI_SWARM_MUTATION: "isolated", PI_SWARM_RUN_ID: "swarm_ambient000000000", PI_SWARM_TOKEN: "a".repeat(64) };
+  const ambientSwarm = { PI_SWARM_ENABLED: "1", PI_SWARM_MAX_MEMBERS: "3", PI_SWARM_RUN_ID: "swarm_ambient000000000", PI_SWARM_TOKEN: "a".repeat(64) };
   Object.assign(process.env, ambientSwarm);
   const driven = await service.drive(run.runId, { maxSteps: 8 });
   assert.equal(driven.terminal, true);
@@ -308,7 +309,7 @@ process.stdin.on("data", (chunk) => {
   assert.equal(envDumpContent.PI_ROLE_SIDECAR, "1", "the child is launched as a role sidecar");
   assert.deepEqual(Object.keys(envDumpContent).filter((key) => key.startsWith("PI_SWARM_")).sort(), ["PI_SWARM_ATTEMPT_ID", "PI_SWARM_CONTROL_DIR", "PI_SWARM_MAX_POST_CHARS", "PI_SWARM_MEMBER_ID", "PI_SWARM_RUN_ID", "PI_SWARM_TOKEN"].sort(), "only the swarm capability binding is forwarded");
   assert.equal(envDumpContent.PI_SWARM_ENABLED, undefined, "ambient swarm admission config is not forwarded");
-  assert.equal(envDumpContent.PI_SWARM_MUTATION, undefined, "ambient swarm mutation config is not forwarded");
+  assert.equal(envDumpContent.PI_SWARM_MAX_MEMBERS, undefined, "ambient swarm limit config is not forwarded");
   for (const key of Object.keys(ambientSwarm)) delete process.env[key];
 
   // The subagent records carry swarm lineage metadata and no provider call leaked.

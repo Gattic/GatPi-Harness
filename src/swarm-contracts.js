@@ -207,8 +207,8 @@ function boundedInt(value, name, bounds) {
 
 /**
  * Resolve the swarm configuration from the environment. Swarm admission is off
- * unless PI_SWARM_ENABLED=1; mutation stays read-only unless PI_SWARM_MUTATION
- * explicitly selects isolated worktrees.
+ * unless PI_SWARM_ENABLED=1. Whether a run edits files is chosen per run, not
+ * here: the policy enforcer authorizes what an editing run may apply.
  */
 function resolveSwarmConfig(env = process.env) {
   const read = (name, fallback, bounds) => {
@@ -231,12 +231,10 @@ function resolveSwarmConfig(env = process.env) {
     wallClockMs: read("PI_SWARM_WALL_CLOCK_MS", DEFAULT_SWARM_LIMITS.wallClockMs, SWARM_LIMIT_BOUNDS.wallClockMs),
     watchdogIntervalMs: read("PI_SWARM_WATCHDOG_MS", DEFAULT_SWARM_LIMITS.watchdogIntervalMs, SWARM_LIMIT_BOUNDS.watchdogIntervalMs),
   };
-  const mutation = env.PI_SWARM_MUTATION === "isolated" ? "isolated" : "read-only";
   return Object.freeze({
     schemaVersion: SWARM_SCHEMA_VERSION,
     contractVersion: SWARM_CONTRACT_VERSION,
     enabled: env.PI_SWARM_ENABLED === "1",
-    mutation,
     limits,
     source: "environment",
   });

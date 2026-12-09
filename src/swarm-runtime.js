@@ -97,7 +97,7 @@ class SwarmService {
   } = {}) {
     this.cwd = cwd;
     // Environment defaults stay authoritative for limits; an explicit config
-    // overrides admission and mutation but its limits are validated and merged
+    // overrides admission but its limits are validated and merged
     // over the full default set, so a partial config can never produce NaN
     // budget arithmetic in the scheduler.
     const defaults = resolveSwarmConfig(env);
@@ -196,9 +196,8 @@ class SwarmService {
   }
 
   /**
-   * Mutating swarm members are not released in this version. The gate is
-   * fail-closed: a run that declares any mutation-capable role is refused
-   * instead of pretending a candidate verification and explicit apply exist.
+   * A read-only run never changes files, so it refuses any mutation-capable
+   * role instead of silently dropping that member's edits.
    */
   assertReadOnlyMembership(members) {
     const mutating = [];
@@ -208,11 +207,11 @@ class SwarmService {
       if (contract.workspacePolicy === "handler-only") throw runtimeError("SWARM_ROLE_NOT_SIDE_CAR", `role ${contract.roleId} is handler-only and cannot join a swarm`);
     }
     if (mutating.length) {
-      throw runtimeError("SWARM_MUTATION_NOT_RELEASED", "mutating swarm members are not released: the isolated candidate verification and explicit apply path is not implemented, so no run was started", { mutating, mutationConfig: this.config.mutation });
+      throw runtimeError("SWARM_READ_ONLY_MUTATING_MEMBER", `a read-only run cannot include members that change files (${mutating.map((member) => `@${member.handle}`).join(", ")}), so no run was started; create an editing run instead`, { mutating });
     }
   }
 
-  /** Create a durable read-only swarm run and return its public projection. */
+  /** Create a durable read-only or isolated editing swarm run and return its public projection. */
   create(input = {}, options = {}) {
     this.assertEnabled();
     this.assertOpen();
@@ -247,7 +246,6 @@ class SwarmService {
         if (this.roleContractFor(spec.roleId).workspacePolicy === "handler-only") throw runtimeError("SWARM_ROLE_NOT_SIDE_CAR", `role ${spec.roleId} is handler-only and cannot join a swarm`);
       }
       mutation.assertMutationAdmission({
-        config: this.config,
         input,
         members: memberSpecs,
         tasks: taskSpecs,
@@ -1019,7 +1017,6 @@ class SwarmService {
       previewId: preview.id,
       recoveryFile: result.recoveryFile || null,
       appliedAt: result.appliedAt || nowIso(),
-      warnings: mutation.excludedPathWarnings(candidate.artifactIds.map((artifactId) => state.artifacts[artifactId])),
     };
     journal.append({
       type: "application.recorded",

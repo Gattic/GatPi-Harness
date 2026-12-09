@@ -100,7 +100,7 @@ function roadmapStub() {
 }
 
 function swarmConfig(overrides = {}) {
-  return { enabled: true, mutation: "read-only", limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) }, ...overrides, limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) } };
+  return { enabled: true, limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) }, ...overrides, limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) } };
 }
 
 function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}, roadmap = null, clock = () => Date.now(), executor = null, candidateBuilder = null, patchService = null } = {}) {

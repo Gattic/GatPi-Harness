@@ -32,22 +32,22 @@ function evidenceHandler({ task, binding, member }) {
 
 // Admission is explicit: a disabled service refuses before touching storage.
 const disabledCwd = tmpFixture("pi-swarm-disabled-");
-const disabled = new SwarmService({ cwd: disabledCwd, config: { enabled: false, mutation: "read-only" }, roleRegistry: makeService(disabledCwd).service.roleRegistry, executor: fakeExecutor() });
+const disabled = new SwarmService({ cwd: disabledCwd, config: { enabled: false }, roleRegistry: makeService(disabledCwd).service.roleRegistry, executor: fakeExecutor() });
 assert.equal(disabled.enabled, false);
 assert.throws(() => disabled.create(baseInput()), /swarm orchestration is disabled/);
 assert.equal(fs.existsSync(path.join(disabledCwd, ".pi", "swarm")), false, "a refused run creates no state");
 
-// Mutation-capable and handler-only roles are refused before any run starts.
+// A read-only run refuses mutation-capable and handler-only roles before any run starts.
 const mutationCwd = tmpFixture("pi-swarm-mutation-");
 const mutation = makeService(mutationCwd, { roles: ["coder"] }).service;
-assert.throws(() => mutation.create(baseInput({ members: [{ handle: "coder", roleId: "coder", brief: "edit" }], tasks: [{ taskId: "task_edit", ownerHandle: "coder", scope: "Edit the owned file", acceptanceCriteria: ["Patch captured"] }] })), /mutating swarm members are not released/);
+assert.throws(() => mutation.create(baseInput({ members: [{ handle: "coder", roleId: "coder", brief: "edit" }], tasks: [{ taskId: "task_edit", ownerHandle: "coder", scope: "Edit the owned file", acceptanceCriteria: ["Patch captured"] }] })), /a read-only run cannot include members that change files \(@coder\)/);
 const handlerOnly = makeService(mutationCwd, { roles: ["coordinator"] }).service;
 assert.throws(() => handlerOnly.create(baseInput({ members: [{ handle: "coord", roleId: "coordinator", brief: "aggregate" }], tasks: [{ taskId: "task_aggregate", ownerHandle: "coord", scope: "Aggregate evidence", acceptanceCriteria: ["Summary recorded"] }] })), /handler-only/);
 assert.equal(fs.existsSync(path.join(mutationCwd, ".pi", "swarm")), false);
 
 // A run without an executor is refused rather than left unrunnable.
 const noExecutorCwd = tmpFixture("pi-swarm-noexec-");
-const noExecutor = new SwarmService({ cwd: noExecutorCwd, config: { enabled: true, mutation: "read-only" }, roleRegistry: makeService(noExecutorCwd).service.roleRegistry });
+const noExecutor = new SwarmService({ cwd: noExecutorCwd, config: { enabled: true }, roleRegistry: makeService(noExecutorCwd).service.roleRegistry });
 assert.equal(noExecutor.executor, null);
 assert.throws(() => noExecutor.create(baseInput()), /requires a subagent executor/);
 

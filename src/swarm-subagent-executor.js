@@ -156,8 +156,6 @@ class SwarmSubagentExecutor {
           workspaceCwd: capture.workspaceCwd,
           subagentId: capture.subagentId,
           changedPaths: capture.changedPaths.map((entry) => ({ path: entry.path, beforeHash: entry.beforeHash, afterHash: entry.afterHash, bytes: entry.bytes, type: entry.type })),
-          excludedPaths: clone(capture.excludedPaths),
-          excludedPathCount: capture.excludedPathCount,
         },
       });
     }
@@ -220,6 +218,9 @@ class SwarmSubagentExecutor {
       task: taskText,
       modelPreference: member.requestedModel || undefined,
       toolPolicy: contract.toolPolicy,
+      // A swarm workspace transfers every path Git can carry: the swarm's apply,
+      // not the workspace, decides each path through the policy enforcer.
+      workspacePathPolicy: "unrestricted",
       mergePolicy: "none",
       metadata: {
         swarmRunId: runId,
