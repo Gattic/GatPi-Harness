@@ -11,7 +11,7 @@ const { makeService, baseInput, roleRegistry } = require("./helpers/swarm-fixtur
 const { SwarmService } = require("../src/swarm-runtime");
 
 function fakeSubagentService() {
-  const calls = { created: [], launched: [], waited: [], interrupted: [] };
+  const calls = { created: [], launched: [], awaited: [], interrupted: [] };
   let record = null;
   let result = null;
   return {
@@ -20,7 +20,7 @@ function fakeSubagentService() {
     setResult(next) { result = next; },
     createSubagent(args) { calls.created.push(args); record = { id: "sub_fixture", status: "created", metadata: args.metadata, launchDigest: "sha256:digest", role: args.role }; return record; },
     launchSubagent(args) { calls.launched.push(args); return { launched: true, subagentId: args.subagentId }; },
-    async waitSubagent(args) { calls.waited.push(args); return result || { schemaVersion: 1, subagentId: args.subagentId, status: "succeeded", final_response: "fixture final" }; },
+    async awaitSubagent(args) { calls.awaited.push(args); return result || { schemaVersion: 1, subagentId: args.subagentId, status: "succeeded", final_response: "fixture final" }; },
     interruptSubagent(args) { calls.interrupted.push(args); return { acknowledged: true, subagentId: args.subagentId, reasonCode: args.reasonCode }; },
     listSubagents() { return record ? [record] : []; },
     getSubagent() { return record ? { ...record, result } : null; },
@@ -39,7 +39,6 @@ function attemptContext(overrides = {}) {
     task: { taskId: "task_collect", revision: 1, scope: "collect evidence", acceptanceCriteria: ["packet registered"], expectedArtifacts: ["evidence_packet"], dependencies: [] },
     posts: [{ postId: "post_1", seq: 4, kind: "review_finding", authorHandle: "critic", taskId: "task_collect", body: "check the second branch" }],
     postsTruncated: false,
-    correctionsRemaining: 2,
     limits: { maxPostChars: 4096, maxDeliveryPosts: 8, maxDeliveryBytes: 8192 },
     ...overrides,
   };
@@ -50,7 +49,7 @@ function attemptContext(overrides = {}) {
     attempt: { attemptId: packet.attemptId, continuityMode: "context-packet" },
     task: packet.task,
     packet,
-    limits: { wallClockMs: 60000, maxPostChars: 4096 },
+    limits: { maxPostChars: 4096 },
     signal: new AbortController().signal,
     token: "d".repeat(64),
     controlDir: "/tmp/swarm-control",
@@ -116,7 +115,11 @@ function attemptContext(overrides = {}) {
   assert.equal(launched.context.swarmEnv.PI_SWARM_ATTEMPT_ID, "attempt_00000000000000cc");
   assert.equal(launched.context.swarmEnv.PI_SWARM_TOKEN, "d".repeat(64));
   assert.equal(launched.context.swarmEnv.PI_SWARM_CONTROL_DIR, "/tmp/swarm-control");
-  assert.equal(fake.calls.waited[0].timeoutMs, 60000);
+  // Swarm members are unbudgeted: the launch requests no budget, the child
+  // contract carries none, and the attempt awaits settlement without a bound.
+  assert.equal(created.roleContract.budget, null, "a swarm member's launch contract has no budget");
+  assert.equal(created.budget, undefined, "a swarm launch requests no budget");
+  assert.deepEqual(fake.calls.awaited, [{ subagentId: "sub_fixture" }], "the attempt awaits the member's settlement with no timeout");
 
   const interrupted = await executor.interrupt({ attemptId: "attempt_00000000000000cc", reason: "operator-cancel" });
   assert.equal(interrupted.interrupted, true);
@@ -267,7 +270,7 @@ process.stdin.on("data", (chunk) => {
   const roadmap = { applied: [], reconciled: [], applier: ({ roadmapPlan, runId }) => ({ applied: true, roadmapId: `roadmap_${runId}`, planFingerprint: "p", roadmapFingerprint: "r", itemCount: roadmapPlan.milestones.length }), reconciler: ({ status }) => ({ reconciled: true, outcome: status === "succeeded" ? "completed" : "shelved" }) };
   const service = new SwarmService({
     cwd,
-    config: { enabled: true, limits: { maxConcurrentAttempts: 1, wallClockMs: 60000 } },
+    config: { enabled: true, limits: { maxConcurrentAttempts: 1 } },
     roleRegistry: roleRegistry(),
     executor: adapter,
     roadmapApplier: roadmap.applier,
@@ -315,6 +318,7 @@ process.stdin.on("data", (chunk) => {
   const childContract = JSON.parse(Buffer.from(envDumpContent.PI_ROLE_CONTRACT_B64, "base64url").toString("utf8"));
   assert.deepEqual(childContract.toolPolicy.allowedTools.filter((name) => name.startsWith("swarm_")).sort(), ["swarm_inbox", "swarm_post", "swarm_yield"], "the sidecar policy allows the channel tools it registers");
   assert.equal(envDumpContent.PI_ROLE_SIDECAR, "1", "the child is launched as a role sidecar");
+  assert.equal(childContract.budget, null, "the sidecar enforces no model-call, tool-call or submission-phase budget");
   assert.deepEqual(Object.keys(envDumpContent).filter((key) => key.startsWith("PI_SWARM_")).sort(), ["PI_SWARM_ATTEMPT_ID", "PI_SWARM_CONTROL_DIR", "PI_SWARM_MAX_POST_CHARS", "PI_SWARM_MEMBER_ID", "PI_SWARM_RUN_ID", "PI_SWARM_TOKEN"].sort(), "only the swarm capability binding is forwarded");
   assert.equal(envDumpContent.PI_SWARM_ENABLED, undefined, "ambient swarm admission config is not forwarded");
   assert.equal(envDumpContent.PI_SWARM_MAX_MEMBERS, undefined, "ambient swarm limit config is not forwarded");
@@ -325,6 +329,7 @@ process.stdin.on("data", (chunk) => {
   assert.equal(records.length, 2);
   assert.ok(records.every((record) => record.metadata.swarmRunId === run.runId));
   assert.ok(records.every((record) => record.status === "succeeded"));
+  assert.ok(records.every((record) => record.budget === null), "the real subagent records carry no budget, so no wall clock or queue limit applies");
 
   await service.close();
   console.log("swarm-subagent-executor tests passed");

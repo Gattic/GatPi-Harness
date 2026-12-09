@@ -99,10 +99,10 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   assert.equal(acceptedPost.body, "half way");
   assert.equal(acceptedPost.causationId, attemptA);
 
-  // ---- Correction rounds and the correction cap -------------------------------
+  // ---- Correction rounds are unlimited ----------------------------------------
   const correctionCwd = tmpFixture("pi-swarm-correction-");
   const correction = makeService(correctionCwd, {
-    config: { limits: { maxCorrections: 2, maxConcurrentAttempts: 2 } },
+    config: { limits: { maxConcurrentAttempts: 2 } },
     handler: ({ task, binding }) => {
       if (task?.taskId === "task_review") return { resultStatus: "failed", disposition: null, reason: "reviewer-unavailable" };
       const artifactId = `artifact_${task.taskId}_${task.revision}`;
@@ -123,7 +123,6 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   assert.equal(afterFirst.tasks.find((task) => task.taskId === "task_collect").verificationOutcome, "passed");
 
   const firstCorrection = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", artifactId: "artifact_task_collect_1", note: "the packet misses the second check" });
-  assert.equal(firstCorrection.blocked, false);
   assert.equal(firstCorrection.revision, 2);
   assert.equal(firstCorrection.invalidatedVerifications.length, 1);
   await correction.drive(correctionRunId);
@@ -135,15 +134,19 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   assert.equal(afterCorrection.artifacts.filter((artifact) => artifact.taskId === "task_collect").length, 2, "the obsolete artifact stays historical");
   assert.equal(afterCorrection.verifications.filter((verification) => verification.taskId === "task_collect" && verification.invalidated).length, 1);
 
-  correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", note: "second correction" });
-  await correction.drive(correctionRunId);
-  const capped = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", note: "third correction" });
-  assert.equal(capped.blocked, true);
-  assert.equal(capped.reason, "correction-cap-exceeded");
-  assert.equal(correction.projection(correctionRunId).run.state, "blocked");
-  const cappedAgain = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", note: "again" });
-  assert.equal(cappedAgain.blocked, true, "the cap stays closed without creating another revision");
-  assert.equal(correction.projection(correctionRunId).run.state, "blocked");
+  // The former cap of two rounds is gone: every further correction creates a
+  // new revision that is driven and verified again.
+  for (const [index, note] of ["second correction", "third correction", "fourth correction"].entries()) {
+    const next = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", note });
+    assert.equal(next.revision, 3 + index);
+    await correction.drive(correctionRunId);
+  }
+  const afterUnlimited = correction.projection(correctionRunId);
+  assert.equal(afterUnlimited.run.state, "running", "no correction round blocks the run");
+  const unlimitedTask = afterUnlimited.tasks.find((task) => task.taskId === "task_collect");
+  assert.equal(unlimitedTask.revision, 5);
+  assert.equal(unlimitedTask.correctionRounds, 4);
+  assert.equal(unlimitedTask.verificationOutcome, "passed");
 
   // ---- Cancellation -----------------------------------------------------------
   const cancelCwd = tmpFixture("pi-swarm-cancel-");
@@ -169,18 +172,30 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   assert.equal(cancelled.counts.activeAttempts, 0);
   assert.equal(cancelled.attempts[cancelled.attempts.length - 1].resultStatus, "cancelled");
 
-  // ---- Run deadline -----------------------------------------------------------
-  const deadlineCwd = tmpFixture("pi-swarm-deadline-");
+  // ---- No run deadline ---------------------------------------------------------
+  // A run driven long after it was created still runs its work to settlement.
+  const lateCwd = tmpFixture("pi-swarm-late-");
   let now = Date.parse("2026-02-01T00:00:00.000Z");
-  const deadline = makeService(deadlineCwd, { clock: () => now, config: { limits: { wallClockMs: 60000 } } });
-  const deadlineRun = deadline.service.create({ ...baseInput(), defer: true });
-  now += 120000;
-  const expired = await deadline.service.drive(deadlineRun.runId);
-  assert.equal(expired.terminal, true);
-  assert.equal(expired.reason, "run-deadline-exceeded");
-  const timedOut = deadline.service.projection(deadlineRun.runId);
-  assert.equal(timedOut.run.state, "timed_out");
-  assert.equal(deadline.executor.calls.length, 0, "an expired run launches nothing");
+  const late = makeService(lateCwd, {
+    clock: () => now,
+    handler: ({ task }) => {
+      if (!task) return { resultStatus: "succeeded", disposition: "completed" };
+      const artifactId = `artifact_${task.taskId}_${task.revision}`;
+      return {
+        resultStatus: "succeeded",
+        disposition: "completed",
+        artifacts: [{ artifactId, type: "evidence_packet", taskId: task.taskId, digest: `sha256:${artifactId}`, artifact: {} }],
+        verification: { artifactId, taskId: task.taskId, candidateDigest: `sha256:${artifactId}`, checks: [], outcome: "passed" },
+      };
+    },
+  });
+  const lateRun = late.service.create({ ...baseInput(), defer: true });
+  assert.equal(late.service.projection(lateRun.runId).run.deadlineAt, undefined, "a run records no deadline");
+  now += 30 * 24 * 60 * 60_000;
+  const lateResult = await late.service.drive(lateRun.runId);
+  assert.equal(lateResult.terminal, true);
+  assert.equal(lateResult.reason, "succeeded");
+  assert.equal(late.executor.calls.length, 2, "a month-old run launches its members");
 
   // ---- Provider quota is a blocked member, not a failed run -------------------
   const quotaCwd = tmpFixture("pi-swarm-quota-");
@@ -277,7 +292,7 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   const resumedControl = stale.resume({ runId: staleId, expectedSeq: paused.seq, expectedState: "paused", confirmation: staleId });
   assert.equal(resumedControl.run.state, "running");
 
-  await Promise.all([posts.close(), ingest.close(), correction.close(), cancel.service.close(), deadline.service.close(), quota.service.close(), recovery.service.close(), mutation.close(), terminal.service.close(), control.close(), stale.close()]);
+  await Promise.all([posts.close(), ingest.close(), correction.close(), cancel.service.close(), late.service.close(), quota.service.close(), recovery.service.close(), mutation.close(), terminal.service.close(), control.close(), stale.close()]);
   console.log("swarm-runtime control tests passed");
 })().catch((error) => {
   console.error(error);

@@ -34,7 +34,7 @@ function ev(seq, type, payload, { epoch = 1, actor = OPERATOR } = {}) {
 function baseEvents() {
   return [
     ev(1, "owner.acquired", { epoch: 1, pid: 1, reason: "run-create" }),
-    ev(2, "run.created", { task: "Audit recovery", title: "Recovery audit", limits: { maxPosts: 16, maxActivations: 8 }, mutation: "read-only", deadlineAt: "2026-01-01T01:00:00.000Z" }),
+    ev(2, "run.created", { task: "Audit recovery", title: "Recovery audit", limits: { maxDeliveryPosts: 16, maxConcurrentAttempts: 2 }, mutation: "read-only" }),
     ev(3, "member.registered", { memberId: "member_a", handle: "scout", roleId: "researcher", roleRevision: "sha256:aa", brief: "collect", groupIds: ["field"] }),
     ev(4, "member.registered", { memberId: "member_b", handle: "critic", roleId: "reviewer", roleRevision: "sha256:bb", brief: "review", groupIds: [] }),
     ev(5, "run.plan_proposed", { revision: 1, title: "Recovery audit", milestones: [{ title: "Audit", goals: ["collect", "review"] }] }),
@@ -57,7 +57,7 @@ assert.equal(stateDigest(first), stateDigest(second), "replay is deterministic")
 assert.equal(first.run.state, "running");
 assert.equal(first.members.member_a.status, "waiting", "a settled member with no unread post is waiting");
 assert.equal(first.members.member_b.status, "runnable", "a member owning a ready task is runnable");
-assert.equal(first.run.activationsUsed, 1, "reservation consumes one activation");
+assert.equal(first.members.member_a.attemptCount, 1, "a reservation counts one attempt for its member");
 assert.equal(first.tasks.task_collect.status, "settled");
 assert.equal(first.artifacts.artifact_a1.validation, "verified", "a passed verification validates its artifact");
 assert.equal(first.posts.length, 1);
@@ -146,7 +146,7 @@ assert.ok(staleApproval.anomalies.some((entry) => entry.code === "plan-revision-
 assert.equal(staleApproval.run.planApproved, false);
 
 // Blocking a run blocks its runnable members without losing their tasks.
-const blocked = reduceSwarmEvents([...baseEvents(), ev(15, "run.blocked", { reason: "correction-cap-exceeded" })], RUN);
+const blocked = reduceSwarmEvents([...baseEvents(), ev(15, "run.blocked", { reason: "candidate-build-failed" })], RUN);
 assert.equal(blocked.run.state, "blocked");
 assert.equal(blocked.members.member_b.status, "blocked_approval");
 assert.equal(blocked.tasks.task_review.status, "assigned");

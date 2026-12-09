@@ -431,7 +431,7 @@ function candidateOf(service, runId) {
   const firstDigest = candidateOf(correction, correctionRun.runId).digest;
   assert.equal(correction.projection(correctionRun.runId).run.state, "succeeded");
   const correctionResult = correction.requestCorrection({ runId: correctionRun.runId, taskId: "task_code", artifactId: correction.projection(correctionRun.runId).artifacts.find((artifact) => artifact.type === "proposed_patch").artifactId, note: "The candidate needs one bounded correction of the owned file." });
-  assert.equal(correctionResult.blocked, false);
+  assert.equal(correctionResult.revision, 2);
   assert.equal(correction.projection(correctionRun.runId).run.candidate.invalidated, true);
   assert.ok(correction.projection(correctionRun.runId).verifications.every((entry) => entry.invalidated), "the old candidate receipt is invalidated");
   const corrected = await correction.drive(correctionRun.runId);

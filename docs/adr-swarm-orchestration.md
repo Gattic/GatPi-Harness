@@ -25,7 +25,7 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 ## Decisions
 
 1. **The runtime, not a model, owns orchestration.** `SwarmService` validates every transition,
-   owns leases/ownership/budgets, and settles runs from journaled state. Models act only through
+   owns leases/ownership/limits, and settles runs from journaled state. Models act only through
    typed operations (`swarm_orchestrate`, child `swarm_post`/`swarm_inbox`/`swarm_yield`).
 2. **One append-only journal per run.** Events live under `.pi/swarm/runs/<runId>` with snapshots
    disposable and replay authoritative. The reducer is pure; projections are read-only.
@@ -95,8 +95,8 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     scheduler selects the newest current `evidence_packet` of each prerequisite as the
     activation's `inputArtifactIds`; the reservation journals them, the delivery packet carries
     them as `inputs` (summary, `roadmapPlan`, findings, evidence) and the task text renders the
-    plan and findings. A prerequisite member whose inspection budget closes before it posts
-    still hands its submitted plan to the dependent. Board posts remain the channel for
+    plan and findings. A prerequisite member that submits without posting still hands its
+    submitted plan to the dependent. Board posts remain the channel for
     collaboration beyond that handoff. A dependent with no registered prerequisite evidence is
     told so explicitly. The published run view forwards each attempt's `inputArtifactIds`, and
     Fleet flags a dependent attempt that received none (`⚠ no prerequisite evidence`).
@@ -110,6 +110,15 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     `/swarm <task>` to implement changes. Artifact bodies, including the plan, are readable
     through `/swarm artifacts` and `swarm_orchestrate artifacts` with `includeBodies`. The
     published run view carries the candidate digest `/swarm apply` needs and whether it applied.
+13. **Swarm members and runs are unbudgeted.** A member attempt launches with a `budget: null`
+    launch contract and requests no budget, so no model-call, tool-call, wall-clock or queue-wait
+    limit, and no role-sidecar submission phase, ends it before it submits or fails. The executor
+    awaits the member's settlement (`SubagentService.awaitSubagent`) instead of a bounded
+    `waitSubagent`. A run has no deadline and no cap on activations, attempts per member, posts or
+    correction rounds; it ends by settling, an operator cancel, or closing the parent session.
+    The remaining run limits shape work rather than end it: member count, concurrent attempts,
+    post size, delivery packet size and the watchdog interval. The projection reports usage
+    through `counts` only.
 
 ## Source mapping
 
@@ -143,7 +152,7 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
   cannot launch as a sidecar. Operators can create custom runs through the service and typed
   plan/assign operations.
 - A partial integration config no longer yields partial run limits: constructor limits are merged over
-  the full default set, so scheduler budget arithmetic can never produce `NaN`.
+  the full default set, so scheduler limit arithmetic can never produce `NaN`.
 - `SUBAGENT_BRANCH_METADATA_FIELDS` gained six `swarm*` lineage fields so recovery can find attempts
   by durable subagent metadata.
 

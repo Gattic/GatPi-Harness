@@ -89,7 +89,6 @@ assert.equal(settled.run.terminal, true);
 assert.equal(settled.run.applied, false, "a read-only run never claims an applied patch");
 assert.equal(settled.counts.attempts, 2);
 assert.equal(settled.counts.activeAttempts, 0);
-assert.equal(settled.budgets.activationsUsed, 2);
 assert.ok(settled.tasks.every((task) => task.status === "settled"));
 assert.ok(settled.tasks.every((task) => task.verificationOutcome === "passed"), "every declared artifact carries a passing verification");
 assert.ok(settled.artifacts.every((artifact) => artifact.validation === "verified"));
@@ -115,8 +114,8 @@ assert.deepEqual(missingProjection.run.unverified, [
   { taskId: "task_review", reason: "missing-artifact" },
 ], "the projection names each task whose declared evidence never arrived");
 
-// Dependency handoff: a prerequisite member whose budget closed before it could
-// post still hands its registered plan to the dependent. The runtime delivers
+// Dependency handoff: a prerequisite member that never posted still hands its
+// registered plan to the dependent. The runtime delivers
 // the prerequisite's evidence packet as activation input, the child reads it
 // through its inbox, and the attempt records which evidence it received.
 const handoffCwd = tmpFixture("pi-swarm-handoff-");
@@ -198,8 +197,8 @@ async function waitFor(predicate, timeoutMs = 5000) {
 }
 
 // Nobody awaits the pump create() schedules, so a failure there must block the
-// run with its cause instead of leaving it `running` with nothing driving it
-// until the deadline; an explicit resume then re-admits its members.
+// run with its cause instead of leaving it `running` with nothing driving it;
+// an explicit resume then re-admits its members.
 const failingCwd = tmpFixture("pi-swarm-pump-failure-");
 const failing = makeService(failingCwd, { handler: evidenceHandler });
 const failingRun = failing.service.create(baseInput());
@@ -224,7 +223,7 @@ assert.equal(service.closed, true);
 assert.equal(service.runs.size, 0);
 
 // A closed service never pumps again, so it refuses work instead of leaving a
-// run `running` under a live owner with no activation until its deadline.
+// run `running` under a live owner with no activation.
 const closedError = (error) => error.code === "SWARM_SERVICE_CLOSED";
 const runsDir = path.join(cwd, ".pi", "swarm", "runs");
 const runCount = fs.readdirSync(runsDir).length;

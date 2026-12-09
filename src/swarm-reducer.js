@@ -34,7 +34,6 @@ function emptyState(runId) {
       createdAt: null,
       startedAt: null,
       settledAt: null,
-      deadlineAt: null,
       terminalReason: null,
       unverified: [],
       planRevision: 0,
@@ -46,8 +45,6 @@ function emptyState(runId) {
       mutation: "read-only",
       parentSessionId: null,
       parentBranchId: null,
-      activationsUsed: 0,
-      postsUsed: 0,
       corrections: {},
       applyReceipt: null,
     },
@@ -107,7 +104,6 @@ function applyRunCreated(state, event) {
   state.run.mutation = payload.mutation || "read-only";
   state.run.parentSessionId = payload.parentSessionId || null;
   state.run.parentBranchId = payload.parentBranchId || null;
-  state.run.deadlineAt = payload.deadlineAt || null;
 }
 
 function applyMemberRegistered(state, event) {
@@ -261,7 +257,6 @@ function applyAttemptReserved(state, event) {
     ambiguous: false,
     reconcileReason: null,
   };
-  state.run.activationsUsed = (state.run.activationsUsed || 0) + 1;
   member.status = "active";
   member.statusReason = null;
   member.attemptId = payload.attemptId;
@@ -312,7 +307,7 @@ function deriveMemberStatus(state, member, attempt) {
 /**
  * A task whose owning member is terminally failed can never settle. Fail it and
  * block its dependents transitively so the run settles on a declared failure
- * instead of reporting a dependency deadlock until its deadline.
+ * instead of reporting a dependency deadlock on every pump.
  */
 function failTask(state, task, event, reason) {
   if (TERMINAL_TASK_STATES.includes(task.status)) return;
@@ -416,7 +411,6 @@ function applyPostAccepted(state, event) {
     deliveredTo: [],
   };
   state.posts.push(post);
-  state.run.postsUsed = state.posts.length;
   for (const memberId of post.recipientIds) {
     const member = memberOf(state, memberId);
     if (member && member.status === "waiting") {

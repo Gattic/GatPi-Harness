@@ -34,20 +34,7 @@ function handleOf(state, memberId) {
   return state.members[memberId]?.handle || (memberId === "operator" ? "operator" : memberId);
 }
 
-function budgetOf(state, now) {
-  const limits = state.run.limits || {};
-  const deadline = Date.parse(state.run.deadlineAt || "");
-  return {
-    activationsUsed: state.run.activationsUsed || 0,
-    maxActivations: limits.maxActivations ?? null,
-    postsUsed: state.run.postsUsed || 0,
-    maxPosts: limits.maxPosts ?? null,
-    wallClockMs: limits.wallClockMs ?? null,
-    wallClockRemainingMs: Number.isFinite(deadline) ? Math.max(0, deadline - now) : null,
-  };
-}
-
-function runSummary(state, { now, ownership, digest }) {
+function runSummary(state, { ownership, digest }) {
   const run = state.run;
   return {
     schemaVersion: SWARM_PROJECTION_VERSION,
@@ -62,7 +49,6 @@ function runSummary(state, { now, ownership, digest }) {
       createdAt: run.createdAt,
       startedAt: run.startedAt,
       settledAt: run.settledAt,
-      deadlineAt: run.deadlineAt,
       terminalReason: run.terminalReason,
       unverified: clone(run.unverified || []),
       blockedReason: run.blockedReason || null,
@@ -114,7 +100,6 @@ function runSummary(state, { now, ownership, digest }) {
           }
         : null,
     },
-    budgets: budgetOf(state, now),
     counts: {
       members: Object.keys(state.members).length,
       tasks: Object.keys(state.tasks).length,
@@ -133,8 +118,8 @@ function runSummary(state, { now, ownership, digest }) {
   };
 }
 
-function projectSwarmRun(state, { now = Date.now(), ownership = null, digest = null } = {}) {
-  const summary = runSummary(state, { now, ownership, digest });
+function projectSwarmRun(state, { ownership = null, digest = null } = {}) {
+  const summary = runSummary(state, { ownership, digest });
   const members = Object.values(state.members)
     .sort((left, right) => (left.registeredSeq || 0) - (right.registeredSeq || 0))
     .map((member) => ({
@@ -243,8 +228,8 @@ function projectSwarmRun(state, { now = Date.now(), ownership = null, digest = n
  * Paginated board detail. Bodies are supplied by the caller from private
  * content storage and are only included when it explicitly asked for them.
  */
-function projectSwarmDetail(state, { now = Date.now(), afterSeq = 0, limit = 50, bodies = null } = {}) {
-  const summary = projectSwarmRun(state, { now });
+function projectSwarmDetail(state, { afterSeq = 0, limit = 50, bodies = null } = {}) {
+  const summary = projectSwarmRun(state);
   const boundedLimit = Math.max(1, Math.min(Number(limit) || 50, 200));
   const posts = state.posts
     .filter((post) => post.seq > afterSeq)
@@ -280,7 +265,7 @@ function projectSwarmDetail(state, { now = Date.now(), afterSeq = 0, limit = 50,
 
 /** Minimal envelope for the Fleet bridge's `swarm:changed` notification. */
 function swarmChangedEnvelope(state, { now = Date.now(), digest = null, reason = null } = {}) {
-  const summary = projectSwarmRun(state, { now, digest });
+  const summary = projectSwarmRun(state, { digest });
   return {
     type: "swarm:changed",
     runId: state.runId,
@@ -290,7 +275,6 @@ function swarmChangedEnvelope(state, { now = Date.now(), digest = null, reason =
     terminal: summary.run.terminal,
     reason,
     counts: summary.counts,
-    budgets: summary.budgets,
     emittedAt: new Date(now).toISOString(),
   };
 }

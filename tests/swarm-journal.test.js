@@ -14,7 +14,7 @@ const cwd = tmp;
 
 function freshJournal(runId = RUN) {
   const journal = new SwarmJournal({ cwd, runId });
-  journal.createManifest({ task: "Audit", title: "Audit", mutation: "read-only", limits: { maxPosts: 8 } });
+  journal.createManifest({ task: "Audit", title: "Audit", mutation: "read-only", limits: { maxDeliveryPosts: 8 } });
   const ownership = journal.acquireOwner({ reason: "test" });
   assert.equal(ownership.owned, true);
   return journal;
@@ -24,7 +24,7 @@ function appendCreated(journal) {
   return journal.append({
     type: "run.created",
     actor: { kind: "operator", id: "operator" },
-    payload: { task: "Audit", title: "Audit", limits: { maxPosts: 8 }, mutation: "read-only", deadlineAt: "2026-01-01T01:00:00.000Z" },
+    payload: { task: "Audit", title: "Audit", limits: { maxDeliveryPosts: 8 }, mutation: "read-only" },
     idempotencyKey: `${journal.runId}:created`,
   });
 }

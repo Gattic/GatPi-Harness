@@ -29,7 +29,7 @@ function fakeSubagents() {
       return { id, launchDigest: `digest_${counter}` };
     },
     launchSubagent({ subagentId, context }) { launches.push({ subagentId, context }); return { launched: true }; },
-    async waitSubagent({ subagentId }) {
+    async awaitSubagent({ subagentId }) {
       const record = records.get(subagentId);
       record.status = "succeeded";
       return {
@@ -65,7 +65,7 @@ function fakeSubagents() {
   const adapter = new SwarmAdapter({
     enabled: true,
     cwd,
-    config: { enabled: true, limits: { maxConcurrentAttempts: 1, wallClockMs: 60_000 } },
+    config: { enabled: true, limits: { maxConcurrentAttempts: 1 } },
     subagents,
     roleRegistry: roleRegistry(),
     publish: (runId) => published.push(runId),
@@ -94,7 +94,7 @@ function fakeSubagents() {
   assert.equal(adapter.contexts.has(runId), true, "create binds the per-run context under the run id");
 
   // A partial limits config must still produce complete scheduler arithmetic:
-  // before the merge fix, a missing maxActivations yielded NaN and no activation.
+  // before the merge fix, a missing limit yielded NaN and no activation.
   const driven = await adapter.drive(runId, { maxSteps: 8 }, context);
   assert.equal(driven.terminal, true, `expected a terminal run, got ${driven.reason}`);
   assert.equal(driven.reason, "succeeded");
@@ -156,7 +156,7 @@ function fakeSubagents() {
   // outlives one parent session: /new closes that session's orchestration and
   // the next session reuses the adapter. The run it creates there must be
   // driven by its own scheduled pump, not sit `running` under a live owner with
-  // no activation until its deadline.
+  // no activation.
   const closedService = adapter.service;
   await adapter.close({ cancelActive: true, reason: "session_shutdown:new" });
   assert.equal(closedService.closed, true);
@@ -172,7 +172,7 @@ function fakeSubagents() {
   while (!adapter.projection(reused.runId).run.terminal && Date.now() < waitUntil) await new Promise((resolve) => setTimeout(resolve, 5));
   const reusedFinal = adapter.projection(reused.runId);
   assert.equal(reusedFinal.run.state, "succeeded", `the next session's run settles from its own pump, got ${reusedFinal.run.state}`);
-  assert.equal(reusedFinal.budgets.activationsUsed, 1);
+  assert.equal(reusedFinal.counts.attempts, 1);
   assert.equal(subagents.created.at(-1).parentSessionId, "sess_adapter_next");
   await adapter.close();
 

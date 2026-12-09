@@ -136,28 +136,18 @@ const ACTOR_KINDS = Object.freeze(["operator", "member", "system"]);
 const SWARM_LIMIT_BOUNDS = Object.freeze({
   maxMembers: { min: 1, max: 8 },
   maxConcurrentAttempts: { min: 1, max: 8 },
-  maxActivations: { min: 1, max: 256 },
-  maxPosts: { min: 1, max: 2048 },
-  maxCorrections: { min: 0, max: 8 },
-  maxAttemptsPerMember: { min: 1, max: 32 },
   maxPostChars: { min: 256, max: 65536 },
   maxDeliveryPosts: { min: 1, max: 64 },
   maxDeliveryBytes: { min: 1024, max: 262144 },
-  wallClockMs: { min: 60_000, max: 8 * 60 * 60_000 },
   watchdogIntervalMs: { min: 5_000, max: 10 * 60_000 },
 });
 
 const DEFAULT_SWARM_LIMITS = Object.freeze({
   maxMembers: 4,
   maxConcurrentAttempts: 2,
-  maxActivations: 64,
-  maxPosts: 512,
-  maxCorrections: 2,
-  maxAttemptsPerMember: 8,
   maxPostChars: 8192,
   maxDeliveryPosts: 32,
   maxDeliveryBytes: 32768,
-  wallClockMs: 30 * 60_000,
   watchdogIntervalMs: 30_000,
 });
 
@@ -221,14 +211,9 @@ function resolveSwarmConfig(env = process.env) {
   const limits = {
     maxMembers: read("PI_SWARM_MAX_MEMBERS", DEFAULT_SWARM_LIMITS.maxMembers, SWARM_LIMIT_BOUNDS.maxMembers),
     maxConcurrentAttempts: read("PI_SWARM_CONCURRENCY", DEFAULT_SWARM_LIMITS.maxConcurrentAttempts, SWARM_LIMIT_BOUNDS.maxConcurrentAttempts),
-    maxActivations: read("PI_SWARM_MAX_ACTIVATIONS", DEFAULT_SWARM_LIMITS.maxActivations, SWARM_LIMIT_BOUNDS.maxActivations),
-    maxPosts: read("PI_SWARM_MAX_POSTS", DEFAULT_SWARM_LIMITS.maxPosts, SWARM_LIMIT_BOUNDS.maxPosts),
-    maxCorrections: read("PI_SWARM_MAX_CORRECTIONS", DEFAULT_SWARM_LIMITS.maxCorrections, SWARM_LIMIT_BOUNDS.maxCorrections),
-    maxAttemptsPerMember: read("PI_SWARM_MAX_ATTEMPTS_PER_MEMBER", DEFAULT_SWARM_LIMITS.maxAttemptsPerMember, SWARM_LIMIT_BOUNDS.maxAttemptsPerMember),
     maxPostChars: read("PI_SWARM_MAX_POST_CHARS", DEFAULT_SWARM_LIMITS.maxPostChars, SWARM_LIMIT_BOUNDS.maxPostChars),
     maxDeliveryPosts: read("PI_SWARM_MAX_DELIVERY_POSTS", DEFAULT_SWARM_LIMITS.maxDeliveryPosts, SWARM_LIMIT_BOUNDS.maxDeliveryPosts),
     maxDeliveryBytes: read("PI_SWARM_MAX_DELIVERY_BYTES", DEFAULT_SWARM_LIMITS.maxDeliveryBytes, SWARM_LIMIT_BOUNDS.maxDeliveryBytes),
-    wallClockMs: read("PI_SWARM_WALL_CLOCK_MS", DEFAULT_SWARM_LIMITS.wallClockMs, SWARM_LIMIT_BOUNDS.wallClockMs),
     watchdogIntervalMs: read("PI_SWARM_WATCHDOG_MS", DEFAULT_SWARM_LIMITS.watchdogIntervalMs, SWARM_LIMIT_BOUNDS.watchdogIntervalMs),
   };
   return Object.freeze({

@@ -1262,11 +1262,16 @@ class SubagentService {
     const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve({ schemaVersion: 1, subagentId, status: this.store.get(subagentId)?.status || "running", waiting: true, timedOut: true }), waitMs); timer.unref?.(); });
     try { return await Promise.race([active.promise, timeout]); } finally { if (timer) clearTimeout(timer); }
   }
+  // An unbudgeted subagent has no wall clock to bound a wait, so its owner awaits
+  // the run itself; it ends by settling or through the launch context's abort signal.
+  async awaitSubagent({ subagentId } = {}) {
+    return this.activeRuns.get(subagentId)?.promise || this.store.getResult(subagentId);
+  }
   async runSubagent({ subagentId, context = {}, mergePolicy } = {}) {
     const launch = this.launchSubagent({ subagentId, context, mergePolicy });
     if (launch.result) return launch.result;
     const record = this.store.get(subagentId);
-    if (record?.budget === null) return this.activeRuns.get(subagentId)?.promise || this.store.getResult(subagentId);
+    if (record?.budget === null) return this.awaitSubagent({ subagentId });
     return this.waitSubagent({ subagentId, timeoutMs: Number(record?.budget?.maxQueueWaitMs || 0) + Number(record?.budget?.wallClockMs || this.config.defaultWallClockMs) + 5000 });
   }
   steerSubagent({ subagentId, message } = {}) {

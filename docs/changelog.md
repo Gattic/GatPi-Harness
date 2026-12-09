@@ -1,5 +1,22 @@
 # Changelog
 
+## swarm-unbudgeted-members - 2026-12-09
+
+- Swarm members are unbudgeted. A member attempt launches with a
+  `budget: null` contract, so no model-call, tool-call, step, wall-clock or
+  queue-wait limit, and no role-sidecar submission phase, closes it before it
+  submits or fails. The executor awaits the member's settlement through the
+  new `SubagentService.awaitSubagent` instead of a wait capped at nine minutes.
+- Swarm runs have no deadline and no cap on activations, attempts per member,
+  posts or correction rounds. `PI_SWARM_WALL_CLOCK_MS`,
+  `PI_SWARM_MAX_ACTIVATIONS`, `PI_SWARM_MAX_ATTEMPTS_PER_MEMBER`,
+  `PI_SWARM_MAX_POSTS` and `PI_SWARM_MAX_CORRECTIONS` are removed, and a
+  per-run override naming one is refused as `SWARM_LIMIT_UNKNOWN`. The
+  `deadline-exceeded` and `stale-lease` watchdog findings, `SWARM_POST_BUDGET`
+  and the `correction-cap-exceeded` block are gone.
+- The swarm projection and published run view drop `budgets` and
+  `deadlineAt`; usage is reported through `counts`.
+
 ## acp-discovery-cwd - 2026-12-09
 
 - Antigravity ACP model discovery no longer writes into the project. The

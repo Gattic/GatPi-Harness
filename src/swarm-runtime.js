@@ -6,7 +6,7 @@
  * The service owns durable run state, scheduling and settlement. A model never
  * drives a transition: it proposes posts, tasks and plans through typed
  * operations, and this module validates them against the journal, the role
- * registry and the run's budgets. Child attempts are delegated to an injected
+ * registry and the run's limits. Child attempts are delegated to an injected
  * executor (the SubagentService adapter in production, a deterministic fake in
  * tests), so the kernel can be exercised without a provider.
  */
@@ -174,7 +174,7 @@ class SwarmService {
 
   /**
    * A closed service never pumps again, so admitting work into it would leave a
-   * run `running` under a live owner until its deadline with nothing driving it.
+   * run `running` under a live owner with nothing driving it.
    */
   assertOpen() {
     if (this.closed) throw runtimeError("SWARM_SERVICE_CLOSED", "swarm orchestration was closed with its parent session and cannot drive runs");
@@ -265,13 +265,12 @@ class SwarmService {
     const ownership = journal.acquireOwner({ reason: "run-create" });
     if (!ownership.owned) throw runtimeError("SWARM_RUN_OWNED", `swarm run could not be created: ${ownership.reason}`);
     const actor = validateActor({ kind: "operator", id: String(input.operatorId || input.parentSessionId || "operator") });
-    const deadlineAt = new Date(this.clock() + limits.wallClockMs).toISOString();
 
     journal.append({ type: "owner.acquired", actor, payload: { epoch: ownership.epoch, pid: processIdentity().pid, reason: "run-create" }, idempotencyKey: `${runId}:owner:${ownership.epoch}` });
     journal.append({
       type: "run.created",
       actor,
-      payload: { task, title: String(input.title || task).slice(0, 240), limits, mutation: mutationMode, parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, deadlineAt },
+      payload: { task, title: String(input.title || task).slice(0, 240), limits, mutation: mutationMode, parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null },
       idempotencyKey: `${runId}:created`,
     });
     memberSpecs.forEach((spec, index) => {
@@ -305,10 +304,7 @@ class SwarmService {
     }
     journal.writeSnapshot();
     this.emit(runId, { kind: "run.created" });
-    if (options.defer !== true) {
-      this.armDeadline(runId);
-      this.schedulePump(runId);
-    }
+    if (options.defer !== true) this.schedulePump(runId);
     return this.projection(runId);
   }
 
@@ -406,7 +402,6 @@ class SwarmService {
       if (!attempt) throw runtimeError("SWARM_POST_NOT_ACTIVE", `member ${actor.id} has no active activation`);
     }
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
-    if (state.run.postsUsed >= limits.maxPosts) throw runtimeError("SWARM_POST_BUDGET", `run ${runId} reached its ${limits.maxPosts}-post budget`);
     const validatedKind = validatePostKind(kind);
     if (idempotencyKey) {
       const existing = state.posts.find((post) => post.idempotencyKey === idempotencyKey);
@@ -563,7 +558,6 @@ class SwarmService {
         evidence: clone(artifact.payload.evidence || []),
       }));
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
-    const corrections = task ? (state.run.corrections?.[task.taskId] || 0) : 0;
     return {
       schemaVersion: channel.CHANNEL_SCHEMA_VERSION,
       runId: state.runId,
@@ -588,7 +582,6 @@ class SwarmService {
       inputs,
       posts,
       postsTruncated: activation.deliveryTruncated === true,
-      correctionsRemaining: Math.max(0, limits.maxCorrections - corrections),
       limits: { maxPostChars: limits.maxPostChars, maxDeliveryPosts: limits.maxDeliveryPosts, maxDeliveryBytes: limits.maxDeliveryBytes },
     };
   }
@@ -1108,7 +1101,7 @@ class SwarmService {
 
   /**
    * Nobody awaits a background pump, so a failure would otherwise leave the run
-   * `running` with nothing driving it until the deadline. Block the run with the
+   * `running` with nothing driving it. Block the run with the
    * cause instead; the `recovery` prefix lets an explicit resume re-admit its
    * members once the operator has addressed it.
    */
@@ -1171,10 +1164,6 @@ class SwarmService {
         }
       }
       const plan = scheduler.nextActivations(state, { now: this.clock(), limits: state.run.limits || DEFAULT_SWARM_LIMITS });
-      if (plan.reason === "run-deadline-exceeded") {
-        await this.handleDeadline(runId);
-        return { terminal: true, state: journal.state(), launched, reason: "run-deadline-exceeded" };
-      }
       if (plan.activations.length) {
         launched += plan.activations.length;
         const settlements = await this.launchBatch(runId, plan.activations);
@@ -1266,8 +1255,7 @@ class SwarmService {
   recordWatchdog(runId, plan = null) {
     const journal = this.journal(runId);
     const state = journal.state();
-    const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
-    const findings = scheduler.watchdogFindings(state, { now: this.clock(), limits });
+    const findings = scheduler.watchdogFindings(state);
     const known = new Set((state.alerts || []).map((alert) => alert.dedupeKey).filter(Boolean));
     for (const finding of findings) {
       if (finding.dedupeKey && known.has(finding.dedupeKey)) continue;
@@ -1383,7 +1371,7 @@ class SwarmService {
   }
 
   /**
-   * Request one bounded correction of a task revision. The obsolete artifact and
+   * Request one correction of a task revision. The obsolete artifact and
    * its verification stay historical; a new revision is created and the prior
    * verification is invalidated rather than overwritten.
    */
@@ -1397,14 +1385,6 @@ class SwarmService {
     const task = state.tasks[taskId];
     if (!task) throw runtimeError("SWARM_TASK_UNKNOWN", `run ${runId} has no task ${taskId}`);
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
-    const rounds = (state.run.corrections?.[taskId] || 0) + 1;
-    if (rounds > limits.maxCorrections) {
-      journal.append({ type: "task.blocked", actor: validateActor(actor), payload: { taskId, reason: "correction-cap-exceeded" }, idempotencyKey: `${runId}:task-blocked:${taskId}:${rounds}` });
-      journal.append({ type: "run.blocked", actor: validateActor(actor), payload: { reason: "correction-cap-exceeded" }, idempotencyKey: `${runId}:blocked:${taskId}:${rounds}` });
-      journal.writeSnapshot();
-      this.emit(runId, { kind: "run.blocked", reason: "correction-cap-exceeded" });
-      return { blocked: true, reason: "correction-cap-exceeded", projection: this.projection(runId) };
-    }
     const body = validatePostText(note || "Correction requested for the referenced artifact revision.", { maxPostChars: limits.maxPostChars });
     if (state.candidate && !state.candidate.invalidatedSeq) this.invalidateCandidate(runId, journal, "correction-requested", actor);
     const nextRevision = task.revision + 1;
@@ -1457,7 +1437,7 @@ class SwarmService {
     journal.writeSnapshot();
     this.emit(runId, { kind: "task.revised", taskId });
     this.schedulePump(runId);
-    return { blocked: false, taskId, revision: nextRevision, invalidatedVerifications: invalidated, projection: this.projection(runId) };
+    return { taskId, revision: nextRevision, invalidatedVerifications: invalidated, projection: this.projection(runId) };
   }
 
   /**
@@ -1545,7 +1525,7 @@ class SwarmService {
     const journal = this.journal(runId);
     const state = journal.state();
     const ownership = journal.ownerStatus();
-    return projectSwarmRun(state, { now: this.clock(), ownership, digest: stateDigest(state) });
+    return projectSwarmRun(state, { ownership, digest: stateDigest(state) });
   }
 
   /** Paginated detail for an operator view; bodies only when explicitly requested. */
@@ -1563,7 +1543,7 @@ class SwarmService {
         }
       }
     }
-    return projectSwarmDetail(state, { now: this.clock(), afterSeq, limit, bodies });
+    return projectSwarmDetail(state, { afterSeq, limit, bodies });
   }
 
   status(runId) {
@@ -1644,7 +1624,7 @@ class SwarmService {
     if (!packet || packet.schemaVersion !== SWARM_SCHEMA_VERSION || !Array.isArray(packet.events)) throw runtimeError("SWARM_EXPORT_INVALID", "swarm export packet is malformed");
     const state = require("./swarm-reducer").reduceSwarmEvents(packet.events, packet.runId);
     const digest = stateDigest(state);
-    return { runId: packet.runId, digest, matches: digest === packet.digest, projection: projectSwarmRun(state, { now: this.clock(), ownership: { present: false, live: false, reason: "replay" }, digest }) };
+    return { runId: packet.runId, digest, matches: digest === packet.digest, projection: projectSwarmRun(state, { ownership: { present: false, live: false, reason: "replay" }, digest }) };
   }
 
   /**
@@ -1658,7 +1638,6 @@ class SwarmService {
     let runs = 0;
     for (const [runId, entry] of this.runs) {
       runs += 1;
-      if (entry.deadlineTimer) clearTimeout(entry.deadlineTimer);
       if (entry.watchdogTimer) clearTimeout(entry.watchdogTimer);
       if (cancelActive) {
         for (const [attemptId, controller] of entry.controllers) {
@@ -1682,45 +1661,6 @@ class SwarmService {
     this.runs.clear();
     this.listeners.clear();
     return { closed: true, runs };
-  }
-
-  /** Arm the single run-deadline timer; timers are for deadlines, not polling. */
-  armDeadline(runId) {
-    const entry = this.entry(runId);
-    if (entry.deadlineTimer) return entry.deadlineTimer;
-    const state = entry.journal.state();
-    const deadline = Date.parse(state.run.deadlineAt || "");
-    if (!Number.isFinite(deadline)) return null;
-    const delay = Math.max(0, deadline - this.clock());
-    entry.deadlineTimer = setTimeout(() => {
-      this.handleDeadline(runId).catch(() => {});
-    }, delay);
-    entry.deadlineTimer.unref?.();
-    return entry.deadlineTimer;
-  }
-
-  async handleDeadline(runId) {
-    const journal = this.journal(runId);
-    const state = journal.state();
-    if (isTerminalRunState(state.run.state)) return this.projection(runId);
-    const entry = this.entry(runId);
-    for (const [attemptId, controller] of entry.controllers) {
-      try {
-        await this.executor?.interrupt?.({ runId, attemptId, reason: "run-deadline" });
-      } catch {
-        // Best effort.
-      }
-      controller.abort(runtimeError("SWARM_DEADLINE", "swarm run deadline exceeded"));
-    }
-    journal.append({
-      type: "run.settled",
-      actor: { kind: "system", id: "swarm-runtime" },
-      payload: { state: "timed_out", reason: "run-deadline-exceeded", applied: false },
-      idempotencyKey: `${runId}:settled`,
-    });
-    journal.writeSnapshot();
-    this.emit(runId, { kind: "run.timed_out" });
-    return this.projection(runId);
   }
 }
 
