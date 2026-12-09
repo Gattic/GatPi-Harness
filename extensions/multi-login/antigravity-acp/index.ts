@@ -12,6 +12,8 @@
  * Use only with accounts you accept that risk for.
  */
 
+import fs from "node:fs";
+import path from "node:path";
 import {
 	AcpClient,
 	type AcpClientFileHandlers,
@@ -28,6 +30,7 @@ import {
 	MANAGED_AUTH_MARKER,
 	ensureDefaultAuth,
 	inspectAuth,
+	resolveAcpDirectory,
 } from "./auth";
 import {
 	ANTIGRAVITY_ACP_BASE_URL,
@@ -103,6 +106,18 @@ export interface AntigravityAcpProviderDeps {
 
 const LOGIN_TIMEOUT_MS = 5 * 60_000;
 const AUTH_MARKER_TTL_MS = 60 * 60_000;
+
+/**
+ * The directory model discovery opens its session in. The server provisions
+ * files into a session's cwd (`skills/system/run-workflow/SKILL.md`), and a
+ * lookup is not work on the project Pi runs in, so it uses a private directory
+ * beside the server's own state instead of `process.cwd()`.
+ */
+export function modelDiscoveryDirectory(env: NodeJS.ProcessEnv = process.env): string {
+	const directory = path.join(resolveAcpDirectory(env), "model-discovery");
+	fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+	return directory;
+}
 
 /**
  * Show the sign-in URL, then accept a pasted redirect URL or code while the
@@ -187,14 +202,15 @@ export function antigravityAcpProvider(deps: AntigravityAcpProviderDeps = {}) {
 		deps.discoverModels ??
 		(async (signal?: AbortSignal): Promise<AcpModelInfo[]> => {
 			const launch = await runtime();
+			const cwd = modelDiscoveryDirectory();
 			const client = createClient({
 				command: launch.command,
 				args: launch.args,
-				cwd: process.cwd(),
+				cwd,
 			});
 			try {
 				await client.initialize(signal);
-				const session = await client.newSession(process.cwd(), signal);
+				const session = await client.newSession(cwd, signal);
 				return session.models?.availableModels ?? [];
 			} finally {
 				await client.close();

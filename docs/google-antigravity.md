@@ -85,6 +85,13 @@ ACP models appear in `/model` without a config entry. Adding
 `"google-antigravity-acp": 1` to `accounts` is only needed for multi-account
 aliases or priority/failover entries.
 
+A model refresh reads the account's catalog by starting the server and opening
+one session. That lookup runs in the private directory
+`antigravity-acp/model-discovery` beside the server's own state (under
+`GEMINI_HOME`, default `~/.gemini`), never in the directory Pi was started in:
+the server provisions files into every session's cwd, and in a project they
+would appear as untracked changes that an isolated subagent workspace captures.
+
 ### Credential requirements
 
 Three things must exist on the host:
@@ -334,7 +341,9 @@ Boundaries worth knowing:
   the server reports only a label as its output, so the tool's result reaches
   the model but is not in Pi's transcript.
 - ACP sessions provision `skills/system/run-workflow/SKILL.md` inside the
-  session cwd; that directory is not a Pi skill and is untracked in Git.
+  session cwd; that directory is not a Pi skill and is untracked in Git. A
+  prompt session uses the project as its cwd; the model lookup uses the
+  private discovery directory described above.
 
 ## Runtime host requirements
 

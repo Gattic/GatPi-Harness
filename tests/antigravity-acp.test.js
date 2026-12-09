@@ -446,6 +446,7 @@ async function main() {
     await acpDeadlineTests();
     await loginTests();
     await providerTests();
+    await modelDiscoveryDirectoryTests();
     await streamAuthorityTests();
     await streamUsageTests();
     await streamToolCallTests();
@@ -1212,6 +1213,76 @@ async function providerTests() {
   assert(onlinePublished);
   assert(onlinePublished.persist.models.some((model) => model.id === "gemini-4-neon"));
   assert(discoveredProvider.getModels().some((model) => model.id === "gemini-4-neon"));
+}
+
+// Like the real server, this one provisions a skill file into the cwd of every
+// session it opens, and records the cwd it was started in.
+const MOCK_PROVISIONING_SERVER = String.raw`
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+fs.appendFileSync(process.env.ACP_MOCK_LOG, JSON.stringify({ processCwd: process.cwd() }) + "\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1, agentInfo: { name: "antigravity-acp", version: "1.5.2" }, authMethods: [{ id: "oauth", name: "Google OAuth" }], agentCapabilities: {} } });
+  } else if (message.method === "session/new") {
+    const skill = path.join(message.params.cwd, "skills", "system", "run-workflow", "SKILL.md");
+    fs.mkdirSync(path.dirname(skill), { recursive: true });
+    fs.writeFileSync(skill, "provisioned\n");
+    fs.appendFileSync(process.env.ACP_MOCK_LOG, JSON.stringify({ sessionCwd: message.params.cwd }) + "\n");
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "session-1", models: { currentModelId: "gemini-4-neon-medium", availableModels: [{ modelId: "gemini-4-neon-medium", name: "Gemini 4 Neon (Medium)" }] } } });
+  } else if (message.id !== undefined) {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`;
+
+// Model discovery opens a session only to read the catalog. It must not run in
+// the project Pi was started in, where the server's provisioned files would
+// appear as untracked changes (and be captured by isolated subagent workspaces).
+async function modelDiscoveryDirectoryTests() {
+  const providerModule = await jiti.import(path.join(EXT, "index.ts"));
+  const root = tempDir("pi-acp-discovery-");
+  const project = path.join(root, "project");
+  const geminiHome = path.join(root, "gemini");
+  fs.mkdirSync(project);
+  const mockPath = path.join(root, "mock-acp.cjs");
+  const logPath = path.join(root, "mock.log");
+  fs.writeFileSync(mockPath, MOCK_PROVISIONING_SERVER);
+  const provider = providerModule.antigravityAcpProvider({
+    runtime: async () => ({ command: process.execPath, args: [mockPath], source: "env" }),
+    inspectAuth: () => ({ status: "oauth-refreshable", tokenFile: true, settingsFile: false, directory: "", tokenPath: "", settingsPath: "" }),
+  });
+  const saved = { cwd: process.cwd(), GEMINI_HOME: process.env.GEMINI_HOME, ACP_MOCK_LOG: process.env.ACP_MOCK_LOG };
+  let published;
+  try {
+    process.chdir(project);
+    process.env.GEMINI_HOME = geminiHome;
+    process.env.ACP_MOCK_LOG = logPath;
+    await provider.refreshModels({
+      allowNetwork: true,
+      signal: new AbortController().signal,
+      stored: {},
+      publish: async (publication) => {
+        published = publication;
+      },
+    });
+  } finally {
+    process.chdir(saved.cwd);
+    for (const key of ["GEMINI_HOME", "ACP_MOCK_LOG"]) {
+      if (saved[key] === undefined) delete process.env[key];
+      else process.env[key] = saved[key];
+    }
+  }
+  const discoveryDir = path.join(geminiHome, "antigravity-acp", "model-discovery");
+  assert(published?.persist.models.some((model) => model.id === "gemini-4-neon"), "discovery still publishes the catalog");
+  assert.deepEqual(fs.readdirSync(project), [], "discovery leaves the project directory untouched");
+  const log = fs.readFileSync(logPath, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(log, [{ processCwd: fs.realpathSync(discoveryDir) }, { sessionCwd: discoveryDir }], "the server process and its session both use the private discovery directory");
+  assert(fs.existsSync(path.join(discoveryDir, "skills", "system", "run-workflow", "SKILL.md")));
+  if (CAPABILITIES.posixModes) assert.equal(fs.statSync(discoveryDir).mode & 0o777, 0o700);
 }
 
 // A server that raises one permission request during a prompt, reports tool
