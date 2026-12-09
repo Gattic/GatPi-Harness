@@ -57,7 +57,6 @@ function fakeExecutor(handler = null) {
         taskId: task?.taskId ?? null,
         taskRevision: task?.revision ?? null,
         deliveredPosts: packet.posts.length,
-        correctionsRemaining: packet.correctionsRemaining,
       });
       context.onLaunched({ subagentId: `sub_${attempt.attemptId}`, receiptId: `rcpt_${attempt.attemptId}` });
       const binding = channel.swarmBindingFromEnv(channel.swarmEnvForAttempt({

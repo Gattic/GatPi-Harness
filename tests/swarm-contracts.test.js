@@ -33,7 +33,12 @@ assert.throws(() => resolveSwarmConfig({ PI_SWARM_CONCURRENCY: "abc" }), /must b
 assert.deepEqual(resolveRunLimits({ maxConcurrentAttempts: 1 }), { ...DEFAULT_SWARM_LIMITS, maxConcurrentAttempts: 1 });
 assert.throws(() => resolveRunLimits({ maxMembers: SWARM_LIMIT_BOUNDS.maxMembers.max + 1 }), /maxMembers must be an integer/);
 assert.throws(() => resolveRunLimits({ bogusLimit: 1 }), /unknown swarm limit/);
-assert.throws(() => resolveRunLimits({ maxCorrections: 0.5 }), /maxCorrections must be an integer/);
+assert.throws(() => resolveRunLimits({ maxDeliveryPosts: 0.5 }), /maxDeliveryPosts must be an integer/);
+// A run has no deadline and no activation, attempt, post or correction cap.
+for (const removed of ["wallClockMs", "maxActivations", "maxAttemptsPerMember", "maxPosts", "maxCorrections"]) {
+  assert.equal(Object.hasOwn(DEFAULT_SWARM_LIMITS, removed), false, `${removed} is not a swarm limit`);
+  assert.throws(() => resolveRunLimits({ [removed]: 1 }), new RegExp(`unknown swarm limit: ${removed}`), `a run cannot request ${removed}`);
+}
 
 // Text sanitization removes terminal control and bidi override sequences.
 assert.equal(sanitizePostText("\u001b[31mred\u001b[0m"), "red");

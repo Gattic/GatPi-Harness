@@ -49,7 +49,7 @@ function readyTaskFor(state, memberId) {
  * The newest current evidence packet of each prerequisite, in dependency order.
  * A dependent receives its prerequisites' registered evidence (including a
  * submitted plan) as activation input, so the handoff never depends on a
- * prerequisite member choosing to post before its budget closes.
+ * prerequisite member choosing to post.
  */
 function dependencyInputIds(state, task) {
   const inputs = [];
@@ -78,11 +78,6 @@ function deliveryPacket(state, memberId, limits) {
   return { posts: packet, seqs: packet.map((post) => post.seq), bytes, truncated: packet.length < unread.length };
 }
 
-function runDeadlineExceeded(state, now) {
-  const deadline = state.run.deadlineAt ? Date.parse(state.run.deadlineAt) : null;
-  return Number.isFinite(deadline) && now >= deadline;
-}
-
 /**
  * Compute the next batch of activations. The runtime reserves leases for each
  * entry, writes the delivery packet and launches exactly one attempt per member.
@@ -108,11 +103,6 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
     result.reason = "plan-not-approved";
     return result;
   }
-  if (runDeadlineExceeded(state, now)) {
-    result.quiescent = true;
-    result.reason = "run-deadline-exceeded";
-    return result;
-  }
   const active = activeAttempts(state);
   const capacity = Math.max(0, limits.maxConcurrentAttempts - active.length);
   const candidates = [];
@@ -124,10 +114,6 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
     }
     if (activeAttemptFor(state, member.memberId)) {
       result.deferred.push({ memberId: member.memberId, reason: "member-active" });
-      continue;
-    }
-    if (Number(member.attemptCount || 0) >= limits.maxAttemptsPerMember) {
-      result.deferred.push({ memberId: member.memberId, reason: "member-attempt-budget-exhausted" });
       continue;
     }
     const task = readyTaskFor(state, member.memberId);
@@ -152,14 +138,8 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
     });
   }
   candidates.sort((left, right) => (right.priority - left.priority) || (left.readySeq - right.readySeq) || left.memberId.localeCompare(right.memberId));
-  const activations = candidates.slice(0, capacity);
+  result.activations = candidates.slice(0, capacity).map(clone);
   for (const candidate of candidates.slice(capacity)) result.deferred.push({ memberId: candidate.memberId, reason: "concurrency-limit" });
-  const activationsUsed = Number(state.run.activationsUsed || 0);
-  const budgetRoom = Math.max(0, limits.maxActivations - activationsUsed);
-  result.activations = activations.slice(0, budgetRoom).map(clone);
-  if (activations.length > result.activations.length) {
-    result.reason = "activation-budget-exhausted";
-  }
   if (!result.activations.length && !active.length) {
     const blockers = dependencyBlockers(state);
     result.quiescent = true;
@@ -180,7 +160,7 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
 /**
  * A failed task, and a task blocked because a prerequisite failed, can never
  * settle. Treating them as unfinished would report a dependency deadlock on
- * every pump until the run deadline instead of settling the run.
+ * every pump instead of settling the run.
  */
 function isTerminalTask(task) {
   return TERMINAL_TASK_STATES.includes(task.status) || (task.status === "blocked" && task.blockedReason === "prerequisite-failed");
@@ -219,8 +199,8 @@ function runOutcomeCandidate(state) {
   const failedMembers = Object.values(state.members).filter((member) => member.status === "failed");
   const applied = Boolean(state.run.applyReceipt?.applied);
   // A failed prerequisite blocks every dependent, so the run cannot make
-  // progress: settle it failed instead of reporting a deadlock until the
-  // deadline. A failed task with no dependents blocks nothing and stays open
+  // progress: settle it failed instead of reporting a deadlock on every
+  // pump. A failed task with no dependents blocks nothing and stays open
   // for operator correction; the watchdog reports it as task-failed.
   const failedTasks = tasks.filter((task) => task.status === "failed");
   const blockedByFailure = tasks.filter((task) => task.status === "blocked" && task.blockedReason === "prerequisite-failed");
@@ -260,9 +240,9 @@ function waitingMembers(state) {
 
 /**
  * Deterministic watchdog findings. Findings are advisory: the monitor cannot
- * spawn workers, raise budgets, apply patches or resume a run by itself.
+ * spawn workers, apply patches or resume a run by itself.
  */
-function watchdogFindings(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMITS } = {}) {
+function watchdogFindings(state) {
   const findings = [];
   if (state.run.state !== "running" && state.run.state !== "blocked") return findings;
   const active = activeAttempts(state);
@@ -278,19 +258,9 @@ function watchdogFindings(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMI
   if (failedTasks.length) {
     findings.push({ code: "task-failed", dedupeKey: `failed:${failedTasks.map((task) => task.taskId).sort().join(",")}`, detail: failedTasks.map((task) => ({ taskId: task.taskId, ownerHandle: task.ownerHandle, failureReason: task.failureReason || null })) });
   }
-  if (runDeadlineExceeded(state, now)) {
-    findings.push({ code: "deadline-exceeded", dedupeKey: `deadline:${state.run.deadlineAt}`, detail: { deadlineAt: state.run.deadlineAt } });
-  }
   const quotaBlocked = Object.values(state.members).filter((member) => member.status === "blocked_quota");
   if (quotaBlocked.length) {
     findings.push({ code: "quota-blocked", dedupeKey: `quota:${quotaBlocked.map((member) => member.memberId).sort().join(",")}`, detail: quotaBlocked.map((member) => ({ memberId: member.memberId, reason: member.statusReason })) });
-  }
-  const staleLeases = active.filter((attempt) => {
-    const started = Date.parse(attempt.startedAt || 0);
-    return Number.isFinite(started) && now - started > Math.max(limits.wallClockMs, 5 * 60_000);
-  });
-  if (staleLeases.length) {
-    findings.push({ code: "stale-lease", dedupeKey: `stale:${staleLeases.map((attempt) => attempt.attemptId).sort().join(",")}`, detail: staleLeases.map((attempt) => ({ attemptId: attempt.attemptId, memberId: attempt.memberId, startedAt: attempt.startedAt })) });
   }
   return findings;
 }
@@ -321,5 +291,4 @@ module.exports = {
   waitingMembers,
   watchdogFindings,
   projectedMemberStatus,
-  runDeadlineExceeded,
 };

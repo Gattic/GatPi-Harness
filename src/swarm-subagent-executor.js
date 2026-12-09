@@ -14,7 +14,7 @@
 const path = require("node:path");
 const channel = require("./swarm-child-channel");
 const { sanitizePostText, clone } = require("./swarm-contracts");
-const { grantSwarmChannelTools } = require("./role-contracts");
+const { grantSwarmChannelTools, validateRoleContract } = require("./role-contracts");
 
 const MAX_TASK_TEXT = 12000;
 const MAX_INPUT_TEXT = 6000;
@@ -74,7 +74,7 @@ function composeAttemptTask({ runId, state, member, task, packet, limits, candid
   }
   lines.push(
     "Collaboration: use swarm_post to message another member, swarm_inbox to read this activation's bounded delivery packet, and swarm_yield to declare how the activation ended.",
-    `Limits: at most ${limits.maxPostChars} characters per post; ${packet.correctionsRemaining} correction round(s) remain for this task.`,
+    `Limits: at most ${limits.maxPostChars} characters per post.`,
   );
   if (state.run.mutation === "isolated" && member.roleId !== "patch-reviewer") {
     lines.push("Mutation: work only inside your leased isolated Git workspace and leave the parent working tree untouched. Your changed files become one immutable proposed patch; never claim the parent was changed or apply it yourself.");
@@ -100,7 +100,7 @@ class SwarmSubagentExecutor {
     workspaces = null,
     maxTaskText = MAX_TASK_TEXT,
   } = {}) {
-    if (!subagents || typeof subagents.createSubagent !== "function" || typeof subagents.launchSubagent !== "function") {
+    if (!subagents || typeof subagents.createSubagent !== "function" || typeof subagents.launchSubagent !== "function" || typeof subagents.awaitSubagent !== "function") {
       throw new Error("SwarmSubagentExecutor requires a SubagentService");
     }
     if (!roleRegistry || typeof roleRegistry.resolve !== "function") throw new Error("SwarmSubagentExecutor requires the role registry");
@@ -202,8 +202,10 @@ class SwarmSubagentExecutor {
   async executeAttempt({ runId, state, member, attempt, task, packet, limits, signal, token, controlDir, onLaunched }) {
     // A member child must be able to read its inbox and post to the board, so
     // its launch contract carries the swarm channel tools in addition to the
-    // role's own tool policy.
-    const contract = grantSwarmChannelTools(this.roleRegistry.resolve(member.roleId));
+    // role's own tool policy. Swarm members are unbudgeted: no model-call,
+    // tool-call or wall-clock limit closes an attempt before the member submits
+    // or fails; only an operator cancel or closing the parent session interrupts it.
+    const contract = validateRoleContract({ ...grantSwarmChannelTools(this.roleRegistry.resolve(member.roleId)), budget: null });
     const context = this.contextFor(runId, state);
     const candidate = state.run.mutation === "isolated" && state.candidate && !state.candidate.invalidatedSeq ? state.candidate : null;
     const verifier = Boolean(task && (task.expectedArtifacts || []).includes("verification_receipt") && contract.mutationPolicy === "isolated-only");
@@ -231,7 +233,6 @@ class SwarmSubagentExecutor {
         swarmTaskRevision: task?.revision || null,
         swarmContinuityMode: attempt.continuityMode || null,
       },
-      budget: { wallClockMs: Number(limits.wallClockMs), maxQueueWaitMs: Number(limits.wallClockMs) },
       ...(verifier ? { seedPatches: [{ patchFile: candidate.patchFile, patchHash: candidate.patchHash }] } : {}),
     });
     this.attemptSubagents.set(attempt.attemptId, created.id);
@@ -253,7 +254,7 @@ class SwarmSubagentExecutor {
       },
     });
     if (!launch.launched && launch.alreadyActive !== true) throw new Error(`swarm subagent launch was refused: ${launch.reasonCode || "unknown"}`);
-    const result = await this.subagents.waitSubagent({ subagentId: created.id, timeoutMs: Number(limits.wallClockMs) });
+    const result = await this.subagents.awaitSubagent({ subagentId: created.id });
     let capture = null;
     if (contract.mutationPolicy === "proposed-patch" && this.workspaces && (task?.expectedArtifacts || []).includes("proposed_patch")) {
       try { capture = this.workspaces.readCapture(path.join(this.workspaces.rootDir, created.id)); }

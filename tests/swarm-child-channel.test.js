@@ -90,7 +90,6 @@ const packet = {
   task: { taskId: "task_collect", revision: 1, scope: "collect", acceptanceCriteria: ["packet"], expectedArtifacts: ["evidence_packet"], dependencies: [] },
   posts: [{ postId: "post_1", seq: 1, kind: "progress_summary", authorHandle: "critic", body: "review this" }],
   postsTruncated: false,
-  correctionsRemaining: 2,
   limits: { maxPostChars: 1024, maxDeliveryPosts: 8, maxDeliveryBytes: 4096 },
 };
 channel.writeDelivered(controlDir, ATTEMPT, packet);

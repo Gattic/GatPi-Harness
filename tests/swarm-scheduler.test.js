@@ -44,7 +44,7 @@ function stateFor(tasks, extra = []) {
   ];
   const events = [
     ev(1, "owner.acquired", { epoch: 1, pid: 1 }),
-    ev(2, "run.created", { task: "task", title: "run", limits, mutation: "read-only", deadlineAt: "2026-01-01T01:00:00.000Z" }),
+    ev(2, "run.created", { task: "task", title: "run", limits, mutation: "read-only" }),
     ...members,
     ev(5, "run.plan_proposed", { revision: 1, title: "Plan", milestones: [{ title: "M", goals: ["g"] }] }),
     ev(6, "run.plan_approved", { revision: 1 }),
@@ -100,10 +100,13 @@ const priorityState = stateFor([
 const ordered = nextActivations(priorityState, { now: NOW, limits: { ...limits, maxConcurrentAttempts: 2 } });
 assert.deepEqual(ordered.activations.map((entry) => entry.memberId), ["member_b", "member_a"]);
 
-// Activation budget bounds the batch and reports the reason.
-const budget = nextActivations(twoIndependent, { now: NOW, limits: { ...limits, maxConcurrentAttempts: 2, maxActivations: 1 } });
-assert.equal(budget.activations.length, 1);
-assert.equal(budget.reason, "activation-budget-exhausted");
+// Neither the run nor a member has an activation budget: only concurrency
+// bounds a batch, however many attempts a member has already used.
+const veteran = stateFor([collectTask, { ...reviewTask, dependencies: [] }]);
+veteran.members.member_a.attemptCount = 1000;
+const unbudgeted = nextActivations(veteran, { now: NOW, limits: { ...limits, maxConcurrentAttempts: 2 } });
+assert.deepEqual(unbudgeted.activations.map((entry) => entry.memberId).sort(), ["member_a", "member_b"]);
+assert.equal(unbudgeted.reason, null);
 
 // An already-active member is never double-activated.
 const activeState = stateFor([collectTask], [
@@ -114,12 +117,10 @@ assert.equal(activePlan.activations.length, 0);
 assert.ok(activePlan.deferred.some((entry) => entry.memberId === "member_a" && entry.reason === "member-active"));
 assert.equal(activeAttempts(activeState).length, 1);
 
-// Deadline expiry stops admission and is reported as quiescent.
-const expired = nextActivations(dependent, { now: Date.parse("2026-01-01T02:00:00.000Z"), limits });
-assert.equal(expired.activations.length, 0);
-assert.equal(expired.quiescent, true);
-assert.equal(expired.reason, "run-deadline-exceeded");
-assert.ok(watchdogFindings(dependent, { now: Date.parse("2026-01-01T02:00:00.000Z"), limits }).some((finding) => finding.code === "deadline-exceeded"));
+// A run has no deadline: a year later it still admits its ready work.
+const yearLater = nextActivations(dependent, { now: NOW + 365 * 24 * 60 * 60_000, limits });
+assert.deepEqual(yearLater.activations.map((entry) => entry.memberId), ["member_a"]);
+assert.equal(yearLater.quiescent, false);
 
 // A dependency deadlock is quiescent and surfaces an advisory finding, not a spawn.
 const deadlocked = stateFor([
@@ -130,7 +131,7 @@ const deadPlan = nextActivations(deadlocked, { now: NOW, limits });
 assert.equal(deadPlan.activations.length, 0);
 assert.equal(deadPlan.quiescent, true);
 assert.equal(deadPlan.reason, "dependency-deadlock");
-const findings = watchdogFindings(deadlocked, { now: NOW, limits });
+const findings = watchdogFindings(deadlocked);
 assert.ok(findings.some((finding) => finding.code === "dependency-deadlock"));
 assert.ok(findings.every((finding) => typeof finding.dedupeKey === "string" && finding.dedupeKey.length > 0));
 
@@ -198,17 +199,17 @@ assert.equal(projectedMemberStatus(dependent, dependent.members.member_b), "wait
 assert.equal(projectedMemberStatus(dependent, dependent.members.member_a), "runnable");
 
 // A failed task and the dependents blocked behind it are terminal: the run
-// settles failed instead of reporting a dependency deadlock until its deadline.
+// settles failed instead of reporting a dependency deadlock on every pump.
 const failedPrerequisite = stateFor([collectTask, reviewTask]);
 failedPrerequisite.tasks.task_collect.status = "failed";
-failedPrerequisite.tasks.task_collect.failureReason = "SUBAGENT_BUDGET_MODEL_CALLS";
+failedPrerequisite.tasks.task_collect.failureReason = "SUBAGENT_EMPTY_PATCH";
 failedPrerequisite.tasks.task_review.status = "blocked";
 failedPrerequisite.tasks.task_review.blockedReason = "prerequisite-failed";
 failedPrerequisite.members.member_a.status = "failed";
 assert.deepEqual(dependencyBlockers(failedPrerequisite), [], "a failed prerequisite is not an open dependency");
 assert.equal(nextActivations(failedPrerequisite, { now: NOW, limits }).reason, "task-failed");
-assert.deepEqual(watchdogFindings(failedPrerequisite, { now: NOW, limits }).filter((entry) => entry.code === "dependency-deadlock"), [], "no deadlock is reported once the failed prerequisite is terminal");
-assert.deepEqual(watchdogFindings(failedPrerequisite, { now: NOW, limits }).filter((entry) => entry.code === "task-failed").map((entry) => entry.detail.map((task) => task.taskId)), [["task_collect"]]);
+assert.deepEqual(watchdogFindings(failedPrerequisite).filter((entry) => entry.code === "dependency-deadlock"), [], "no deadlock is reported once the failed prerequisite is terminal");
+assert.deepEqual(watchdogFindings(failedPrerequisite).filter((entry) => entry.code === "task-failed").map((entry) => entry.detail.map((task) => task.taskId)), [["task_collect"]]);
 const failedOutcome = runOutcomeCandidate(failedPrerequisite);
 assert.equal(failedOutcome.state, "failed");
 assert.equal(failedOutcome.reason, "task-failed");
@@ -234,7 +235,7 @@ failedLeaf.tasks.task_collect.status = "failed";
 failedLeaf.tasks.task_collect.failureReason = "SUBAGENT_PREFLIGHT_BLOCKED";
 failedLeaf.members.member_a.status = "failed";
 assert.equal(runOutcomeCandidate(failedLeaf), null, "a failed task without dependents does not settle the run");
-assert.ok(watchdogFindings(failedLeaf, { now: NOW, limits }).some((entry) => entry.code === "task-failed"));
-assert.deepEqual(watchdogFindings(failedLeaf, { now: NOW, limits }).filter((entry) => entry.code === "dependency-deadlock"), []);
+assert.ok(watchdogFindings(failedLeaf).some((entry) => entry.code === "task-failed"));
+assert.deepEqual(watchdogFindings(failedLeaf).filter((entry) => entry.code === "dependency-deadlock"), []);
 
 console.log("swarm-scheduler tests passed");
