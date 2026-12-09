@@ -19,7 +19,7 @@ Topology schema v3 can fan out multiple read-only subagents and join them with e
 
 ## Execution model
 
-All live subagents use one canonical detached RPC sidecar path (`executionMode: "tool-rpc"`). `/subagent` and `/subagent-run` launch it without replacing the parent session. `create_subagent operation=launch` returns immediately; `operation=run` performs the same detached launch followed by one bounded wait. The removed replacement-session/fork path has no compatibility fallback.
+All live subagents use one canonical detached RPC sidecar path (`executionMode: "tool-rpc"`). `/subagent` and `/subagent-run` launch it without replacing the parent session. `create_subagent operation=launch` returns immediately; `operation=run` performs the same detached launch, then waits until the run settles. That wait lasts at most the run's queue-wait and wall-clock budgets plus 5 s, which the runner enforces; topology nodes wait the same way, so a node is never cut off before its own budget ends. `create_subagent operation=wait` and `/subagent-wait` wait for one window of at most 9 minutes and report `timedOut: true` if the run is still active. The removed replacement-session/fork path has no compatibility fallback.
 
 Before process creation, `SubagentService` resolves the role, model/thinking profile, exact child tools, context projection, workspace/mutation policy, budgets, rollout, parent ceiling, and user-wide resource admission. `/subagent-preflight` and `create_subagent operation=preflight` run that resolver without creating a process, session, record, workspace, lock, telemetry row, or cache entry. The effective configuration receives a deterministic launch digest, and launch fails closed if its effective fields cannot be resolved.
 
@@ -83,7 +83,7 @@ const sub = service.createSubagent({
 const preflight = service.preflightSubagent({ ...sub, task: "Inspect the implementation options" }, { inheritedModel: "provider/model", inheritedThinkingLevel: "low" });
 const launch = service.launchSubagent({ subagentId: sub.id, context: { cwd: process.cwd(), model, thinkingLevel, executionMode: "tool-rpc" } });
 const result = await service.waitSubagent({ subagentId: sub.id, timeoutMs: 30000 });
-// Foreground is the same launch followed by a bounded wait:
+// Foreground is the same launch, then a wait bounded by the run's own budgets:
 const foreground = await service.runSubagent({ subagentId: sub.id, context: { cwd: process.cwd(), model, thinkingLevel, executionMode: "tool-rpc" } });
 service.steerSubagent({ subagentId: sub.id, message: "Narrow the review to the public contract." });
 service.interruptSubagent({ subagentId: sub.id });
@@ -132,7 +132,7 @@ A model-callable tool is also registered:
 
 - `create_subagent`
   - operations: `preflight`, `create`, `launch`, `run`, `list`, `status`, `get`, `wait`, `steer`, `interrupt`, `cancel`, `continue`, `resume`, and `merge`;
-  - `launch` returns a stable ID immediately; `run` uses launch plus a bounded wait;
+  - `launch` returns a stable ID immediately; `run` uses launch plus a wait bounded by the run's own budgets; `wait` waits for at most 9 minutes;
   - `effort` (`low|medium|high|xhigh`) and `worktree` apply to `preflight`, `create`, `launch` and `run`; `preflight` without `task` returns the role's effective model, effort, tools, budget and queue estimate with a `guidance` note instead of failing;
   - `role` resolves registered ids, display names and aliases; `code` and `implementer` resolve to `coder`;
   - continuation/resume creates a new linked attempt and never reopens a settled record;

@@ -44,6 +44,9 @@ const {
 const SUBAGENT_STATUSES = Object.freeze(["created", "queued", "running", "succeeded", "failed", "cancelled", "timed_out"]);
 const FINAL_STATUSES = new Set(["succeeded", "failed", "cancelled", "timed_out"]);
 const RUNNING_STATUSES = new Set(["queued", "running"]);
+// Longest single waitSubagent window a caller can request. runSubagent is not
+// limited by it: it waits for the run's own queue and wall-clock budgets.
+const CALLER_WAIT_WINDOW_MS = 9 * 60_000;
 // A run is only live while its supervising process is alive. Persist that
 // identity with the record so a later session can distinguish an orphan from a
 // run owned by another live Pi process in the same checkout.
@@ -1253,10 +1256,14 @@ class SubagentService {
   async waitSubagent({ subagentId, timeoutMs } = {}) {
     const record = this.store.get(subagentId);
     if (!record) throw new Error(`subagent not found: ${subagentId}`);
+    return this._awaitSettlement(record, Math.min(CALLER_WAIT_WINDOW_MS, Number(timeoutMs ?? record.budget?.wallClockMs ?? this.config.defaultWallClockMs)));
+  }
+  async _awaitSettlement(record, timeoutMs) {
+    const subagentId = record.id;
     if (FINAL_STATUSES.has(record.status)) return this.store.getResult(subagentId) || defaultResultEnvelope(record);
     const active = this.activeRuns.get(subagentId);
     if (!active) { const latest = this.store.get(subagentId) || record; if (FINAL_STATUSES.has(latest.status)) return this.store.getResult(subagentId) || defaultResultEnvelope(latest); return { schemaVersion: 1, subagentId, status: latest.status, waiting: false, reasonCode: "not-running" }; }
-    const waitMs = Math.max(0, Math.min(9 * 60_000, Number(timeoutMs ?? record.budget?.wallClockMs ?? this.config.defaultWallClockMs)));
+    const waitMs = Math.max(0, Number(timeoutMs));
     if (waitMs === 0) return { schemaVersion: 1, subagentId, status: this.store.get(subagentId)?.status || record.status, waiting: true, timedOut: true };
     let timer;
     const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve({ schemaVersion: 1, subagentId, status: this.store.get(subagentId)?.status || "running", waiting: true, timedOut: true }), waitMs); timer.unref?.(); });
@@ -1267,7 +1274,8 @@ class SubagentService {
     if (launch.result) return launch.result;
     const record = this.store.get(subagentId);
     if (record?.budget === null) return this.activeRuns.get(subagentId)?.promise || this.store.getResult(subagentId);
-    return this.waitSubagent({ subagentId, timeoutMs: Number(record?.budget?.maxQueueWaitMs || 0) + Number(record?.budget?.wallClockMs || this.config.defaultWallClockMs) + 5000 });
+    // The runner enforces both budgets, so this window ends when the run does.
+    return this._awaitSettlement(record, Number(record.budget?.maxQueueWaitMs || 0) + Number(record.budget?.wallClockMs || this.config.defaultWallClockMs) + 5000);
   }
   steerSubagent({ subagentId, message } = {}) {
     const record = this.store.get(subagentId); if (!record) throw new Error(`subagent not found: ${subagentId}`);
