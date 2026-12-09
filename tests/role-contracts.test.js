@@ -83,7 +83,7 @@ const plannerResultBudgetReplay = {
 };
 const plannerResultAtOldLimit = validateRoleSubmission(plannerResultBudgetReplay, { schema: planner.outputSchema, maxResultChars: 12000 });
 assert.equal(plannerResultAtOldLimit.ok, false, "the frozen planner failure shape reproduces the former 12000-character rejection");
-assert(plannerResultAtOldLimit.errors.some((error) => error.includes("exceeds 12000")));
+assert(plannerResultAtOldLimit.errors.some((error) => error.includes("exceeds the 12000-character limit")));
 const plannerResultAtCurrentLimit = validateRoleSubmission(plannerResultBudgetReplay, { schema: planner.outputSchema, maxResultChars: planner.budget.maxResultChars });
 assert.equal(plannerResultAtCurrentLimit.ok, true, "the same bounded planner result is accepted without another model call");
 assert(JSON.stringify(plannerResultAtCurrentLimit.result).length <= planner.budget.maxResultChars);

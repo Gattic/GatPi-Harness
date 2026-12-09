@@ -15,7 +15,8 @@ function verifyDossier({ dossier }) {
   for (const claim of dossier.claims) {
     if (["observed", "inferred"].includes(claim.status) && !claim.evidenceIds.length) failures.push(`unsupported-claim:${claim.id}`);
     for (const [field, group] of [["assumptionIds", "assumptions"], ["evidenceIds", "evidenceRefs"], ["limitationIds", "limitations"], ["proofObligationIds", "proofObligations"]]) {
-      if (claim[field].some(id => !groups[group].has(id))) failures.push(`dangling-${field}:${claim.id}`);
+      const missing = claim[field].filter(id => !groups[group].has(id));
+      if (missing.length) failures.push(`dangling-${field}:${claim.id} (${missing.join(", ")} not in dossier.${group})`);
     }
     if (claim.status === "machine-checked") failures.push(`untrusted-proof-claim:${claim.id}`);
     if (claim.status === "conjecture" && !claim.proofObligationIds.length) failures.push(`missing-proof-obligation:${claim.id}`);

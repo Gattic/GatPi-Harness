@@ -8,7 +8,7 @@ const require = createRequire(import.meta.url);
 const { SpecialistToolsAdapter } = require("../../src/integration-boundary.js");
 const { swarmBindingFromEnv, writeSwarmPost, writeSwarmYield, readSwarmInbox, SWARM_CHANNEL_TOOLS } = require("../../src/swarm-child-channel.js");
 const { POST_KINDS: SWARM_POST_KINDS, DISPOSITIONS: SWARM_DISPOSITIONS } = require("../../src/swarm-contracts.js");
-const { roleResultCharLimit, roleResultChars } = require("../../src/role-result-schemas.js");
+const { roleResultCharLimit, validateRoleResultEnvelope } = require("../../src/role-result-schemas.js");
 const specialistTools = new SpecialistToolsAdapter();
 
 const MAX_DIAGNOSTIC_CHARS = 4000;
@@ -159,33 +159,6 @@ function publicSubmission(params: any) {
   if (params?.coverage && typeof params.coverage === "object" && !Array.isArray(params.coverage)) submission.coverage = params.coverage;
   for (const field of ["dossier", "visualCritique", "manifestValidation", "filterResult", "sourceReading", "workflow", "objectiveScore", "candidatePackage", "reviewDecision", "auditDecision", "candidate"]) if (params?.[field] && typeof params[field] === "object" && !Array.isArray(params[field])) submission[field] = params[field];
   return submission;
-}
-function isPlaceholderText(value: unknown, rejectedValues: string[] = []) {
-  const text = String(value || "").trim().toLowerCase();
-  if (!text) return false;
-  const rejected = new Set(rejectedValues.map((item) => String(item).trim().toLowerCase()).filter(Boolean));
-  return rejected.has(text) || !/[a-z0-9]/i.test(text) || /^(?:placeholder|todo|tbd|n\/a|none|unknown|noop|no-op|fixme|xxx|x)(?:\d+)?$/i.test(text);
-}
-function hasMeaningfulEvidenceDetail(item: any) {
-  if (!item || typeof item !== "object" || Array.isArray(item)) return false;
-  return Object.entries(item).some(([key, value]) => !["id", "kind", "type"].includes(key) && value != null && (typeof value === "number" || typeof value === "boolean" || (typeof value === "string" && value.trim().length >= 3 && !isPlaceholderText(value)) || (Array.isArray(value) && value.length > 0) || (typeof value === "object" && Object.keys(value).length > 0)));
-}
-function completionPolicyError(submission: any, policy: RoleContract["completionPolicy"]) {
-  const summary = String(submission?.summary || "").trim();
-  if (!policy.allowEmptySummary && !summary) return "role result summary must not be empty";
-  if (summary.length < Number(policy.minimumSummaryChars || 0)) return `role result summary must contain at least ${policy.minimumSummaryChars} meaningful characters`;
-  if (isPlaceholderText(summary, policy.rejectedSummaries)) return "role result summary is a placeholder rather than a meaningful result";
-  if (policy.requireEvidence && !submission?.evidence?.length) return "role result requires at least one supporting evidence item";
-  if (policy.requireEvidence && !submission.evidence.some(hasMeaningfulEvidenceDetail)) return "role result requires at least one evidence item with supporting detail";
-  if (policy.requireVerificationVerdict && !["passed", "failed"].includes(submission?.verification?.status)) return "role result verification.status must be passed or failed";
-  if (submission?.roadmapPlan) {
-    if (isPlaceholderText(submission.roadmapPlan.title, policy.rejectedSummaries)) return "roadmapPlan title must be meaningful rather than a placeholder";
-    for (const milestone of submission.roadmapPlan.milestones || []) {
-      if (isPlaceholderText(milestone?.title, policy.rejectedSummaries)) return "roadmapPlan milestone titles must be meaningful rather than placeholders";
-      if ((milestone?.goals || []).some((goal: string) => isPlaceholderText(goal, policy.rejectedSummaries))) return "roadmapPlan goals must be meaningful rather than placeholders";
-    }
-  }
-  return null;
 }
 function budgetInstruction(budget: RoleContract["budget"], submissionPhaseAfterModelCalls: number) {
   if (budget === null) return "";
@@ -360,9 +333,6 @@ export default function roleSidecar(pi: ExtensionAPI) {
       if (submissionAccepted) throw new Error("role result was already submitted successfully");
       for (const field of contract.outputSchema?.required || []) if (!Object.prototype.hasOwnProperty.call(params || {}, field) || params?.[field] === undefined) throw new Error(`role result missing required field: ${field}`);
       const submission = publicSubmission(params);
-      const completionError = completionPolicyError(submission, contract.completionPolicy);
-      if (completionError) throw new Error(completionError);
-      if (submission.roadmapPlan && (!submission.roadmapPlan.title || submission.roadmapPlan.milestones.some((milestone: any) => !milestone.title || milestone.goals.some((goal: string) => !goal)))) throw new Error("roadmapPlan titles and goals must not be blank");
       const result = {
         schemaVersion: 2,
         contractVersion: "role-v2",
@@ -385,11 +355,11 @@ export default function roleSidecar(pi: ExtensionAPI) {
           childSessionFile: ctx.sessionManager?.getSessionFile?.() || null,
         },
       };
-      // Measured as the parent measures the envelope, so an accepted result is
-      // never rejected for size after the child has finished. The size is
-      // reported so one correction can cut enough in one pass.
-      const resultChars = roleResultChars(result, maxResultChars);
-      if (resultChars > maxResultChars) throw new Error(`role result is ${resultChars} serialized characters and exceeds the ${maxResultChars}-character limit by ${resultChars - maxResultChars}; shorten evidence observations and findings and resubmit`);
+      // The parent validates this exact envelope with the same validator after
+      // the child has finished. Rejecting here instead leaves the child its
+      // correction call.
+      const validation = validateRoleResultEnvelope(result, { contract, subagentId });
+      if (!validation.ok) throw new Error(`role result validation failed: ${validation.errors.join("; ")}. Correct these and resubmit.`);
       submissionAccepted = true;
       return { content: [{ type: "text", text: "Role result submitted." }], details: { result }, terminate: true };
     },

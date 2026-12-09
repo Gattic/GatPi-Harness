@@ -336,11 +336,6 @@ function roleResultCharLimit(contract) {
   return Number(contract?.budget?.maxResultChars) || DEFAULT_ROLE_RESULT_CHARS;
 }
 
-/** Serialized size of a result envelope exactly as validateRoleSubmission measures it. */
-function roleResultChars(envelope, maxResultChars) {
-  return JSON.stringify(normalizePublicSubmission(envelope, { maxResultChars })).length;
-}
-
 function validateRoleSubmission(input, { schema = ROLE_OUTPUT_SCHEMAS.generic, maxResultChars = DEFAULT_ROLE_RESULT_CHARS, allowEmptySummary = false } = {}) {
   const result = normalizePublicSubmission(input, { maxResultChars });
   const errors = validateJsonSchema(schema, result);
@@ -350,7 +345,8 @@ function validateRoleSubmission(input, { schema = ROLE_OUTPUT_SCHEMAS.generic, m
   }
   if (!allowEmptySummary && !result.summary) errors.push("$.summary must not be empty");
   const serialized = JSON.stringify(result);
-  if (serialized.length > maxResultChars) errors.push(`$ exceeds ${maxResultChars} serialized characters`);
+  // The size and overrun let one correction cut enough in a single pass.
+  if (serialized.length > maxResultChars) errors.push(`$ is ${serialized.length} serialized characters and exceeds the ${maxResultChars}-character limit by ${serialized.length - maxResultChars}; shorten evidence observations and findings`);
   return { ok: errors.length === 0, errors, result };
 }
 
@@ -481,7 +477,6 @@ module.exports = {
   validateJsonSchema,
   normalizePublicSubmission,
   roleResultCharLimit,
-  roleResultChars,
   validateRoleSubmission,
   isPlaceholderText,
   hasMeaningfulEvidenceDetail,
