@@ -44,7 +44,7 @@ function mutationInput(overrides = {}) {
   };
 }
 
-function patchFor(task, { path = "src/owned.js", patchHash = CANDIDATE_PATCH, base = BASE, parentRevision = REV, afterHash = "d".repeat(64), excludedPaths = [], excludedPathCount = excludedPaths.length } = {}) {
+function patchFor(task, { path = "src/owned.js", patchHash = CANDIDATE_PATCH, base = BASE, parentRevision = REV, afterHash = "d".repeat(64) } = {}) {
   return {
     artifactId: `artifact_${task.taskId}_r${task.revision}_patch`,
     type: "proposed_patch",
@@ -63,8 +63,6 @@ function patchFor(task, { path = "src/owned.js", patchHash = CANDIDATE_PATCH, ba
       workspaceCwd: `/tmp/workspaces/${task.taskId}/tree`,
       subagentId: `sub_${task.taskId}`,
       changedPaths: [{ path, beforeHash: null, afterHash, bytes: 10, type: "file" }],
-      excludedPaths,
-      excludedPathCount,
     },
   };
 }
@@ -134,7 +132,6 @@ function handlerFor({ verifyOutcome = "passed", verifyChecks = [{ kind: "git-dif
 function makeMutationService(cwd, options = {}) {
   return makeService(cwd, {
     roles: MUTATION_ROLES,
-    config: { mutation: "isolated" },
     handler: handlerFor(options.handler || {}),
     candidateBuilder: options.builder || fakeCandidateBuilder({ root: cwd }),
     patchService: options.patchService || fakePatchService(),
@@ -148,20 +145,19 @@ function candidateOf(service, runId) {
 (async () => {
   // ---- Admission is fail-closed on every gate --------------------------------
   const gateCwd = tmpFixture("pi-swarm-m3-gates-");
-  const readOnly = makeService(gateCwd, { roles: MUTATION_ROLES, config: { mutation: "read-only" }, candidateBuilder: fakeCandidateBuilder(), patchService: fakePatchService() }).service;
-  assert.throws(() => readOnly.create(mutationInput(), { defer: true }), /isolated mutation is disabled/);
-
-  const noOptIn = makeService(gateCwd, { roles: MUTATION_ROLES, config: { mutation: "isolated" }, candidateBuilder: fakeCandidateBuilder(), patchService: fakePatchService() }).service;
-  assert.throws(() => noOptIn.create(mutationInput({ mutation: undefined }), { defer: true }), /mutating swarm members are not released/);
+  // Editing needs no environment opt-in; a run that does not select it is
+  // read-only and refuses every member that could change files.
+  const readOnly = makeService(gateCwd, { roles: MUTATION_ROLES, candidateBuilder: fakeCandidateBuilder(), patchService: fakePatchService() }).service;
+  assert.throws(() => readOnly.create(mutationInput({ mutation: undefined }), { defer: true }), /a read-only run cannot include members that change files \(@coder, @reviewer\)/);
 
   const isolated = makeMutationService(gateCwd).service;
   assert.throws(() => isolated.create(mutationInput({ planApproved: false }), { defer: true }), /requires an explicitly approved plan/);
   assert.throws(() => isolated.create(mutationInput({ bindRoadmap: false }), { defer: true }), /requires an applied parent roadmap plan/);
 
-  const noBuilder = makeService(gateCwd, { roles: MUTATION_ROLES, config: { mutation: "isolated" }, patchService: fakePatchService() }).service;
+  const noBuilder = makeService(gateCwd, { roles: MUTATION_ROLES, patchService: fakePatchService() }).service;
   assert.throws(() => noBuilder.create(mutationInput(), { defer: true }), /requires an integrated candidate builder/);
 
-  const noApply = makeService(gateCwd, { roles: MUTATION_ROLES, config: { mutation: "isolated" }, candidateBuilder: fakeCandidateBuilder() }).service;
+  const noApply = makeService(gateCwd, { roles: MUTATION_ROLES, candidateBuilder: fakeCandidateBuilder() }).service;
   assert.throws(() => noApply.create(mutationInput(), { defer: true }), /requires the existing verified patch service/);
 
   const noArtifact = mutationInput();
@@ -213,7 +209,6 @@ function candidateOf(service, runId) {
   await assert.rejects(happy.applyCandidate({ runId, candidateDigest: "0".repeat(64), explicit: true, confirmation: runId }), /digest does not match/);
   const receipt = await happy.applyCandidate({ runId, candidateDigest: projection.run.candidate.digest, explicit: true, confirmation: runId });
   assert.equal(receipt.applied, true);
-  assert.deepEqual(receipt.warnings, [], "a candidate without excluded edits applies without warnings");
   assert.equal(receipt.candidateDigest, projection.run.candidate.digest);
   assert.equal(patches.applies.length, 1);
   assert.equal(patches.applies[0].explicit, true);
@@ -247,13 +242,12 @@ function candidateOf(service, runId) {
   assert.equal(mismatched.verifications[0].candidateDigest, mismatched.run.candidate.digest);
   console.log("mutation verification controls passed");
 
-  // ---- Any repository path, forbidden paths and same-path conflicts ---------
-  const forbiddenCwd = tmpFixture("pi-swarm-m3-forbidden-");
-  const forbidden = makeMutationService(forbiddenCwd, { handler: { patch: null } }).service;
-  const forbiddenRun = forbidden.create(mutationInput(), { defer: true });
-  const forbiddenHandler = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { path: ".git/config" }) });
-  forbidden.executor.executeAttempt = forbiddenHandler;
-  await assert.rejects(forbidden.drive(forbiddenRun.runId), /forbidden path/);
+  // ---- Any repository path, escaping paths and same-path conflicts ---------
+  const escapeCwd = tmpFixture("pi-swarm-m3-escape-");
+  const escape = makeMutationService(escapeCwd, { handler: { patch: null } }).service;
+  const escapeRun = escape.create(mutationInput(), { defer: true });
+  escape.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { path: "../outside.js" }) });
+  await assert.rejects(escape.drive(escapeRun.runId), /path outside the repository: \.\.\/outside\.js/);
 
   // A producer is not confined to paths named up front: the task scope names
   // src/owned.js, and a change to an unrelated file still becomes the candidate.
@@ -371,73 +365,57 @@ function candidateOf(service, runId) {
   assert.equal(linkedReceipt.applied, true);
   console.log("mutation policy authority passed");
 
-  // ---- Excluded edits are reported at apply, never applied -------------------
-  // A real workspace capture leaves .pi/ and secret-named changes out of the
-  // patch; the producer's artifact carries them and apply warns about each one.
-  const excludedCwd = tmpFixture("pi-swarm-m3-excluded-");
-  const gitIn = (args) => execFileSync("git", args, { cwd: excludedCwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Pi Test", GIT_AUTHOR_EMAIL: "pi@example.invalid", GIT_COMMITTER_NAME: "Pi Test", GIT_COMMITTER_EMAIL: "pi@example.invalid" } });
+  // ---- Swarm workspaces transfer .pi/ and secret-named edits -----------------
+  // A swarm producer's workspace is unrestricted: a real capture keeps .pi/ and
+  // secret-named changes in the patch, and every one of them reaches apply,
+  // where the policy enforcer decides it. Pi runtime state stays ignored.
+  const piCwd = tmpFixture("pi-swarm-m3-unrestricted-");
+  const gitIn = (args) => execFileSync("git", args, { cwd: piCwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Pi Test", GIT_AUTHOR_EMAIL: "pi@example.invalid", GIT_COMMITTER_NAME: "Pi Test", GIT_COMMITTER_EMAIL: "pi@example.invalid" } });
   gitIn(["init", "-q"]);
+  fs.writeFileSync(path.join(piCwd, ".gitignore"), ".pi/*\n!.pi/extensions/\n");
   for (const file of ["src/owned.js", "src/tokenizer.js", ".pi/extensions/tool.ts"]) {
-    fs.mkdirSync(path.dirname(path.join(excludedCwd, file)), { recursive: true });
-    fs.writeFileSync(path.join(excludedCwd, file), "base\n");
+    fs.mkdirSync(path.dirname(path.join(piCwd, file)), { recursive: true });
+    fs.writeFileSync(path.join(piCwd, file), "base\n");
   }
   gitIn(["add", "."]);
   gitIn(["commit", "-qm", "base"]);
-  const workspaces = new SubagentWorkspaceManager({ cwd: excludedCwd });
-  const excludedPatches = fakePatchService();
-  const excluded = makeMutationService(excludedCwd, { patchService: excludedPatches }).service;
+  const workspaces = new SubagentWorkspaceManager({ cwd: piCwd });
+  const piPatches = fakePatchService();
+  const unrestricted = makeMutationService(piCwd, { patchService: piPatches }).service;
   let producerCapture = null;
-  excluded.executor.executeAttempt = (context) => {
+  unrestricted.executor.executeAttempt = (context) => {
     const { task, attempt } = context;
     if (task?.taskId !== "task_code") return handlerFor()(context);
-    const lease = workspaces.acquire({ subagentId: `sub_${attempt.attemptId}`, parentSessionId: "session", task: task.scope });
+    const lease = workspaces.acquire({ subagentId: `sub_${attempt.attemptId}`, parentSessionId: "session", task: task.scope, pathPolicy: "unrestricted" });
     fs.writeFileSync(path.join(lease.cwd, "src/owned.js"), "changed\n");
     fs.writeFileSync(path.join(lease.cwd, "src/tokenizer.js"), "changed\n");
     fs.writeFileSync(path.join(lease.cwd, ".pi/extensions/tool.ts"), "changed\n");
+    fs.writeFileSync(path.join(lease.cwd, ".pi/extensions/new.ts"), "new extension\n");
     fs.writeFileSync(path.join(lease.cwd, ".env"), "SYNTHETIC_SECRET=redacted\n");
+    fs.mkdirSync(path.join(lease.cwd, ".pi/codegraph"));
+    fs.writeFileSync(path.join(lease.cwd, ".pi/codegraph/index.db"), "child runtime state\n");
     producerCapture = workspaces.capture(lease, { status: "succeeded" });
     return { ...SwarmSubagentExecutor.mapResult({ status: "succeeded" }, { attempt, task, created: { id: lease.subagentId }, capture: producerCapture }), disposition: "completed" };
   };
-  const excludedRun = excluded.create(mutationInput(), { defer: true });
-  await excluded.drive(excludedRun.runId);
-  assert.equal(excluded.projection(excludedRun.runId).run.state, "succeeded", "excluded edits no longer fail the producer");
-  assert.deepEqual(candidateOf(excluded, excludedRun.runId).changedPaths.map((entry) => entry.path), ["src/owned.js"]);
-  assert.doesNotMatch(fs.readFileSync(producerCapture.patchFile, "utf8"), /SYNTHETIC_SECRET|tool\.ts|tokenizer/);
-  const excludedReceipt = await excluded.applyCandidate({ runId: excludedRun.runId, candidateDigest: candidateOf(excluded, excludedRun.runId).digest, explicit: true, confirmation: excludedRun.runId });
-  assert.equal(excludedReceipt.applied, true);
-  assert.deepEqual(excludedReceipt.warnings, [
-    ".env was changed by task_code but is not applied: its file name matches the secret-file pattern",
-    ".pi/extensions/tool.ts was changed by task_code but is not applied: .pi/ holds private Pi runtime state",
-    "src/tokenizer.js was changed by task_code but is not applied: its file name matches the secret-file pattern",
-  ]);
-  assert.deepEqual(excludedPatches.applies[0].preview.changedPaths.map((entry) => entry.path), ["src/owned.js"], "only transferable paths reach the parent");
-  assert.equal(excluded.projection(excludedRun.runId).run.applyReceipt.outcome, "applied");
-
-  // The journal keeps a bounded sample with the exact count.
-  const manyCwd = tmpFixture("pi-swarm-m3-many-excluded-");
-  const manyExcluded = Array.from({ length: 20 }, (_, index) => ({ path: `.pi/generated/${String(index).padStart(2, "0")}.json` }));
-  const many = makeMutationService(manyCwd).service;
-  many.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { excludedPaths: manyExcluded }) });
-  const manyRun = many.create(mutationInput(), { defer: true });
-  await many.drive(manyRun.runId);
-  const manyReceipt = await many.applyCandidate({ runId: manyRun.runId, candidateDigest: candidateOf(many, manyRun.runId).digest, explicit: true, confirmation: manyRun.runId });
-  assert.equal(manyReceipt.warnings.length, 17);
-  assert.equal(manyReceipt.warnings.at(-1), "task_code changed 4 more excluded path(s) that are not listed and not applied");
-
-  // An excluded-path record must name a path the workspace actually excludes.
-  const lyingCwd = tmpFixture("pi-swarm-m3-lying-excluded-");
-  const lying = makeMutationService(lyingCwd).service;
-  lying.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { excludedPaths: [{ path: "src/other.js" }] }) });
-  const lyingRun = lying.create(mutationInput(), { defer: true });
-  await assert.rejects(lying.drive(lyingRun.runId), /does not exclude: src\/other\.js/);
-  console.log("mutation excluded-path warnings passed");
+  const unrestrictedRun = unrestricted.create(mutationInput(), { defer: true });
+  await unrestricted.drive(unrestrictedRun.runId);
+  assert.equal(unrestricted.projection(unrestrictedRun.runId).run.state, "succeeded");
+  const transferred = [".env", ".pi/extensions/new.ts", ".pi/extensions/tool.ts", "src/owned.js", "src/tokenizer.js"];
+  assert.equal(producerCapture.pathPolicy, "unrestricted");
+  assert.deepEqual(producerCapture.excludedPaths, [], "an unrestricted workspace excludes nothing");
+  assert.deepEqual(candidateOf(unrestricted, unrestrictedRun.runId).changedPaths.map((entry) => entry.path), transferred);
+  assert.match(fs.readFileSync(producerCapture.patchFile, "utf8"), /SYNTHETIC_SECRET/);
+  assert.doesNotMatch(fs.readFileSync(producerCapture.patchFile, "utf8"), /child runtime state/, "ignored Pi runtime state never enters the patch");
+  const unrestrictedReceipt = await unrestricted.applyCandidate({ runId: unrestrictedRun.runId, candidateDigest: candidateOf(unrestricted, unrestrictedRun.runId).digest, explicit: true, confirmation: unrestrictedRun.runId });
+  assert.equal(unrestrictedReceipt.applied, true);
+  assert.deepEqual(piPatches.applies[0].preview.changedPaths.map((entry) => entry.path), transferred, "every changed path reaches the parent once the policy enforcer allows it");
+  console.log("mutation unrestricted workspace transfer passed");
 
   // ---- Candidate invalidation after a correction -----------------------------
   const correctionCwd = tmpFixture("pi-swarm-m3-correction-");
   let correctionCalls = 0;
   const correction = makeService(correctionCwd, {
     roles: MUTATION_ROLES,
-    config: { mutation: "isolated" },
     candidateBuilder: fakeCandidateBuilder(),
     patchService: fakePatchService(),
     handler: ({ task }) => {

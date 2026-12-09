@@ -21,7 +21,7 @@ const jiti = (jitiModule.createJiti || jitiModule)(extensionFile, {
 });
 const extension = jiti.import(extensionFile);
 
-async function sidecar(roleId, settings = {}) {
+async function sidecar(roleId, settings = {}, env = {}) {
   const role = structuredClone(DEFAULT_ROLE_CONTRACTS.find(role => role.roleId === roleId));
   role.settings = { ...role.settings, ...settings };
   const mod = await extension;
@@ -29,11 +29,15 @@ async function sidecar(roleId, settings = {}) {
     PI_ROLE_SIDECAR: "1", PI_SUBAGENT_PARENT_ID: "boundary-fixture",
     PI_ROLE_EXPECTED_MODEL: "fixture/parent", PI_ROLE_EXPECTED_THINKING_LEVEL: "high",
     PI_ROLE_CONTRACT_B64: Buffer.from(JSON.stringify(role)).toString("base64url"),
+    PI_ROLE_WORKSPACE_PATH_POLICY: undefined,
+    ...env,
   };
   const saved = Object.fromEntries(Object.keys(environment).map(key => [key, process.env[key]]));
   const tools = new Map(), hooks = new Map();
   try {
-    Object.assign(process.env, environment);
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     (mod.default || mod)({ registerTool: tool => tools.set(tool.name, tool), on: (event, handler) => hooks.set(event, handler) });
   } finally {
     for (const [key, value] of Object.entries(saved)) {
@@ -75,6 +79,26 @@ test("task reads check lexical and canonical ownership, including private target
     fs.symlinkSync("../other/outside.txt", path.join(cwd, ".pi/private.txt"));
     assert.equal((await intake.hooks.get("tool_call")({ toolName: "read", toolCallId: "retargeted", input: { path: ".pi/private.txt" } }, { cwd }))?.block, true, "retargeting an exact private grant cannot widen it");
   } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+});
+
+test("an unrestricted isolated workspace opens .pi/ source to file tools but never .git", async () => {
+  const cwd = tmpFixture("pi-sidecar-path-policy-");
+  try {
+    for (const dir of [".pi/extensions", ".git", "src"]) fs.mkdirSync(path.join(cwd, dir), { recursive: true });
+    for (const file of [".pi/extensions/tool.ts", ".git/config", "src/owned.js"]) fs.writeFileSync(path.join(cwd, file), "synthetic path policy fixture\n");
+    let id = 0;
+    const check = (hooks, toolName, input) => hooks.get("tool_call")({ toolName, toolCallId: `policy-${++id}`, input }, { cwd });
+    const unrestricted = (await sidecar("coder", {}, { PI_ROLE_WORKSPACE_PATH_POLICY: "unrestricted" })).hooks;
+    for (const [tool, input] of [["read", { path: ".pi/extensions/tool.ts" }], ["edit", { path: ".pi/extensions/tool.ts", edits: [] }], ["write", { path: ".pi/extensions/new.ts", content: "new" }], ["ls", { path: ".pi" }]]) {
+      assert.equal(await check(unrestricted, tool, input), undefined, `unrestricted ${tool} reaches checkout .pi/ source`);
+    }
+    for (const file of [".git/config", "src/../.git/config"]) assert.equal((await check(unrestricted, "read", { path: file }))?.block, true, "Git state stays private");
+    const protectedHooks = (await sidecar("coder")).hooks;
+    assert.equal((await check(protectedHooks, "read", { path: ".pi/extensions/tool.ts" }))?.block, true, "a protected workspace keeps .pi/ private");
+    assert.equal(await check(protectedHooks, "read", { path: "src/owned.js" }), undefined);
+    await assert.rejects(sidecar("reviewer", {}, { PI_ROLE_WORKSPACE_PATH_POLICY: "unrestricted" }), /only in an isolated workspace/, "a shared-readonly child works in the parent tree, whose .pi/ is private");
+    await assert.rejects(sidecar("coder", {}, { PI_ROLE_WORKSPACE_PATH_POLICY: "anything" }), /unknown workspace path policy/);
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });
 
 test("SDK read normalization cannot substitute an unauthorized target after approval", async t => {

@@ -65,7 +65,7 @@ function fakeSubagents() {
   const adapter = new SwarmAdapter({
     enabled: true,
     cwd,
-    config: { enabled: true, mutation: "read-only", limits: { maxConcurrentAttempts: 1, wallClockMs: 60_000 } },
+    config: { enabled: true, limits: { maxConcurrentAttempts: 1, wallClockMs: 60_000 } },
     subagents,
     roleRegistry: roleRegistry(),
     publish: (runId) => published.push(runId),

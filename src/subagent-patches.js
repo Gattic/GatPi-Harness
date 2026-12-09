@@ -5,7 +5,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const { repositoryRoot, repositoryFingerprint, sameFingerprint, assertSafeRelative, pathForbidden } = require("./subagent-workspaces");
+const { repositoryRoot, repositoryFingerprint, sameFingerprint, assertSafeRelative, assertPathPolicy, pathForbidden } = require("./subagent-workspaces");
 const { acquireManagedWorker } = require("./resource-guard");
 
 function sha256(value) { return crypto.createHash("sha256").update(value).digest("hex"); }
@@ -83,19 +83,28 @@ function restoreBackups(root, backups) {
 }
 
 class SubagentPatchService {
-  constructor({ cwd = process.cwd(), dir, maxPatchBytes = 16 * 1024 * 1024 } = {}) {
+  /**
+   * The path policy is the caller's transfer authority, never the capture's: an
+   * ordinary subagent transfer stays protected, and only the swarm, whose apply
+   * puts every changed path to the policy enforcer first, transfers unrestricted.
+   */
+  constructor({ cwd = process.cwd(), dir, maxPatchBytes = 16 * 1024 * 1024, pathPolicy = "protected" } = {}) {
     this.cwd = path.resolve(cwd);
     this.root = repositoryRoot(this.cwd);
     if (!this.root) throw error("SUBAGENT_PATCH_GIT_REQUIRED", "subagent patch transfer requires a Git repository");
     this.dir = dir ? path.resolve(dir) : path.join(this.root, ".pi", "subagents", "patches");
     this.maxPatchBytes = maxPatchBytes;
+    this.pathPolicy = assertPathPolicy(pathPolicy);
   }
+  fingerprint() { return repositoryFingerprint(this.root, { pathPolicy: this.pathPolicy }); }
   validateCapture(capture = {}) {
     const changedPaths = Array.isArray(capture.changedPaths) ? capture.changedPaths : [];
     for (const entry of changedPaths) {
       const safe = assertSafeRelative(typeof entry === "string" ? entry : entry?.path, "SUBAGENT_PATCH_PATH_ESCAPE");
-      if (pathForbidden(safe)) throw error("SUBAGENT_PATCH_FORBIDDEN_PATH", `subagent patch contains forbidden path: ${safe}`);
+      if (pathForbidden(safe, this.pathPolicy)) throw error("SUBAGENT_PATCH_FORBIDDEN_PATH", `subagent patch contains forbidden path: ${safe}`);
     }
+    // A capture's tree fingerprint follows the path policy its workspace used.
+    if (capture.pathPolicy !== this.pathPolicy) throw error("SUBAGENT_PATCH_PATH_POLICY", `subagent patch was captured under path policy ${capture.pathPolicy}; this transfer applies ${this.pathPolicy} patches only`);
     if (path.resolve(capture.parentRoot || "") !== this.root) throw error("SUBAGENT_PATCH_WRONG_PARENT", "subagent patch belongs to a different parent repository");
     if (!capture.patchFile) throw error("SUBAGENT_PATCH_MISSING", "subagent patch file is missing");
     let openedPatch;
@@ -106,7 +115,7 @@ class SubagentPatchService {
     const patch = openedPatch.value;
     if (sha256(patch) !== capture.patchHash) throw error("SUBAGENT_PATCH_HASH_MISMATCH", "subagent patch hash does not match captured metadata");
     if (stat.size !== Number(capture.patchBytes)) throw error("SUBAGENT_PATCH_SIZE_MISMATCH", "subagent patch size does not match captured metadata");
-    const current = repositoryFingerprint(this.root);
+    const current = this.fingerprint();
     if (current.head !== capture.parentRevision || !sameFingerprint(current, capture.parentStatusFingerprint)) throw error("SUBAGENT_PATCH_STALE_PARENT", "parent repository changed since the role workspace was acquired", { expected: capture.parentStatusFingerprint, actual: current });
     if (capture.schemaVersion !== 2 || !/^[a-f0-9]{64}$/.test(capture.candidateFileHash || "")) throw error("SUBAGENT_PATCH_CANDIDATE_UNBOUND", "capture lacks an exact transferable-tree fingerprint; create a fresh proposal");
     if (current.truncated) throw error("SUBAGENT_PATCH_FINGERPRINT_INCOMPLETE", "parent fingerprint is incomplete");
@@ -119,6 +128,7 @@ class SubagentPatchService {
     const preview = {
       schemaVersion: 2,
       candidateFileHash: capture.candidateFileHash,
+      pathPolicy: capture.pathPolicy,
       id,
       status: "ready",
       explicitApplyRequired: true,
@@ -143,6 +153,7 @@ class SubagentPatchService {
     const capture = {
       schemaVersion: preview.schemaVersion,
       candidateFileHash: preview.candidateFileHash,
+      pathPolicy: preview.pathPolicy,
       subagentId: preview.subagentId,
       parentRoot: preview.parentRoot,
       parentRevision: preview.parentRevision,
@@ -183,20 +194,20 @@ class SubagentPatchService {
       writePrivateJson(journalFile, journal);
       let appliedSnapshots;
       try {
-        if (!sameFingerprint(repositoryFingerprint(this.root), validated.current) || indexDigest(this.root) !== indexBefore) throw error("SUBAGENT_PATCH_STALE_PARENT", "parent changed while preparing application");
+        if (!sameFingerprint(this.fingerprint(), validated.current) || indexDigest(this.root) !== indexBefore) throw error("SUBAGENT_PATCH_STALE_PARENT", "parent changed while preparing application");
         if (validated.patch.length) git(this.root, ["apply", "--binary", "-"], { input: validated.patch });
         appliedSnapshots = validated.changedPaths.map(relative => snapshotDigest(backupPath(this.root, relative, snapshotLimit)));
-        const candidate = repositoryFingerprint(this.root);
+        const candidate = this.fingerprint();
         if (candidate.truncated || candidate.treeHash !== preview.candidateFileHash || candidate.head !== validated.current.head || indexDigest(this.root) !== indexBefore) throw error("SUBAGENT_PATCH_CANDIDATE_CHANGED", "applied tree does not match the captured candidate");
         const verification = typeof verify === "function" ? await verify({ cwd: this.root, changedPaths: validated.changedPaths, preview }) : { status: "unchecked", evidence: [] };
         if (!verification || verification.status !== "passed") throw error("SUBAGENT_PATCH_VERIFICATION_FAILED", "applied subagent patch did not pass required verification", verification);
-        if (!sameFingerprint(repositoryFingerprint(this.root), candidate) || indexDigest(this.root) !== indexBefore) throw error("SUBAGENT_PATCH_CANDIDATE_CHANGED", "parent changed during application verification");
+        if (!sameFingerprint(this.fingerprint(), candidate) || indexDigest(this.root) !== indexBefore) throw error("SUBAGENT_PATCH_CANDIDATE_CHANGED", "parent changed during application verification");
         const result = { applied: true, appliedAt: nowIso(), previewId: preview.id, patchHash: preview.patchHash, changedPaths: validated.changedPaths, verification, recoveryFile };
         writePrivateJson(journalFile, { ...journal, status: "applied" });
         writePrivateJson(path.join(this.dir, `${preview.id}.applied.json`), result);
         return result;
       } catch (failure) {
-        const conflicts = [], globalDrift = repositoryFingerprint(this.root).head !== validated.current.head || indexDigest(this.root) !== indexBefore;
+        const conflicts = [], globalDrift = this.fingerprint().head !== validated.current.head || indexDigest(this.root) !== indexBefore;
         for (let index = 0; index < backups.length; index++) {
           const backup = backups[index];
           try {

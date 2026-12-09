@@ -49,6 +49,7 @@ const savedInferenceEnv = Object.fromEntries(inferenceEnvNames.map((name) => [na
 for (const name of inferenceEnvNames) delete process.env[name];
 let launch;
 let ephemeralLaunch;
+let unrestrictedLaunch;
 try {
   launch = runner.rpcArgs({
     id: "sub_sidecar",
@@ -59,6 +60,7 @@ try {
     budget: reviewer.budget,
   }, { cwd: process.cwd(), model: { provider: "provider", id: "parent" }, thinkingLevel: "high" });
   ephemeralLaunch = runner.rpcArgs({ id: "sub_intake_ephemeral", role: reviewer.roleId, roleContract: reviewer, systemPrompt: reviewer.systemPrompt, toolPolicy: reviewer.toolPolicy, budget: reviewer.budget }, { cwd: process.cwd(), model: { provider: "provider", id: "parent" }, thinkingLevel: "high", rpc: { noSession: true } });
+  unrestrictedLaunch = runner.rpcArgs({ id: "sub_unrestricted", role: reviewer.roleId, roleContract: reviewer, systemPrompt: reviewer.systemPrompt, toolPolicy: reviewer.toolPolicy, budget: reviewer.budget, workspacePathPolicy: "unrestricted" }, { cwd: process.cwd(), model: { provider: "provider", id: "parent" }, thinkingLevel: "high" });
 } finally {
   for (const name of inferenceEnvNames) {
     if (savedInferenceEnv[name] === undefined) delete process.env[name];
@@ -73,6 +75,8 @@ assert.equal(launch.env.PI_ROLE_SIDECAR, "1");
 assert.equal(JSON.parse(Buffer.from(launch.env.PI_ROLE_CONTRACT_B64, "base64url").toString("utf8")).roleId, "reviewer");
 assert.equal(launch.env.PI_ROLE_EXPECTED_MODEL, DEFAULT_DELEGATE_MODEL);
 assert.equal(launch.env.PI_ROLE_EXPECTED_THINKING_LEVEL, "high");
+assert.equal(launch.env.PI_ROLE_WORKSPACE_PATH_POLICY, "protected", "a child's file tools keep .pi/ private unless its record is unrestricted");
+assert.equal(unrestrictedLaunch.env.PI_ROLE_WORKSPACE_PATH_POLICY, "unrestricted", "an unrestricted record's path policy reaches the child sidecar");
 assert.equal(launch.provenance.selectedModel, DEFAULT_DELEGATE_MODEL);
 assert.equal(launch.provenance.fallbackModel, "provider/parent");
 assert.equal(launch.provenance.selectedThinkingLevel, "high");

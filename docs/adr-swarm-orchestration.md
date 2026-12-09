@@ -42,13 +42,24 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    `swarm_inbox`/`swarm_post`/`swarm_yield` before `createSubagent`, so the stored tool policy, the
    child `--tools` allowlist and the sidecar's own policy gate stay one source of truth. A swarm-bound
    sidecar refuses to start when its contract does not allow the channel tools.
-6. **Read-only is the default; mutation is opt-in twice and fail-closed.** A mutation run requires
-   `PI_SWARM_MUTATION=isolated` and an explicit `mutation: "isolated"` run input, an approved plan,
-   an applied parent roadmap plan, isolated proposed-patch roles and an independent isolated-only
-   verifier. Tasks declare no path whitelist: a producer may change any repository file, and two
-   producers may not change the same path. A change to a `.git/`, `.pi/` or secret-named path is
-   left out of the producer's patch; the patch artifact records it (a sample of 16 and the exact
-   count), and `/swarm apply` reports each one as a warning. The parent stays
+6. **Editing is the default; the policy enforcer is the write authority; mutation stays
+   fail-closed.** An editing run is selected per run by the `mutation: "isolated"` run input, with
+   no environment opt-in, and requires an approved plan, an applied parent roadmap plan, isolated
+   proposed-patch roles and an independent isolated-only verifier. A run that does not select
+   editing is read-only and refuses every mutation-capable member. Tasks declare no path
+   whitelist: a producer may change any repository file, and two producers may not change the
+   same path. Every swarm workspace (producer, candidate and verifier) uses the `unrestricted`
+   path policy, so `.pi/` source and secret-named files are seeded, captured and applied like any
+   other path, and the member's role sidecar lets its file tools reach `.pi/` inside that isolated
+   checkout (never `.git`). A shared-readonly member has no workspace and works in the parent
+   tree, so it stays `protected`. Ordinary subagent workspaces and transfers stay `protected`
+   and still leave those paths out. The transfer's path policy belongs to its caller: the swarm adapter's patch service
+   is unrestricted, the subagent service's is protected, and either refuses a capture taken under
+   the other policy. Git's own path rules still apply: Git never stages or applies a `.git` path,
+   and a workspace's `.git` is a file, so no workspace patch can change Git metadata. Pi runtime
+   state stays out because the harness ignores the children of `.pi/` (`.pi/*`) in the shared
+   `info/exclude`, which still lets a repository's `.gitignore` re-include tracked `.pi/` source
+   such as a new extension file. The parent stays
    unchanged until a separate explicit `/swarm apply <run-id> <candidate-digest>` confirmation. Apply
    first puts every changed path to the policy enforcer as a write to the parent, with the same
    project policy, approval store and shared mode as a session's own write tool call; any refusal
@@ -89,12 +100,16 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     collaboration beyond that handoff. A dependent with no registered prerequisite evidence is
     told so explicitly. The published run view forwards each attempt's `inputArtifactIds`, and
     Fleet flags a dependent attempt that received none (`⚠ no prerequisite evidence`).
-12. **The default `/swarm <task>` run is an analysis run.** Its members cannot change files, so
-    the lead submits a bounded `roadmapPlan` and the worker checks it against the repository
-    and turns it into file-level change steps (`task_refine`). Neither task asks for execution
-    or a board post the runtime does not require; the operator is pointed at
-    `/swarm mutation <task>` to implement changes. Artifact bodies, including the plan, are
-    readable through `/swarm artifacts` and `swarm_orchestrate artifacts` with `includeBodies`.
+12. **The default `/swarm <task>` run edits files; `/swarm readonly <task>` is the analysis run.**
+    The default run has a `coder` that changes whichever repository files the task needs in its
+    isolated workspace and a `patch-reviewer` that verifies the one candidate; the parent changes
+    only through `/swarm apply`. There is no `mutation` subcommand. A readonly run's members cannot
+    change files, so the lead submits a bounded `roadmapPlan` and the worker checks it against the
+    repository and turns it into file-level change steps (`task_refine`). Neither readonly task
+    asks for execution or a board post the runtime does not require; the operator is pointed at
+    `/swarm <task>` to implement changes. Artifact bodies, including the plan, are readable
+    through `/swarm artifacts` and `swarm_orchestrate artifacts` with `includeBodies`. The
+    published run view carries the candidate digest `/swarm apply` needs and whether it applied.
 
 ## Source mapping
 
@@ -118,14 +133,15 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 
 - `boundary.swarms` uses the adapter's operation names rather than the illustrative `boundary.swarms`
   method list; behavior and validation are equivalent.
-- Apply is operator-only (`/swarm apply`); it is never a model-callable tool. Mutation creation is
-  also operator-only (`/swarm mutation <task>`); models can inspect the candidate but
-  cannot create or apply it.
+- Apply is operator-only (`/swarm apply`); it is never a model-callable tool. Run creation is
+  also operator-only (`/swarm <task>`, `/swarm readonly <task>`); models can inspect the candidate
+  but cannot create or apply it.
 - Mutation tasks must be independent in this release: a producer task with dependencies is refused
   because dependent candidate materialization is not released.
-- `/swarm <task>` creates a bounded default researcher+worker analysis run (decision 12) because a
-  coordinator role is `handler-only` and cannot launch as a sidecar. Operators can create custom
-  runs through the service and typed plan/assign operations.
+- `/swarm <task>` creates a bounded coder+verifier editing run and `/swarm readonly <task>` a
+  researcher+worker analysis run (decision 12), because a coordinator role is `handler-only` and
+  cannot launch as a sidecar. Operators can create custom runs through the service and typed
+  plan/assign operations.
 - A partial integration config no longer yields partial run limits: constructor limits are merged over
   the full default set, so scheduler budget arithmetic can never produce `NaN`.
 - `SUBAGENT_BRANCH_METADATA_FIELDS` gained six `swarm*` lineage fields so recovery can find attempts
@@ -145,19 +161,26 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 `tests/swarm-runtime-controls.test.js`, `tests/swarm-subagent-executor.test.js` (fake adapter plus
 offline real-RPC end-to-end through `SubagentService`), `tests/swarm-mutation.test.js` (admission,
 unrestricted and same-path patches, candidate verification, policy-enforcer apply authority,
-correction invalidation, stale/rollback apply and negative controls), `tests/swarm-candidate.test.js` (real isolated workspace composite build over a
-dirty baseline with rollback) and `tests/swarm-adapter.test.js` pass.
+correction invalidation, stale/rollback apply, a real unrestricted producer whose `.pi/` and
+secret-named edits reach apply and negative controls), `tests/swarm-candidate.test.js` (real isolated
+workspace composite build over a dirty baseline with rollback, carrying `.pi/` and secret-named
+paths that a protected transfer refuses) and `tests/swarm-adapter.test.js` pass.
+`tests/subagent-workspaces.test.js` and `tests/subagent-patch-transfer.test.js` cover the path
+policies: protected exclusion, unrestricted seeding and capture, the `.pi/*` exclude migration,
+seed and transfer policy mismatches, and the subagent service leasing the requested policy.
 Dependency handoff is covered by `tests/swarm-scheduler.test.js` (newest current prerequisite
 packet selected), `tests/swarm-runtime.test.js` (a prerequisite that posts nothing still hands its
 plan to the dependent through the packet and `swarm_inbox`; attempts record `inputArtifactIds`;
 `not-run` leaves artifacts `unverified`; bodies only on request), `tests/swarm-reducer.test.js`
 (verdict-only validation) and `tests/swarm-subagent-executor.test.js` (plan and findings kept in
 the packet and rendered into the dependent's task text, bounded).
-`tests/swarm-extension-source.test.js` pins the operator-created read-only run to declare the
-`evidence_packet` its tasks must register, to ask the lead for a `roadmapPlan` and the worker for
-checked change steps rather than execution and pins the published run view to forward the settlement's
-`unverified` detail, so a run cannot settle `succeeded` with an empty board and a failed run names
-its missing evidence.
+`tests/swarm-extension-source.test.js` pins the default `/swarm <task>` run to the isolated
+coder+verifier editing shape with its `proposed_patch` and `verification_receipt` declarations,
+pins `/swarm readonly <task>` to declare the `evidence_packet` its tasks must register, to ask the
+lead for a `roadmapPlan` and the worker for checked change steps rather than execution, and pins
+the published run view to forward the settlement's `unverified` detail and the candidate digest and
+apply state, so a run cannot settle `succeeded` with an empty board, a failed run names its missing
+evidence and an editing run names the candidate to apply.
 `node scripts/check-types.mjs` passes, and the extension import policy accepts the two child-channel
 surfaces.
 

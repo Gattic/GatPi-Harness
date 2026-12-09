@@ -20,15 +20,12 @@ const {
   DEFAULT_SWARM_LIMITS,
 } = require("../src/swarm-contracts");
 
-// Admission is off unless explicitly enabled, and mutation defaults to read-only.
+// Admission is off unless explicitly enabled.
 const defaults = resolveSwarmConfig({});
 assert.equal(defaults.enabled, false, "swarm admission defaults to off");
-assert.equal(defaults.mutation, "read-only", "swarm mutation defaults to read-only");
 assert.equal(defaults.limits.maxMembers, DEFAULT_SWARM_LIMITS.maxMembers);
 assert.equal(resolveSwarmConfig({ PI_SWARM_ENABLED: "1" }).enabled, true);
 assert.equal(resolveSwarmConfig({ PI_SWARM_ENABLED: "true" }).enabled, false, "only an explicit 1 enables admission");
-assert.equal(resolveSwarmConfig({ PI_SWARM_MUTATION: "isolated" }).mutation, "isolated");
-assert.equal(resolveSwarmConfig({ PI_SWARM_MUTATION: "anything" }).mutation, "read-only");
 assert.throws(() => resolveSwarmConfig({ PI_SWARM_MAX_MEMBERS: "99" }), /PI_SWARM_MAX_MEMBERS must be an integer/);
 assert.throws(() => resolveSwarmConfig({ PI_SWARM_CONCURRENCY: "abc" }), /must be a number/);
 

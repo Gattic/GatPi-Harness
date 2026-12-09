@@ -9,7 +9,7 @@ Topology schema v3 can fan out multiple read-only subagents and join them with e
 - Durable subagent record: `.pi/subagents/records/<id>.json` (`0600`)
 - Durable result envelope: `.pi/subagents/results/<id>.json` (`0600`)
 - Child RPC session directory: `.pi/subagents/rpc-sessions/<id>/` (`0700`; files hardened after completion/failure)
-- Isolated mutation workspace: `.pi/subagents/workspaces/<id>/` (`0700`) with a detached tree, lease metadata, bounded binary patch, path hashes, and recovery capture
+- Isolated mutation workspace: `.pi/subagents/workspaces/<id>/` (`0700`) with a detached tree, lease metadata, bounded binary patch, path hashes, and recovery capture. A subagent workspace is `protected`: it never seeds or transfers `.git/`, `.pi/` or secret-named paths, and capture records such changes in `excludedPaths`. Only the swarm executor leases `unrestricted` workspaces (`workspacePathPolicy`, not settable through `create_subagent`), and only the swarm's patch service applies their captures, after the policy enforcer allows every changed path; the subagent patch service refuses them. `unrestricted` requires an isolated workspace, because a shared-readonly child works in the parent tree; the launcher passes the policy to the role sidecar (`PI_ROLE_WORKSPACE_PATH_POLICY`), whose file tools then reach `.pi/` in the isolated checkout but never `.git`.
 - Patch preview/apply metadata: `.pi/subagents/patches/` (`0700`; metadata only, no transcript)
 - Child trajectory: a normal `multi-agent` session branch created by `SessionBranchManager.createBranch()`
 - Branch provenance: stored in the child branch `metadata` and initial snapshot `contextState.subagent`

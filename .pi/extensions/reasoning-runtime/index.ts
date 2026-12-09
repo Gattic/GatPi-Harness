@@ -733,6 +733,10 @@ function swarmRunView(swarms: any, runId: string) {
     blockedReason: run.blockedReason || null,
     unverified: (run.unverified || []).slice(0, 32).map((entry: any) => ({ taskId: String(entry?.taskId || ""), reason: String(entry?.reason || "") })),
     mutation: run.mutation || "read-only",
+    // An editing run changes this tree only through an explicit /swarm apply, so the
+    // view names the candidate digest that apply needs and whether it already ran.
+    candidate: run.candidate ? { digest: run.candidate.digest, changedPathCount: (run.candidate.changedPaths || []).length, verified: run.candidate.verified === true, invalidated: run.candidate.invalidated === true } : null,
+    applied: run.applied === true,
     createdAt: run.createdAt || null,
     settledAt: run.settledAt || null,
     deadlineAt: run.deadlineAt || null,
@@ -760,7 +764,7 @@ function swarmServiceDescriptor() {
     enabled: true,
     autoRouter: "off",
     capabilities: { create: "operator-command", drive: true, post: true, assign: true, plan: true, pause: "operator-confirmed", resume: "operator-confirmed", cancel: "operator-confirmed", message: "operator-command", control: "operator-confirmed", controlVersion: "1", receipts: true, reconcile: true, export: true, mutationApply: "operator-command", remotePlacement: false },
-    note: "Swarm control is operator-only, confirmation-bound and receipt-backed; mutation apply remains an explicit operator command and remote placement is out of scope.",
+    note: "Swarm control is operator-only, confirmation-bound and receipt-backed; runs edit in isolated workspaces by default, applying a candidate remains an explicit operator command and remote placement is out of scope.",
   };
 }
 function swarmRunIdFor(swarms: any, requested?: string) {
@@ -2457,47 +2461,24 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("swarm", {
-    description: "Start or inspect a durable swarm run: /swarm <task> | mutation <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]",
+    description: "Start or inspect a durable swarm run: /swarm <task> (edits files) | readonly <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]",
     handler: async (args: any, ctx: any) => {
       if (!runtime) return ctx.ui.notify("Reasoning runtime is not initialized", "warning");
       const swarms = swarmAdapter();
       if (!swarms?.enabled) return ctx.ui.notify("Swarm runtime is disabled: set integration config swarm.enabled (PI_SWARM_ENABLED=1).", "warning");
       const tokens = String(args || "").trim().split(/\s+/).filter(Boolean);
       const verb = (tokens[0] || "").toLowerCase();
-      const operations = new Set(["status", "board", "members", "graph", "message", "pause", "resume", "cancel", "artifacts", "recover", "export", "doctor", "create", "mutation", "candidate", "apply"]);
+      const operations = new Set(["status", "board", "members", "graph", "message", "pause", "resume", "cancel", "artifacts", "recover", "export", "doctor", "create", "readonly", "candidate", "apply"]);
       const operation = operations.has(verb) ? verb : "create";
       const rest = String(args || "").trim();
       const remainder = operation === "create" ? rest.replace(/^create\s+/i, "").trim() : tokens.slice(1).join(" ").trim();
       try {
         if (operation === "create") {
-          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates a read-only researcher+worker analysis run (no files change; use /swarm mutation <task> to implement changes) and starts orchestration through the subagent runtime.", "warning");
+          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates an editing coder+verifier run: the coder changes whichever repository files the task needs in an isolated Git workspace, and /swarm apply writes the verified candidate to this tree once the policy enforcer allows every changed path. Use /swarm readonly <task> for an analysis run that changes no files.", "warning");
           const context = swarmContextFor(ctx);
           const projection = swarms.create({
             task: remainder,
             title: remainder.slice(0, 120),
-            parentSessionId: context.parentSessionId,
-            parentBranchId: context.parentBranchId,
-            // Members of a read-only run cannot change files, so the worker checks
-            // and details the lead's plan rather than claiming to execute it. The
-            // runtime hands the lead's registered plan to the worker as input.
-            members: [
-              { handle: "lead", roleId: "researcher", brief: "Analyze the run scope and submit a bounded execution plan as roadmapPlan with supporting evidence; the runtime hands it to @worker." },
-              { handle: "worker", roleId: "worker", brief: "Check the lead's plan, delivered as your task input, against the repository and register concrete, evidence-backed change steps." },
-            ],
-            tasks: [
-              { taskId: "task_plan", ownerHandle: "lead", scope: `Analyze this scope and submit a bounded execution plan as roadmapPlan with supporting evidence: ${remainder}`, acceptanceCriteria: ["A bounded roadmapPlan is registered in the role submission", "Plan steps cite repository evidence"], expectedArtifacts: ["evidence_packet"] },
-              { taskId: "task_refine", ownerHandle: "worker", dependencies: ["task_plan"], scope: `Check the plan delivered from task_plan against the repository and turn each milestone into concrete, file-level change steps (read-only: no files change in this run): ${remainder}`, acceptanceCriteria: ["Each plan milestone is checked against cited repository evidence", "Concrete change steps are registered in the role submission"], expectedArtifacts: ["evidence_packet"] },
-            ],
-          }, context);
-          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted a read-only analysis run: members cannot change files, and the result is a checked plan (/swarm artifacts ${projection.runId}). Use /swarm mutation <task> to implement changes. Inspect with /swarm status ${projection.runId} or /swarm board ${projection.runId}.`, "info");
-        }
-        if (operation === "mutation") {
-          const mutationTask = rest.replace(/^mutation\b/i, "").trim();
-          if (!mutationTask) return ctx.ui.notify("Usage: /swarm mutation <task> — creates an isolated coder+verifier run with an explicitly approved plan and roadmap gate. The coder may change any repository file; the policy enforcer decides which changed paths /swarm apply may write.", "warning");
-          const context = swarmContextFor(ctx);
-          const projection = swarms.create({
-            task: mutationTask,
-            title: mutationTask.slice(0, 120),
             mutation: "isolated",
             planApproved: true,
             bindRoadmap: true,
@@ -2508,11 +2489,34 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
               { handle: "verifier", roleId: "patch-reviewer", brief: "Independently inspect and verify the one integrated candidate against its exact digest." },
             ],
             tasks: [
-              { taskId: "task_code", ownerHandle: "coder", scope: mutationTask, acceptanceCriteria: ["An immutable proposed patch is captured", "Checks actually run are reported"], expectedArtifacts: ["proposed_patch"] },
-              { taskId: "task_verify", ownerHandle: "verifier", scope: `Independently verify the integrated candidate for: ${mutationTask}`, acceptanceCriteria: ["The exact candidate digest is inspected", "A passed or failed verdict with checks is reported"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_code"] },
+              { taskId: "task_code", ownerHandle: "coder", scope: remainder, acceptanceCriteria: ["An immutable proposed patch is captured", "Checks actually run are reported"], expectedArtifacts: ["proposed_patch"] },
+              { taskId: "task_verify", ownerHandle: "verifier", scope: `Independently verify the integrated candidate for: ${remainder}`, acceptanceCriteria: ["The exact candidate digest is inspected", "A passed or failed verdict with checks is reported"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_code"] },
             ],
           }, context);
-          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted isolated mutation run. The parent stays unchanged until /swarm apply ${projection.runId} <candidate-digest>.`, "info");
+          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted an editing run. This tree stays unchanged until /swarm apply ${projection.runId} <candidate-digest>; /swarm candidate ${projection.runId} shows the digest once the verifier has checked it.`, "info");
+        }
+        if (operation === "readonly") {
+          const readOnlyTask = rest.replace(/^readonly\b/i, "").trim();
+          if (!readOnlyTask) return ctx.ui.notify("Usage: /swarm readonly <task> — creates a researcher+worker analysis run whose members cannot change files; the result is a checked plan. Use /swarm <task> to implement changes.", "warning");
+          const context = swarmContextFor(ctx);
+          const projection = swarms.create({
+            task: readOnlyTask,
+            title: readOnlyTask.slice(0, 120),
+            parentSessionId: context.parentSessionId,
+            parentBranchId: context.parentBranchId,
+            // Members of a read-only run cannot change files, so the worker checks
+            // and details the lead's plan rather than claiming to execute it. The
+            // runtime hands the lead's registered plan to the worker as input.
+            members: [
+              { handle: "lead", roleId: "researcher", brief: "Analyze the run scope and submit a bounded execution plan as roadmapPlan with supporting evidence; the runtime hands it to @worker." },
+              { handle: "worker", roleId: "worker", brief: "Check the lead's plan, delivered as your task input, against the repository and register concrete, evidence-backed change steps." },
+            ],
+            tasks: [
+              { taskId: "task_plan", ownerHandle: "lead", scope: `Analyze this scope and submit a bounded execution plan as roadmapPlan with supporting evidence: ${readOnlyTask}`, acceptanceCriteria: ["A bounded roadmapPlan is registered in the role submission", "Plan steps cite repository evidence"], expectedArtifacts: ["evidence_packet"] },
+              { taskId: "task_refine", ownerHandle: "worker", dependencies: ["task_plan"], scope: `Check the plan delivered from task_plan against the repository and turn each milestone into concrete, file-level change steps (read-only: no files change in this run): ${readOnlyTask}`, acceptanceCriteria: ["Each plan milestone is checked against cited repository evidence", "Concrete change steps are registered in the role submission"], expectedArtifacts: ["evidence_packet"] },
+            ],
+          }, context);
+          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted a read-only analysis run: members cannot change files, and the result is a checked plan (/swarm artifacts ${projection.runId}). Use /swarm <task> to implement changes. Inspect with /swarm status ${projection.runId} or /swarm board ${projection.runId}.`, "info");
         }
         if (operation === "doctor") return ctx.ui.notify(JSON.stringify({ ...swarmServiceDescriptor(), enabled: swarms.enabled, runs: swarms.list({ limit: 5 }).map((projection: any) => swarmRunView(swarms, projection.runId)) }, null, 2), "info");
         if (operation === "candidate") {
@@ -2528,8 +2532,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
           const confirmed = await ctx.ui.confirm("Apply verified swarm candidate?", `Run ${runId}\nCandidate ${candidateDigest}\nThis writes the verified composite patch to the parent working tree; the existing patch service rolls back on a failed post-apply check.`);
           if (!confirmed) return ctx.ui.notify("Swarm candidate apply cancelled.", "info");
           const receipt = await swarms.applyCandidate({ runId, candidateDigest, explicit: true, confirmation: runId, actor: { kind: "operator", id: "operator" } });
-          const warnings = receipt.warnings.map((warning: string) => `Warning: ${warning}`);
-          return ctx.ui.notify([...warnings, JSON.stringify(receipt, null, 2)].join("\n"), warnings.length ? "warning" : "info");
+          return ctx.ui.notify(JSON.stringify(receipt, null, 2), "info");
         }
         if (operation === "recover") {
           const requested = remainder.split(/\s+/).filter(Boolean)[0];
@@ -2571,7 +2574,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
         if (operation === "graph") return ctx.ui.notify(JSON.stringify(swarms.graph(runId), null, 2), "info");
         if (operation === "artifacts") return ctx.ui.notify(JSON.stringify(swarms.artifacts(runId, { includeBodies: true }), null, 2), "info");
         if (operation === "board") return ctx.ui.notify(JSON.stringify(swarms.detail(runId, { includeBodies: true, limit: 40 }), null, 2), "info");
-        return ctx.ui.notify("Usage: /swarm <task> | mutation <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]", "warning");
+        return ctx.ui.notify("Usage: /swarm <task> | readonly <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]", "warning");
       } catch (error: any) { ctx.ui.notify(error?.message || String(error), "warning"); }
     },
   });

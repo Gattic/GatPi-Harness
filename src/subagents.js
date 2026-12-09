@@ -25,7 +25,7 @@ const {
 } = require("./subagent-result-validator");
 const { DEFAULT_ROLE_CONTRACTS, DEFAULT_DELEGATE_MODEL, validateRoleContract, resolveRequiredTools, selectRoleInferenceProfile, scaleBudgetForThinking, SUBAGENT_EFFORT_LEVELS, THINKING_LEVELS, ACTUAL_CHILD_TOOLS, splitModelPattern, normalizeModelPattern, observedModelPattern, roleModelsMatch } = require("./role-contracts");
 const { ROLE_RESULT_SCHEMA_VERSION, ROLE_CONTRACT_VERSION, RESULT_STATUSES, createRoleResultEnvelope, validateRoleResultEnvelope } = require("./role-result-schemas");
-const { SubagentWorkspaceManager, resolveProjectWorktree } = require("./subagent-workspaces");
+const { SubagentWorkspaceManager, assertPathPolicy, resolveProjectWorktree } = require("./subagent-workspaces");
 const { SubagentPatchService } = require("./subagent-patches");
 const { createDiagnosticEvidenceCollector } = require("./diagnostic-evidence");
 const { containmentProbe } = require("./specialist-tools");
@@ -627,6 +627,7 @@ class SubagentRunner {
       PI_ROLE_CONTRACT_B64: Buffer.from(JSON.stringify(roleContract)).toString("base64url"),
       PI_ROLE_EXPECTED_MODEL: resolvedModel.model,
       PI_ROLE_EXPECTED_THINKING_LEVEL: selectedThinkingLevel,
+      PI_ROLE_WORKSPACE_PATH_POLICY: assertPathPolicy(record.workspacePathPolicy || "protected"),
       ...swarmEnv,
     } : {};
     return {
@@ -1116,6 +1117,10 @@ class SubagentService {
     if (!["forbidden", "proposed-patch", "isolated-only"].includes(mutationPolicy)) throw new Error(`invalid subagent mutation policy: ${mutationPolicy}`);
     if (workspacePolicy === "handler-only") throw new Error(`role ${args.role || roleContract?.roleId || "unknown"} is handler-only and cannot launch as a subagent`);
     if (workspacePolicy !== "isolated-worktree" && mutationPolicy !== "forbidden") throw new Error("mutating subagents require isolated-worktree");
+    // Only the swarm executor asks for an unrestricted workspace; the create_subagent tool cannot.
+    // A shared-readonly child runs in the parent tree, whose .pi/ holds private runtime state.
+    const workspacePathPolicy = assertPathPolicy(args.workspacePathPolicy || "protected");
+    if (workspacePathPolicy === "unrestricted" && workspacePolicy !== "isolated-worktree") throw Object.assign(new Error("an unrestricted path policy requires an isolated-worktree subagent"), { code: "SUBAGENT_PATH_POLICY_REQUIRES_ISOLATION" });
     if (roleContract) assertRoleRuntimeExecutionAllowed({ config: resolveRoleRuntimeConfig(process.env, { cwd: this.cwd }), topology: { roleRuntimeVersion: 2, contractVersion: "role-v2", nodes: [{ roleId: roleContract.roleId, workspacePolicy, mutationPolicy, executionMode: "subagent" }] }, enforceRollout: this.config.enforceRoleRollout === true });
     const mergePolicy = normalizeMergePolicy(args.mergePolicy || "none");
     const depth = Number(args.depth ?? this.parentDepth(args.parentSubagentId) + 1 ?? 1);
@@ -1177,6 +1182,7 @@ class SubagentService {
       modelPolicy: args.modelPolicy || roleContract?.modelPolicy || null,
       modelPreference: args.modelPreference || roleContract?.modelPreference || null,
       workspacePolicy,
+      workspacePathPolicy,
       mutationPolicy,
       effort: args.effort ?? null,
       worktreeRoot,
@@ -1305,7 +1311,7 @@ class SubagentService {
       if (!runtimeRecord.task) { const error = new Error("subagent task text is unavailable"); error.code = "SUBAGENT_TASK_UNAVAILABLE"; throw error; }
       let executionContext = { ...(context || {}), cwd: record.worktreeRoot || context.cwd || this.cwd, parentCwd: this.cwd };
       if (record.workspacePolicy === "isolated-worktree") {
-        workspaceLease = workspaceManager.acquire({ subagentId: record.id, parentSessionId: record.parentSessionId, task: runtimeRecord.task, seedPatches: runtimeRecord.seedPatches || [], allowParallelWorkspace: record.metadata?.allowParallelWorkspace === true, mergeOrder: record.metadata?.mergeOrder, writeZones: runtimeRecord.roleContract?.settings?.taskPolicy?.writeZones || null });
+        workspaceLease = workspaceManager.acquire({ subagentId: record.id, parentSessionId: record.parentSessionId, task: runtimeRecord.task, seedPatches: runtimeRecord.seedPatches || [], allowParallelWorkspace: record.metadata?.allowParallelWorkspace === true, mergeOrder: record.metadata?.mergeOrder, writeZones: runtimeRecord.roleContract?.settings?.taskPolicy?.writeZones || null, pathPolicy: record.workspacePathPolicy });
         record.workspace = { policy: "isolated-worktree", state: "active", path: workspaceLease.workspaceDir, cwd: workspaceLease.cwd, parentRevision: workspaceLease.parentRevision, parentStatusFingerprint: workspaceLease.parentStatusFingerprint.statusHash, baselineCommit: workspaceLease.baselineCommit };
         this.store.save(record);
         executionContext = { ...executionContext, cwd: workspaceLease.cwd, parentCwd: this.cwd, workspace: record.workspace };

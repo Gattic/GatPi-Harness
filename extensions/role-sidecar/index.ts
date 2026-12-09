@@ -18,6 +18,7 @@ const CLEAN_VERIFICATION_ENV = [
   "PI_ROLE_CONTRACT_B64=",
   "PI_ROLE_EXPECTED_MODEL=",
   "PI_ROLE_EXPECTED_THINKING_LEVEL=",
+  "PI_ROLE_WORKSPACE_PATH_POLICY=",
   "PI_SUBAGENT_PARENT_ID=",
   "PI_SUBAGENT_RPC_DEPTH=",
 ];
@@ -93,7 +94,7 @@ function canonicalPath(file: string): string {
   }
   return resolve(realpathSync(ancestor), ...missing);
 }
-function safePath(root: string, input: any, allowedPrivateReadPaths: string[] = [], restrictReadPaths = false, taskZones?: string[], requireExisting = false) {
+function safePath(root: string, input: any, allowedPrivateReadPaths: string[] = [], restrictReadPaths = false, taskZones?: string[], requireExisting = false, piPathsAllowed = false) {
   const privateAllowlist = new Set(allowedPrivateReadPaths.map((value) => resolve(root, String(value))));
   const candidates = [input?.path, input?.file, input?.filePath, input?.directory, input?.cwd].filter((value) => typeof value === "string");
   if (taskZones && !candidates.length) candidates.push(".");
@@ -117,7 +118,7 @@ function safePath(root: string, input: any, allowedPrivateReadPaths: string[] = 
         const rel = relative(base, target).split(sep).join("/");
         if (rel === ".." || rel.startsWith("../") || isAbsolute(rel)) return false;
         const parts = rel.split("/");
-        if (parts.includes(".git") || (parts.includes(".pi") && !privateAllowed)) return false;
+        if (parts.includes(".git") || (parts.includes(".pi") && !privateAllowed && !piPathsAllowed)) return false;
         if (taskZones) {
           if (!taskZones.some(zone => rel === zone.replace(/\/$/, "") || (zone.endsWith("/") && rel.startsWith(zone)))) return false;
           if (parts.some(part => /^(?:\.env(?:\..*)?|.*(?:credential|secret|password|private[-_.]?key).*)$/i.test(part))) return false;
@@ -221,6 +222,11 @@ export default function roleSidecar(pi: ExtensionAPI) {
   if (process.env.PI_ROLE_SIDECAR !== "1") return;
   const contract = decodeContract();
   if (contract.workspacePolicy === "handler-only") throw new Error(`handler-only role ${contract.roleId} cannot launch as a sidecar`);
+  // An unrestricted (swarm) workspace transfers .pi/ source, so its file tools
+  // may reach it. Its cwd is an isolated checkout; a shared-readonly child works
+  // in the parent tree, whose .pi/ holds private runtime state.
+  const workspacePathPolicy = specialistTools.assertPathPolicy(process.env.PI_ROLE_WORKSPACE_PATH_POLICY || "protected");
+  if (workspacePathPolicy === "unrestricted" && contract.workspacePolicy !== "isolated-worktree") throw new Error(`role ${contract.roleId} can use an unrestricted path policy only in an isolated workspace`);
   const expectedModel = String(process.env.PI_ROLE_EXPECTED_MODEL || "").trim();
   const expectedThinkingLevel = String(process.env.PI_ROLE_EXPECTED_THINKING_LEVEL || "").trim();
   if (!expectedModel || !THINKING_LEVELS.has(expectedThinkingLevel)) throw new Error(`role inference policy invalid for ${contract.roleId}: expected model and thinking level are required`);
@@ -461,7 +467,7 @@ export default function roleSidecar(pi: ExtensionAPI) {
     const taskZones = ownership && ["read", "grep", "find", "ls", "edit", "write", "role_domain", "role_diff"].includes(name)
       ? ["edit", "write"].includes(name) ? ownership.writeZones : [...ownership.readZones, ...ownership.writeZones]
       : undefined;
-    if (!safePath(ctx.cwd, event.input, Array.isArray((contract as any)?.settings?.allowedPrivateReadPaths) ? (contract as any).settings.allowedPrivateReadPaths : [], (contract as any)?.settings?.restrictReadPaths === true, taskZones, name === "read")) return { block: true, reason: "role tool path is outside its ownership or targets private runtime/Git state" };
+    if (!safePath(ctx.cwd, event.input, Array.isArray((contract as any)?.settings?.allowedPrivateReadPaths) ? (contract as any).settings.allowedPrivateReadPaths : [], (contract as any)?.settings?.restrictReadPaths === true, taskZones, name === "read", workspacePathPolicy === "unrestricted")) return { block: true, reason: "role tool path is outside its ownership or targets private runtime/Git state" };
     if (ownership && ["edit", "write"].includes(name)) {
       try { specialistTools.guardMutation({ cwd: ctx.cwd, contract, tool: name, input: event.input }); }
       catch (error: any) { return { block: true, reason: error.message }; }

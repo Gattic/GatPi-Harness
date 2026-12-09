@@ -12,6 +12,12 @@ const DEFAULT_MAX_PATCH_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_CHANGED_PATHS = 1000;
 const FORBIDDEN_PATH_PARTS = new Map([[".git", "Git metadata"], [".pi", "private Pi runtime state"]]);
 const SENSITIVE_BASENAME = /^(?:\.env(?:\..*)?|.*(?:credential|credentials|secret|secrets|token|tokens|password|passwd|private[-_.]?key).*)$/i;
+// A "protected" workspace, the default for every subagent, never transfers Git
+// metadata, Pi runtime state or secret-named files. A swarm workspace is
+// "unrestricted": it transfers every path Git can carry, because the swarm's
+// apply puts each changed path to the policy enforcer as a session's own write.
+const PATH_POLICIES = new Set(["protected", "unrestricted"]);
+const PI_EXCLUDE_HEADER = "# Pi role runtime private state";
 
 function sha256(value) { return crypto.createHash("sha256").update(value).digest("hex"); }
 function nowIso() { return new Date().toISOString(); }
@@ -85,16 +91,21 @@ function safeRelative(relative) {
   return normalized;
 }
 function assertSafeRelative(relative, code = "SUBAGENT_WORKSPACE_PATH_ESCAPE") { const safe = safeRelative(relative); if (!safe) { const error = new Error(`workspace path escapes repository: ${relative}`); error.code = code; throw error; } return safe; }
-/** Why a workspace never transfers a path, or null when it may. */
-function forbiddenPathReason(relative) {
+function assertPathPolicy(pathPolicy) {
+  if (!PATH_POLICIES.has(pathPolicy)) throw Object.assign(new Error(`unknown workspace path policy: ${pathPolicy}`), { code: "SUBAGENT_WORKSPACE_PATH_POLICY_INVALID" });
+  return pathPolicy;
+}
+/** Why a workspace under this path policy never transfers a path, or null when it may. */
+function forbiddenPathReason(relative, pathPolicy = "protected") {
   const safe = safeRelative(relative);
   if (!safe) return "it escapes the repository";
+  if (assertPathPolicy(pathPolicy) === "unrestricted") return null;
   const parts = safe.split("/");
   const part = parts.find((name) => FORBIDDEN_PATH_PARTS.has(name));
   if (part) return `${part}/ holds ${FORBIDDEN_PATH_PARTS.get(part)}`;
   return SENSITIVE_BASENAME.test(parts.at(-1)) ? "its file name matches the secret-file pattern" : null;
 }
-function pathForbidden(relative) { return forbiddenPathReason(relative) !== null; }
+function pathForbidden(relative, pathPolicy = "protected") { return forbiddenPathReason(relative, pathPolicy) !== null; }
 function fileHash(file) {
   let stat;
   try { stat = fs.lstatSync(file); } catch { return { type: "missing", hash: null, bytes: 0 }; }
@@ -104,14 +115,20 @@ function fileHash(file) {
   const content = fs.readFileSync(file);
   return { type: "file", hash: sha256(content), bytes: stat.size };
 }
+// Runtime state is ignored as the children of .pi/, not .pi/ itself: Git never
+// looks inside an excluded directory, so excluding .pi/ would hide tracked .pi/
+// source that the repository's own .gitignore re-includes (a new extension file,
+// for example) from Git and from every workspace capture.
 function ensurePiIgnored(root) {
   const infoExclude = path.join(String(git(root, ["rev-parse", "--git-path", "info/exclude"])).trim());
   const file = path.isAbsolute(infoExclude) ? infoExclude : path.join(root, infoExclude);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  if (!/(^|\n)\.pi\/(?:\n|$)/.test(current)) fs.appendFileSync(file, `${current && !current.endsWith("\n") ? "\n" : ""}# Pi role runtime private state\n.pi/\n`);
+  const migrated = current.replace(new RegExp(`(^|\\n)${PI_EXCLUDE_HEADER}\\n\\.pi/(?=\\n|$)`), (_match, start) => `${start}${PI_EXCLUDE_HEADER}\n.pi/*`);
+  if (migrated !== current) fs.writeFileSync(file, migrated);
+  else if (!/(^|\n)\.pi\/\*?(?:\n|$)/.test(current)) fs.appendFileSync(file, `${current && !current.endsWith("\n") ? "\n" : ""}${PI_EXCLUDE_HEADER}\n.pi/*\n`);
 }
-function repositoryFingerprint(cwd, { maxFiles = 20000 } = {}) {
+function repositoryFingerprint(cwd, { maxFiles = 20000, pathPolicy = "protected" } = {}) {
   const root = repositoryRoot(cwd);
   if (!root) { const error = new Error(`isolated-worktree requires a Git repository: ${cwd}`); error.code = "SUBAGENT_WORKSPACE_GIT_REQUIRED"; throw error; }
   const head = String(git(root, ["rev-parse", "HEAD"])).trim();
@@ -124,10 +141,10 @@ function repositoryFingerprint(cwd, { maxFiles = 20000 } = {}) {
     const descriptor = fileHash(path.join(root, safe));
     const entry = `${safe}\0${descriptor.type}\0${descriptor.hash || ""}\0${descriptor.bytes}\0`;
     digest.update(entry);
-    // The transferable tree excludes absent paths and the untracked entries
-    // intentionally omitted by copyAllowedUntracked; it is independent of HEAD/index.
+    // The transferable tree excludes absent paths and the entries this path policy
+    // never transfers (copyAllowedUntracked omits them); it is independent of HEAD/index.
     // Git records owner-executable only; other permission bits vary with umask.
-    if (descriptor.type !== "missing" && !pathForbidden(safe) && (tracked.has(safe) || descriptor.type === "file")) treeDigest.update(`${entry}${Boolean(fs.lstatSync(path.join(root, safe)).mode & 0o100)}\0`);
+    if (descriptor.type !== "missing" && !pathForbidden(safe, pathPolicy) && (tracked.has(safe) || descriptor.type === "file")) treeDigest.update(`${entry}${Boolean(fs.lstatSync(path.join(root, safe)).mode & 0o100)}\0`);
   }
   return { root, head, statusHash: sha256(status), fileHash: digest.digest("hex"), treeHash: treeDigest.digest("hex"), files: listed.length, truncated: listed.length >= maxFiles };
 }
@@ -190,12 +207,13 @@ class SubagentWorkspaceManager {
     try { names = fs.readdirSync(this.rootDir); } catch {}
     return names.map((name) => this.readLease(path.join(this.rootDir, name))).filter((lease) => lease?.state === "active");
   }
-  acquire({ subagentId, parentSessionId, task, seedPatches = [], allowParallelWorkspace = false, mergeOrder = null, writeZones = null } = {}) {
+  acquire({ subagentId, parentSessionId, task, seedPatches = [], allowParallelWorkspace = false, mergeOrder = null, writeZones = null, pathPolicy = "protected" } = {}) {
     if (!subagentId) throw new Error("workspace lease requires subagentId");
+    assertPathPolicy(pathPolicy);
     const root = repositoryRoot(this.cwd);
     if (!root) { const error = new Error("mutating subagents require an isolated Git worktree; non-Git shared-cwd fallback is forbidden"); error.code = "SUBAGENT_WORKSPACE_GIT_REQUIRED"; throw error; }
     ensurePiIgnored(root);
-    const parentFingerprint = repositoryFingerprint(root);
+    const parentFingerprint = repositoryFingerprint(root, { pathPolicy });
     const taskHash = sha256(String(task || ""));
     const conflict = this.activeLeases().find((lease) => lease.parentRoot === root && lease.parentSessionId === parentSessionId && lease.taskHash === taskHash);
     if (conflict && !(allowParallelWorkspace && Number.isInteger(mergeOrder))) { const error = new Error(`mutable workspace lease already active for this parent task: ${conflict.subagentId}`); error.code = "SUBAGENT_WORKSPACE_LEASE_CONFLICT"; throw error; }
@@ -208,11 +226,11 @@ class SubagentWorkspaceManager {
       const parentPatch = git(root, ["diff", "--binary", "--full-index", "HEAD", "--"], { encoding: "buffer" });
       if (parentPatch.length > this.maxPatchBytes) { const error = new Error(`parent workspace seed patch exceeds ${this.maxPatchBytes} bytes`); error.code = "SUBAGENT_WORKSPACE_SEED_LIMIT"; throw error; }
       if (parentPatch.length) git(treeDir, ["apply", "--index", "--binary", "-"], { input: parentPatch, encoding: "buffer" });
-      const copiedUntracked = this.copyAllowedUntracked(root, treeDir);
+      const copiedUntracked = this.copyAllowedUntracked(root, treeDir, pathPolicy);
       git(treeDir, ["add", "-A", "--"]);
       const inheritedChangedPaths = splitNul(git(treeDir, ["diff", "--cached", "--no-renames", "--name-only", "-z", parentFingerprint.head, "--"], { encoding: "buffer" }))
         .map((relative) => assertSafeRelative(relative))
-        .filter((relative) => !pathForbidden(relative));
+        .filter((relative) => !pathForbidden(relative, pathPolicy));
       const tree = String(git(treeDir, ["write-tree"])).trim();
       const baselineCommit = String(git(treeDir, ["commit-tree", tree, "-p", parentFingerprint.head, "-m", `Pi role workspace baseline ${subagentId}`])).trim();
       git(treeDir, ["reset", "--hard", "-q", baselineCommit]);
@@ -221,6 +239,8 @@ class SubagentWorkspaceManager {
         const captured = this.readCapture(path.dirname(seed.patchFile));
         if (captured.patchHash !== seed.patchHash || captured.patchFile !== seed.patchFile) throw Object.assign(new Error("upstream workspace patch identity does not match its runtime capture"), { code: "SUBAGENT_WORKSPACE_SEED_PATCH_HASH" });
         if (captured.schemaVersion !== 2 || !/^[a-f0-9]{64}$/.test(captured.candidateFileHash || "")) throw Object.assign(new Error("upstream workspace capture requires fresh tree-bound evidence"), { code: "SUBAGENT_WORKSPACE_SEED_PATCH_STALE" });
+        // Fingerprints and transferable paths differ between path policies, so a seed must share this workspace's.
+        if (captured.pathPolicy !== pathPolicy) throw Object.assign(new Error(`upstream workspace capture was taken under path policy ${captured.pathPolicy}; this workspace uses ${pathPolicy}`), { code: "SUBAGENT_WORKSPACE_SEED_PATH_POLICY" });
         return captured;
       });
       const seededPatchHashes = [];
@@ -229,7 +249,7 @@ class SubagentWorkspaceManager {
         const entries = Array.isArray(seed?.changedPaths) ? seed.changedPaths : [];
         for (const entry of entries) {
           const safe = assertSafeRelative(typeof entry === "string" ? entry : entry?.path);
-          if (pathForbidden(safe)) { const error = new Error(`upstream workspace patch contains forbidden path: ${safe}`); error.code = "SUBAGENT_WORKSPACE_FORBIDDEN_PATH"; throw error; }
+          if (pathForbidden(safe, pathPolicy)) { const error = new Error(`upstream workspace patch contains forbidden path: ${safe}`); error.code = "SUBAGENT_WORKSPACE_FORBIDDEN_PATH"; throw error; }
         }
         if (!seed?.patchFile || !fs.existsSync(seed.patchFile)) { const error = new Error("upstream workspace patch is missing"); error.code = "SUBAGENT_WORKSPACE_SEED_PATCH_MISSING"; throw error; }
         const patch = readPrivateFile(seed.patchFile);
@@ -253,6 +273,7 @@ class SubagentWorkspaceManager {
         })) : null,
         includedPatchHashes: [...new Set(canonicalSeeds.flatMap(seed => [seed.patchHash, ...(seed.includedPatchHashes || [])]))],
         policy: "isolated-worktree",
+        pathPolicy,
         subagentId,
         parentSessionId: parentSessionId || null,
         taskHash,
@@ -277,13 +298,13 @@ class SubagentWorkspaceManager {
       throw error;
     }
   }
-  copyAllowedUntracked(parentRoot, treeDir) {
+  copyAllowedUntracked(parentRoot, treeDir, pathPolicy) {
     const paths = splitNul(git(parentRoot, ["ls-files", "-z", "--others", "--exclude-standard"], { encoding: "buffer" })).sort();
     const copied = [];
     let bytes = 0;
     for (const relative of paths) {
       const safe = assertSafeRelative(relative);
-      if (pathForbidden(safe)) continue;
+      if (pathForbidden(safe, pathPolicy)) continue;
       const source = path.join(parentRoot, safe);
       const stat = fs.lstatSync(source);
       if (stat.isSymbolicLink() || !stat.isFile()) continue;
@@ -303,7 +324,7 @@ class SubagentWorkspaceManager {
     const reason = String(claim.reason || "").trim();
     const requested = Array.isArray(claim.changedPaths) ? [...new Set(claim.changedPaths)] : [];
     if (reason.length < 32) return { claimed: true, accepted: false, reasonCode: "reason-too-short", changedPaths: [] };
-    if (!requested.length || requested.length > this.maxChangedPaths || requested.some((relative) => typeof relative !== "string" || !safeRelative(relative) || pathForbidden(relative))) return { claimed: true, accepted: false, reasonCode: "invalid-changed-paths", changedPaths: [] };
+    if (!requested.length || requested.length > this.maxChangedPaths || requested.some((relative) => typeof relative !== "string" || !safeRelative(relative) || pathForbidden(relative, lease?.pathPolicy))) return { claimed: true, accepted: false, reasonCode: "invalid-changed-paths", changedPaths: [] };
     const inherited = new Set(Array.isArray(lease?.inheritedChangedPaths) ? lease.inheritedChangedPaths : []);
     if (requested.some((relative) => !inherited.has(relative))) return { claimed: true, accepted: false, reasonCode: "path-not-in-inherited-baseline", changedPaths: [] };
     return { claimed: true, accepted: true, reasonCode: "baseline-satisfied", reason, changedPaths: requested };
@@ -320,7 +341,7 @@ class SubagentWorkspaceManager {
     // A changed path the workspace never transfers stays out of the patch
     // instead of failing the capture, and is recorded so callers can report it.
     const staged = splitNul(git(lease.cwd, ["diff", "--cached", "--no-renames", "--name-only", "-z", lease.baselineCommit, "--"], { encoding: "buffer", env }));
-    const excludedPaths = staged.flatMap((relative) => { const reason = forbiddenPathReason(relative); return reason ? [{ path: relative, reason }] : []; });
+    const excludedPaths = staged.flatMap((relative) => { const reason = forbiddenPathReason(relative, lease.pathPolicy); return reason ? [{ path: relative, reason }] : []; });
     if (excludedPaths.length) {
       git(lease.cwd, ["reset", "-q", lease.baselineCommit, "--pathspec-from-file=-", "--pathspec-file-nul"], { env: { ...env, GIT_LITERAL_PATHSPECS: "1" }, input: excludedPaths.map((entry) => entry.path).join("\0") });
     }
@@ -331,7 +352,7 @@ class SubagentWorkspaceManager {
     if (names.length > this.maxChangedPaths) { const error = new Error(`workspace patch exceeds ${this.maxChangedPaths} changed paths`); error.code = "SUBAGENT_WORKSPACE_PATH_LIMIT"; throw error; }
     const changedPaths = names.map((relative) => {
       const safe = assertSafeRelative(relative);
-      if (pathForbidden(safe)) { const error = new Error(`workspace patch contains forbidden path: ${safe}`); error.code = "SUBAGENT_WORKSPACE_FORBIDDEN_PATH"; throw error; }
+      if (pathForbidden(safe, lease.pathPolicy)) { const error = new Error(`workspace patch contains forbidden path: ${safe}`); error.code = "SUBAGENT_WORKSPACE_FORBIDDEN_PATH"; throw error; }
       const before = gitMaybe(lease.cwd, ["show", `${lease.baselineCommit}:${safe}`], { encoding: "buffer" });
       const target = path.join(lease.cwd, safe);
       const after = fileHash(target);
@@ -350,11 +371,13 @@ class SubagentWorkspaceManager {
     const patchFile = path.join(lease.workspaceDir, "changes.patch");
     writePrivateBuffer(patchFile, patch);
     try { fs.rmSync(captureIndex, { force: true }); } catch {}
-    const candidateFingerprint = repositoryFingerprint(lease.cwd);
+    const patchHash = sha256(patch);
+    const candidateFingerprint = repositoryFingerprint(lease.cwd, { pathPolicy: lease.pathPolicy });
     if (candidateFingerprint.truncated) throw Object.assign(new Error("candidate fingerprint is incomplete"), { code: "SUBAGENT_WORKSPACE_FINGERPRINT_INCOMPLETE" });
     const capture = {
       schemaVersion: 2,
       candidateFileHash: candidateFingerprint.treeHash,
+      pathPolicy: lease.pathPolicy,
       subagentId: lease.subagentId,
       parentRoot: lease.parentRoot,
       parentRevision: lease.parentRevision,
@@ -362,11 +385,13 @@ class SubagentWorkspaceManager {
       workspacePath: lease.workspaceDir,
       workspaceCwd: lease.cwd,
       baselineCommit: lease.baselineCommit,
-      includedPatchHashes: lease.includedPatchHashes || [],
+      // A workspace that only replays one seed captures that seed's exact patch;
+      // the patch is that seed rather than its descendant, so it never lists itself.
+      includedPatchHashes: (lease.includedPatchHashes || []).filter((hash) => hash !== patchHash),
       status,
       retained: changedPaths.length > 0 || status !== "succeeded",
       patchFile,
-      patchHash: sha256(patch),
+      patchHash,
       patchBytes: patch.length,
       changedPaths,
       excludedPaths: excludedPaths.slice(0, this.maxChangedPaths),
@@ -403,6 +428,7 @@ module.exports = {
   sha256,
   safeRelative,
   assertSafeRelative,
+  assertPathPolicy,
   forbiddenPathReason,
   pathForbidden,
   repositoryRoot,
