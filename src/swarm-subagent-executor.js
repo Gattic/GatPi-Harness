@@ -219,8 +219,9 @@ class SwarmSubagentExecutor {
       modelPreference: member.requestedModel || undefined,
       toolPolicy: contract.toolPolicy,
       // A swarm workspace transfers every path Git can carry: the swarm's apply,
-      // not the workspace, decides each path through the policy enforcer.
-      workspacePathPolicy: "unrestricted",
+      // not the workspace, decides each path through the policy enforcer. A
+      // shared-readonly member has no workspace and works in the parent tree.
+      workspacePathPolicy: contract.workspacePolicy === "isolated-worktree" ? "unrestricted" : "protected",
       mergePolicy: "none",
       metadata: {
         swarmRunId: runId,

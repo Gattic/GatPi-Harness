@@ -371,6 +371,7 @@ class SubagentWorkspaceManager {
     const patchFile = path.join(lease.workspaceDir, "changes.patch");
     writePrivateBuffer(patchFile, patch);
     try { fs.rmSync(captureIndex, { force: true }); } catch {}
+    const patchHash = sha256(patch);
     const candidateFingerprint = repositoryFingerprint(lease.cwd, { pathPolicy: lease.pathPolicy });
     if (candidateFingerprint.truncated) throw Object.assign(new Error("candidate fingerprint is incomplete"), { code: "SUBAGENT_WORKSPACE_FINGERPRINT_INCOMPLETE" });
     const capture = {
@@ -384,11 +385,13 @@ class SubagentWorkspaceManager {
       workspacePath: lease.workspaceDir,
       workspaceCwd: lease.cwd,
       baselineCommit: lease.baselineCommit,
-      includedPatchHashes: lease.includedPatchHashes || [],
+      // A workspace that only replays one seed captures that seed's exact patch;
+      // the patch is that seed rather than its descendant, so it never lists itself.
+      includedPatchHashes: (lease.includedPatchHashes || []).filter((hash) => hash !== patchHash),
       status,
       retained: changedPaths.length > 0 || status !== "succeeded",
       patchFile,
-      patchHash: sha256(patch),
+      patchHash,
       patchBytes: patch.length,
       changedPaths,
       excludedPaths: excludedPaths.slice(0, this.maxChangedPaths),

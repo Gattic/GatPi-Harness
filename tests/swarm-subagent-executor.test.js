@@ -93,7 +93,15 @@ function attemptContext(overrides = {}) {
   assert.deepEqual(created.toolPolicy.allowedTools, created.roleContract.toolPolicy.allowedTools, "the stored record and the child contract share one tool policy");
   assert.equal(created.modelPreference, "openai/gpt-5");
   assert.equal(created.mergePolicy, "none");
-  assert.equal(created.workspacePathPolicy, "unrestricted", "a swarm workspace transfers .pi/ and secret-named edits; the policy enforcer decides them at apply");
+  assert.equal(created.workspacePathPolicy, "protected", "a shared-readonly member works in the parent tree, so its .pi/ stays private");
+  {
+    // A swarm workspace transfers .pi/ and secret-named edits; the policy enforcer decides them at apply.
+    const isolated = fakeSubagentService();
+    const coderContext = attemptContext({ roleId: "coder" });
+    coderContext.member = { ...coderContext.member, roleId: "coder" };
+    await new SwarmSubagentExecutor({ subagents: isolated, roleRegistry: roleRegistry(["coder"]), parentSessionId: "sess_swarm" }).executeAttempt(coderContext);
+    assert.equal(isolated.calls.created[0].workspacePathPolicy, "unrestricted", "an isolated swarm member's workspace is unrestricted");
+  }
   assert.equal(created.metadata.swarmAttemptId, "attempt_00000000000000cc");
   assert.equal(created.metadata.swarmTaskId, "task_collect");
   assert.match(created.task, /you are @scout/);

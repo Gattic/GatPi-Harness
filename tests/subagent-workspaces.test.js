@@ -161,6 +161,7 @@ function hash(file) { return crypto.createHash("sha256").update(fs.readFileSync(
     const service = new SubagentService({ cwd, runner });
     const coder = { parentSessionId: "sess_path_policy", role: "coder", workspacePolicy: "isolated-worktree", mutationPolicy: "proposed-patch" };
     assert.throws(() => service.createSubagent({ ...coder, task: "bad policy", workspacePathPolicy: "anything" }), (error) => error.code === "SUBAGENT_WORKSPACE_PATH_POLICY_INVALID");
+    assert.throws(() => service.createSubagent({ parentSessionId: "sess_path_policy", role: "researcher", task: "read the parent tree", workspacePolicy: "shared-readonly", workspacePathPolicy: "unrestricted" }), (error) => error.code === "SUBAGENT_PATH_POLICY_REQUIRES_ISOLATION", "a shared-readonly child works in the parent tree, whose .pi/ is private");
     const protectedSub = service.createSubagent({ ...coder, task: "ordinary edit" });
     assert.equal(protectedSub.workspacePathPolicy, "protected");
     const unrestrictedSub = service.createSubagent({ ...coder, task: "swarm edit", workspacePathPolicy: "unrestricted" });

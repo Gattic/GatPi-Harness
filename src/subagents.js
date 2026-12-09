@@ -627,6 +627,7 @@ class SubagentRunner {
       PI_ROLE_CONTRACT_B64: Buffer.from(JSON.stringify(roleContract)).toString("base64url"),
       PI_ROLE_EXPECTED_MODEL: resolvedModel.model,
       PI_ROLE_EXPECTED_THINKING_LEVEL: selectedThinkingLevel,
+      PI_ROLE_WORKSPACE_PATH_POLICY: assertPathPolicy(record.workspacePathPolicy || "protected"),
       ...swarmEnv,
     } : {};
     return {
@@ -1117,7 +1118,9 @@ class SubagentService {
     if (workspacePolicy === "handler-only") throw new Error(`role ${args.role || roleContract?.roleId || "unknown"} is handler-only and cannot launch as a subagent`);
     if (workspacePolicy !== "isolated-worktree" && mutationPolicy !== "forbidden") throw new Error("mutating subagents require isolated-worktree");
     // Only the swarm executor asks for an unrestricted workspace; the create_subagent tool cannot.
+    // A shared-readonly child runs in the parent tree, whose .pi/ holds private runtime state.
     const workspacePathPolicy = assertPathPolicy(args.workspacePathPolicy || "protected");
+    if (workspacePathPolicy === "unrestricted" && workspacePolicy !== "isolated-worktree") throw Object.assign(new Error("an unrestricted path policy requires an isolated-worktree subagent"), { code: "SUBAGENT_PATH_POLICY_REQUIRES_ISOLATION" });
     if (roleContract) assertRoleRuntimeExecutionAllowed({ config: resolveRoleRuntimeConfig(process.env, { cwd: this.cwd }), topology: { roleRuntimeVersion: 2, contractVersion: "role-v2", nodes: [{ roleId: roleContract.roleId, workspacePolicy, mutationPolicy, executionMode: "subagent" }] }, enforceRollout: this.config.enforceRoleRollout === true });
     const mergePolicy = normalizeMergePolicy(args.mergePolicy || "none");
     const depth = Number(args.depth ?? this.parentDepth(args.parentSubagentId) + 1 ?? 1);

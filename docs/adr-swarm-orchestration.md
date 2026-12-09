@@ -50,8 +50,10 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    whitelist: a producer may change any repository file, and two producers may not change the
    same path. Every swarm workspace (producer, candidate and verifier) uses the `unrestricted`
    path policy, so `.pi/` source and secret-named files are seeded, captured and applied like any
-   other path; ordinary subagent workspaces and transfers stay `protected` and still leave those
-   paths out. The transfer's path policy belongs to its caller: the swarm adapter's patch service
+   other path, and the member's role sidecar lets its file tools reach `.pi/` inside that isolated
+   checkout (never `.git`). A shared-readonly member has no workspace and works in the parent
+   tree, so it stays `protected`. Ordinary subagent workspaces and transfers stay `protected`
+   and still leave those paths out. The transfer's path policy belongs to its caller: the swarm adapter's patch service
    is unrestricted, the subagent service's is protected, and either refuses a capture taken under
    the other policy. Git's own path rules still apply: Git never stages or applies a `.git` path,
    and a workspace's `.git` is a file, so no workspace patch can change Git metadata. Pi runtime

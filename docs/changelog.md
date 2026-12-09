@@ -24,6 +24,17 @@
   (`SUBAGENT_PATCH_PATH_POLICY`), and a seed must share its workspace's policy
   (`SUBAGENT_WORKSPACE_SEED_PATH_POLICY`). Git itself never stages or applies
   `.git` paths, so no workspace patch changes Git metadata.
+- A swarm member's role sidecar now receives its workspace path policy
+  (`PI_ROLE_WORKSPACE_PATH_POLICY`): in an unrestricted isolated workspace its
+  read, edit, write and listing tools reach `.pi/` source, which the sidecar
+  previously refused even though the workspace transferred it. `.git` stays
+  refused. `unrestricted` requires an isolated workspace
+  (`SUBAGENT_PATH_POLICY_REQUIRES_ISOLATION`), so shared-readonly swarm members
+  stay `protected` in the parent tree.
+- Fix: a single-producer editing run's verifier could not start ("cyclic
+  patch ancestry"). The composite candidate is then byte-identical to the
+  producer's patch, and its capture listed its own hash as an ancestor. A
+  capture no longer lists its own patch hash in `includedPatchHashes`.
 - The swarm's excluded-path warnings are removed: an unrestricted workspace
   excludes nothing, so `/swarm apply` prints the receipt only.
 - The harness ignores Pi runtime state as `.pi/*` instead of `.pi/` in the

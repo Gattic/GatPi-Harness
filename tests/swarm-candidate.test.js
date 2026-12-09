@@ -52,6 +52,13 @@ function repo() {
   const changed = [".pi/extensions/tool.ts", "api-token.json", "owned.txt"];
   assert.deepEqual(candidate.changedPaths.map((entry) => entry.path), changed, "the composite patch contains only the selected change, not the inherited dirty baseline");
   assert.equal(candidate.pathPolicy, "unrestricted");
+  // One producer's composite is that producer's exact patch. It must still seed
+  // the verifier's workspace the way the swarm executor does, not read as its own ancestor.
+  assert.equal(candidate.patchHash, producerCapture.patchHash);
+  assert.deepEqual(candidate.includedPatchHashes, [], "a composite identical to its only seed does not list itself");
+  const verifierLease = workspaces.acquire({ subagentId: "sub_verifier", parentSessionId: "session", task: "verify candidate", seedPatches: [{ patchFile: candidate.patchFile, patchHash: candidate.patchHash }], pathPolicy: "unrestricted" });
+  assert.equal(fs.readFileSync(path.join(verifierLease.cwd, ".pi", "extensions", "tool.ts"), "utf8"), "candidate tool\n", "the verifier inspects the candidate's content");
+  workspaces.release(verifierLease, { remove: true });
   assert.deepEqual(repositoryFingerprint(cwd), before, "building the candidate leaves the parent unchanged");
   assert.equal(fs.readFileSync(path.join(cwd, "tracked.txt"), "utf8"), "dirty parent\n");
 

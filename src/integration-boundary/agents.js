@@ -132,6 +132,7 @@ class SpecialistToolsAdapter {
   run(input) { return require("../specialist-tools").runContained(input); }
   domain(input) { return require("../specialist-tools").runDomain(input); }
   guardMutation(input) { return require("../specialist-tools").guardMutation(input); }
+  assertPathPolicy(value) { return require("../subagent-workspaces").assertPathPolicy(value); }
 }
 
 class SubagentTasksAdapter {
