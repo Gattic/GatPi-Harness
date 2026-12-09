@@ -1,5 +1,15 @@
 # Changelog
 
+## swarm-list-recency - 2026-12-09
+
+- `SwarmService.list` (and so `swarm_orchestrate list`, `/swarm doctor`, the
+  Fleet publisher's startup seed and every `/swarm` command that picks the
+  latest run) keeps the most recently created runs. It bounded the list by
+  sorting the random run ids, so it kept an arbitrary subset and could hide
+  the newest run or name an older one as the latest. Runs are now ordered by
+  their manifest `createdAt`, oldest first, so the last row is the newest; a
+  directory without a manifest is not listed.
+
 ## swarm-unbudgeted-members - 2026-12-09
 
 - Swarm members are unbudgeted. A member attempt launches with a

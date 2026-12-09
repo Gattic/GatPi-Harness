@@ -1550,6 +1550,12 @@ class SwarmService {
     return this.projection(runId);
   }
 
+  /**
+   * The `limit` most recently created runs, oldest first, so the last row is the
+   * newest. Run ids are random, so recency comes from the manifest's `createdAt`,
+   * which create() writes before any event; a run without one cannot be ordered
+   * and is skipped like a run whose journal cannot be projected.
+   */
   list({ limit = 20 } = {}) {
     const dir = path.join(this.cwd, ".pi", "swarm", "runs");
     let names = [];
@@ -1560,7 +1566,19 @@ class SwarmService {
     } catch {
       return [];
     }
-    return names.sort().slice(-Math.max(1, limit)).map((runId) => {
+    const created = [];
+    for (const runId of names) {
+      let manifest = null;
+      try {
+        manifest = this.journalFactory(runId).readManifest();
+      } catch {
+        continue;
+      }
+      const createdAt = Date.parse(manifest?.createdAt);
+      if (Number.isFinite(createdAt)) created.push({ runId, createdAt });
+    }
+    created.sort((left, right) => (left.createdAt - right.createdAt) || left.runId.localeCompare(right.runId));
+    return created.slice(-Math.max(1, limit)).map(({ runId }) => {
       try {
         return this.projection(runId);
       } catch {

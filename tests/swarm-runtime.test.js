@@ -188,6 +188,25 @@ assert.equal(replay.projection.ownership.present, false);
 assert.equal(service.list().length, 1);
 assert.equal(service.list()[0].runId, runId);
 
+// Regression: run ids are random, so a list bounded by sorting ids kept an
+// arbitrary subset and hid the newest run. Creation order here is the reverse of
+// id order, so the most recently created runs have the smallest ids.
+{
+  const listing = makeService(tmpFixture("pi-swarm-list-")).service;
+  const runIds = [0, 1, 2, 3].map(() => listing.create({ ...baseInput(), defer: true }).runId);
+  const byCreation = [...runIds].sort().reverse();
+  byCreation.forEach((id, index) => {
+    const journal = listing.journal(id);
+    journal.storage.writeJson(journal.manifestKey(), { ...journal.readManifest(), createdAt: new Date(Date.parse("2026-12-01T00:00:00.000Z") + index * 60_000).toISOString() });
+  });
+  // A directory without a manifest is not a run that can be ordered.
+  fs.mkdirSync(path.join(listing.cwd, ".pi", "swarm", "runs", "swarm_ffffffffffffffff"));
+  assert.deepEqual(listing.list().map((row) => row.runId), byCreation, "runs are listed in creation order");
+  assert.deepEqual(listing.list({ limit: 2 }).map((row) => row.runId), byCreation.slice(-2), "a bounded list keeps the newest runs, not the largest ids");
+  assert.deepEqual(listing.list({ limit: 1 }).map((row) => row.runId), [byCreation.at(-1)], "the latest run is the newest created");
+  await listing.close();
+}
+
 async function waitFor(predicate, timeoutMs = 5000) {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
