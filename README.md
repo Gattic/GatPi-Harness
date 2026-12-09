@@ -47,6 +47,18 @@ Optional adapters (Hermes, CodeGraph, Semgrep, Obsidian) degrade to explicit gui
 
 ## Quick start
 
+A new machine gets Pi, this harness, pi-dash and the tools they call in one step, without root,
+from the [`@gattic/gatpi`](https://www.npmjs.com/package/@gattic/gatpi) npm package. It needs only
+Node.js 22.19 or newer:
+
+```bash
+npx @gattic/gatpi init
+```
+
+That package carries the harness without this repository's deployment configuration
+(`config/site/`). It is updated with `gatpi update`. The steps below set the harness up from
+source instead, which is how it is developed and how a machine of an existing deployment is kept.
+
 ```bash
 # 1. Clone the harness and install Node 22.19+
 git clone https://github.com/Gattic/GatPi-Harness.git ~/GatPi-Harness
