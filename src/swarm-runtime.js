@@ -1165,6 +1165,9 @@ class SwarmService {
       }
       const plan = scheduler.nextActivations(state, { now: this.clock(), limits: state.run.limits || DEFAULT_SWARM_LIMITS });
       if (plan.activations.length) {
+        // Members stay runnable until a launch context is bound; reserving an
+        // attempt now would only fail them.
+        if (this.executor.launchReady?.(runId) === false) return { terminal: false, quiescent: true, reason: "launch-context-unbound", state };
         launched += plan.activations.length;
         const settlements = await this.launchBatch(runId, plan.activations);
         for (const settlement of settlements) {

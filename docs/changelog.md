@@ -1,5 +1,21 @@
 # Changelog
 
+## swarm-unbound-launch-context - 2026-12-09
+
+- A swarm run carried over a Pi restart no longer fails a member when an
+  operation wakes it before the new session has bound a launch context. The
+  restarted adapter starts with no per-run contexts, and only `create`,
+  `drive`, `step` and `reconcile` bound one, so an `assign`, `post`,
+  `approve_plan`, `/swarm message`, `/swarm resume` or pi-dash control woke
+  the member from a background pump that launched it without the tool-rpc
+  execution mode; the child was refused as `SUBAGENT_EXECUTION_MODE_INVALID`
+  before any model call and the member failed. The pump now reserves no
+  attempt while the executor has no launch context for the run
+  (`launchReady`) and settles quiescent as `launch-context-unbound`, leaving
+  the member runnable for the next bound drive. `swarm_orchestrate`
+  `post`/`assign`/`propose_plan`/`approve_plan` and `/swarm message`/`resume`
+  bind the current session's context first, so they launch at once.
+
 ## swarm-result-cap-readmit - 2026-12-09
 
 - An unbudgeted role child is held at submission to the result-size bound the

@@ -2554,6 +2554,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
           const text = parts.slice(2).join(" ");
           if (!runId || !recipient || !text) return ctx.ui.notify("Usage: /swarm message <run-id> <recipient> <text>", "warning");
           const current = swarms.projection(runId);
+          swarms.bindContext(runId, swarmContextFor(ctx));
           return ctx.ui.notify(JSON.stringify(swarms.post({ runId, expectedSeq: current.seq, expectedState: current.run.state, author: { kind: "operator", id: "operator" }, recipients: [recipient], kind: "operator_instruction", text }), null, 2), "info");
         }
         if (["pause", "resume", "cancel"].includes(operation)) {
@@ -2562,6 +2563,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
           const current = swarms.projection(runId);
           const confirmed = await ctx.ui.confirm(`${operation[0].toUpperCase()}${operation.slice(1)} swarm run?`, `Run ${runId}\nState ${current.run.state} · seq ${current.seq}\nThis ${operation === "cancel" ? "cancels the run and interrupts owned attempts" : operation === "pause" ? "stops new admissions until resumed" : "allows admissions again"}.`);
           if (!confirmed) return ctx.ui.notify(`Swarm ${operation} cancelled.`, "info");
+          if (operation === "resume") swarms.bindContext(runId, swarmContextFor(ctx));
           const projection = swarms.control(operation, { runId, expectedSeq: current.seq, expectedState: current.run.state, confirmation: runId, actor: { kind: "operator", id: "operator" } });
           return ctx.ui.notify(swarmSummaryLine(projection), operation === "cancel" ? "warning" : "info");
         }
@@ -2635,6 +2637,9 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       if (operation === "board") return reply(swarms.detail(runId, { includeBodies: params.includeBodies === true, afterSeq: Number(params.afterSeq || 0), limit: Math.max(1, Math.min(200, Number(params.limit || 50))) }));
       if (operation === "graph") return reply(swarms.graph(runId));
       if (operation === "artifacts") return reply({ artifacts: swarms.artifacts(runId, { includeBodies: params.includeBodies === true }) });
+      // These operations can wake members; after a restart the run has no launch
+      // context in this session until one is bound.
+      if (["post", "assign", "propose_plan", "approve_plan"].includes(operation)) swarms.bindContext(runId, swarmContextFor(ctx));
       if (operation === "post") {
         if (!params.text || !Array.isArray(params.recipients) || !params.recipients.length) throw new Error("post requires text and at least one recipient");
         return reply(swarms.post({ runId, author: { kind: "operator", id: "swarm-coordinator-tool" }, recipients: params.recipients, kind: params.kind || "system_notice", text: params.text, taskId: params.taskId || null }));

@@ -174,6 +174,32 @@ function fakeSubagents() {
   assert.equal(reusedFinal.run.state, "succeeded", `the next session's run settles from its own pump, got ${reusedFinal.run.state}`);
   assert.equal(reusedFinal.counts.attempts, 1);
   assert.equal(subagents.created.at(-1).parentSessionId, "sess_adapter_next");
+
+  // A run carried over a restart has no launch context in the new session. An
+  // operator assignment wakes its member from a background pump; launching
+  // then reached the subagent runner without an execution mode and failed the
+  // member (SUBAGENT_EXECUTION_MODE_INVALID). The pump now leaves the member
+  // runnable until a drive binds the session's context.
+  const carried = adapter.create({
+    task: "Carry a run over a parent restart.",
+    members: [{ handle: "scout", roleId: "researcher", brief: "collect evidence" }],
+    tasks: [{ taskId: "task_carried", ownerHandle: "scout", scope: "collect bounded evidence", acceptanceCriteria: ["evidence registered"], expectedArtifacts: ["evidence_packet"] }],
+  }, nextSession, { defer: true });
+  await adapter.close({ cancelActive: true, reason: "session_shutdown:restart" });
+  const launchesBeforeAssign = subagents.created.length;
+  adapter.assign({ runId: carried.runId, task: { taskId: "task_carried_extra", ownerHandle: "scout", scope: "collect more bounded evidence", acceptanceCriteria: ["evidence registered"], expectedArtifacts: ["evidence_packet"] }, actor: { kind: "operator", id: "operator" } });
+  const unbound = await adapter.service.step(carried.runId);
+  assert.equal(unbound.reason, "launch-context-unbound");
+  assert.equal(unbound.quiescent, true);
+  assert.equal(subagents.created.length, launchesBeforeAssign, "no child launches without a bound launch context");
+  const waiting = adapter.projection(carried.runId);
+  assert.equal(waiting.counts.attempts, 0, "no attempt is reserved and failed");
+  assert.equal(waiting.members[0].status, "runnable", "the member stays runnable instead of failing");
+  const restarted = { ...context, parentSessionId: "sess_adapter_restarted" };
+  const carriedDriven = await adapter.drive(carried.runId, { maxSteps: 8 }, restarted);
+  assert.equal(carriedDriven.reason, "succeeded", `the bound drive launches the waiting member, got ${carriedDriven.reason}`);
+  assert.equal(subagents.launches.at(-1).context.executionMode, "tool-rpc");
+  assert.equal(subagents.created.at(-1).parentSessionId, "sess_adapter_restarted", "the child launches under the session that bound it");
   await adapter.close();
 
   console.log("swarm-adapter tests passed");
