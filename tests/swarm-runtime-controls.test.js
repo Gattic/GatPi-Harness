@@ -99,13 +99,14 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   assert.equal(acceptedPost.body, "half way");
   assert.equal(acceptedPost.causationId, attemptA);
 
-  // ---- Correction rounds are unlimited ----------------------------------------
+  // ---- Operator correction rounds are unlimited -------------------------------
+  // The reviewer waits on an approval, which keeps the run open while the
+  // operator corrects the collected evidence again and again.
   const correctionCwd = tmpFixture("pi-swarm-correction-");
-  let reviewerAvailable = false;
   const correction = makeService(correctionCwd, {
     config: { limits: { maxConcurrentAttempts: 2 } },
     handler: ({ task, binding }) => {
-      if (task?.taskId === "task_review" && !reviewerAvailable) return { resultStatus: "failed", disposition: null, reason: "reviewer-unavailable" };
+      if (task?.taskId === "task_review") return { resultStatus: "failed", disposition: "blocked_approval", reason: "reviewer-awaiting-approval" };
       const artifactId = `artifact_${task.taskId}_${task.revision}`;
       channel.writeSwarmPost({ binding, kind: "artifact_ready", recipients: ["@critic"], text: `${task.taskId} r${task.revision}`, taskId: task.taskId });
       return {
@@ -120,7 +121,7 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   const correctionRunId = correctionRun.runId;
   await correction.drive(correctionRunId);
   const afterFirst = correction.projection(correctionRunId);
-  assert.equal(afterFirst.run.state, "running", "a failed review keeps the run open");
+  assert.equal(afterFirst.run.state, "running", "a reviewer awaiting approval keeps the run open");
   assert.equal(afterFirst.tasks.find((task) => task.taskId === "task_collect").verificationOutcome, "passed");
 
   const firstCorrection = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", artifactId: "artifact_task_collect_1", note: "the packet misses the second check" });
@@ -135,7 +136,7 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   assert.equal(afterCorrection.artifacts.filter((artifact) => artifact.taskId === "task_collect").length, 2, "the obsolete artifact stays historical");
   assert.equal(afterCorrection.verifications.filter((verification) => verification.taskId === "task_collect" && verification.invalidated).length, 1);
 
-  // The former cap of two rounds is gone: every further correction creates a
+  // There is no cap on operator corrections: every further correction creates a
   // new revision that is driven and verified again.
   for (const [index, note] of ["second correction", "third correction", "fourth correction"].entries()) {
     const next = correction.requestCorrection({ runId: correctionRunId, taskId: "task_collect", note });
@@ -149,18 +150,43 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   assert.equal(unlimitedTask.correctionRounds, 4);
   assert.equal(unlimitedTask.verificationOutcome, "passed");
 
-  // An operator revision of the failed review re-admits its failed reviewer, so
-  // the review runs again instead of leaving the run open forever.
-  assert.equal(afterUnlimited.members.find((member) => member.handle === "critic").status, "failed");
-  reviewerAvailable = true;
-  correction.assign({ runId: correctionRunId, task: { taskId: "task_review", ownerHandle: "critic", scope: "Review collected evidence within the result bound", acceptanceCriteria: ["Review recorded"], dependencies: ["task_collect"], expectedArtifacts: ["evidence_packet"], priority: 1 } });
-  await correction.drive(correctionRunId);
-  const afterReadmit = correction.projection(correctionRunId);
-  const reviewTask = afterReadmit.tasks.find((task) => task.taskId === "task_review");
-  assert.equal(reviewTask.revision, 2);
-  assert.equal(reviewTask.status, "settled", "the re-admitted reviewer ran the revised review");
-  assert.equal(reviewTask.verificationOutcome, "passed");
-  assert.notEqual(afterReadmit.members.find((member) => member.handle === "critic").status, "failed");
+  // ---- A failed attempt is retried, then the run settles on the failure -------
+  // Each failed attempt is retried automatically with its cause posted to the
+  // member; once the retries are exhausted the run settles failed and names the
+  // task instead of idling as running with nothing left to drive it.
+  const retryCwd = tmpFixture("pi-swarm-retry-");
+  const reviewerAttempts = [];
+  const failingReviewer = ({ task, packet }) => {
+    if (task?.taskId === "task_review") {
+      reviewerAttempts.push(packet.posts.map((post) => post.kind));
+      return { resultStatus: "failed", disposition: null, reason: "SUBAGENT_INVALID_RESULT", detail: "role-v2 result validation failed: $.dossier: dangling-evidenceIds:C1" };
+    }
+    const artifactId = `artifact_${task.taskId}_${task.revision}`;
+    return { resultStatus: "succeeded", disposition: "completed", artifacts: [{ artifactId, type: "evidence_packet", taskId: task.taskId, digest: `sha256:${task.taskId}`, artifact: {} }] };
+  };
+  const retrying = makeService(retryCwd, { handler: failingReviewer }).service;
+  const retryRun = retrying.create({ ...baseInput(), defer: true });
+  await retrying.drive(retryRun.runId);
+  const afterRetries = retrying.projection(retryRun.runId);
+  assert.equal(reviewerAttempts.length, 3, "one attempt plus the two default automatic retries");
+  assert.deepEqual(reviewerAttempts.map((kinds) => kinds.includes("system_notice")), [false, true, true], "every retry is told why the previous attempt failed");
+  const retryNotices = retrying.detail(retryRun.runId, { includeBodies: true }).posts.filter((post) => post.kind === "system_notice");
+  assert.equal(retryNotices.length, 2);
+  assert.match(retryNotices[0].body, /SUBAGENT_INVALID_RESULT: role-v2 result validation failed: \$\.dossier: dangling-evidenceIds:C1\)\. This is automatic retry 1 of 2/);
+  assert.equal(afterRetries.run.state, "failed");
+  assert.equal(afterRetries.run.terminalReason, "task-failed");
+  assert.equal(afterRetries.tasks.find((task) => task.taskId === "task_review").status, "failed");
+  assert.equal(afterRetries.members.find((member) => member.handle === "critic").status, "failed");
+
+  // A zero bound fails the member on its first failure, as every run journaled
+  // before the bound existed does on replay.
+  const noRetryCwd = tmpFixture("pi-swarm-no-retry-");
+  reviewerAttempts.length = 0;
+  const noRetry = makeService(noRetryCwd, { config: { limits: { maxAttemptRetries: 0 } }, handler: failingReviewer }).service;
+  const noRetryRun = noRetry.create({ ...baseInput(), defer: true });
+  await noRetry.drive(noRetryRun.runId);
+  assert.equal(reviewerAttempts.length, 1, "a zero bound fails the member on its first failure");
+  assert.equal(noRetry.projection(noRetryRun.runId).run.terminalReason, "task-failed");
 
   // ---- Cancellation -----------------------------------------------------------
   const cancelCwd = tmpFixture("pi-swarm-cancel-");

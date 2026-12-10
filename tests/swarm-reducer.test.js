@@ -247,6 +247,23 @@ assert.equal(readmitted.members.member_b.statusReason, "operator-readmitted");
 assert.equal(readmitted.tasks.task_review.status, "pending");
 assert.equal(readmitted.tasks.task_review.revision, 2);
 assert.equal(reduceSwarmEvents([...failedReview, reviseReview(18, SYSTEM)], RUN).members.member_b.status, "failed", "a system revision never re-admits a failed member");
+// A run that records a retry bound re-admits a member after a failed attempt
+// and releases its task; the member fails only once the bound is exhausted.
+const withRetries = (events) => events.map((event) => (event.type === "run.created" ? { ...event, payload: { ...event.payload, limits: { ...event.payload.limits, maxAttemptRetries: 1 } } } : event));
+const retried = reduceSwarmEvents(withRetries(failedReview), RUN);
+assert.equal(retried.members.member_b.status, "runnable", "the first failure is retried");
+assert.equal(retried.members.member_b.statusReason, "retrying:SUBAGENT_INVALID_RESULT");
+assert.equal(retried.tasks.task_review.status, "assigned", "the retried task is released, not failed");
+const exhausted = reduceSwarmEvents(withRetries([
+  ...failedReview,
+  ev(18, "attempt.reserved", { attemptId: "attempt_b2", memberId: "member_b", taskId: "task_review", taskRevision: 1, leaseEpoch: 1, continuityMode: "linked-continuation", predecessorAttemptId: "attempt_b1", deliveredSeqs: [], deliveredPostIds: [], tokenSha256: "sha256:tok2" }, { actor: SYSTEM }),
+  ev(19, "attempt.launched", { attemptId: "attempt_b2", subagentId: "sub_b2", receiptId: "rcpt_b2", continuityMode: "linked-continuation" }, { actor: SYSTEM }),
+  ev(20, "attempt.settled", { attemptId: "attempt_b2", resultStatus: "failed", disposition: null, reason: "SUBAGENT_INVALID_RESULT", subagentId: "sub_b2", receiptId: "rcpt_b2" }, { actor: SYSTEM }),
+]), RUN);
+assert.equal(exhausted.members.member_b.status, "failed", "a failure past the bound fails the member");
+assert.equal(exhausted.tasks.task_review.status, "failed");
+assert.equal(failedReviewState.members.member_b.status, "failed", "a run journaled without the bound replays its recorded no-retry outcome");
+
 const retiredReviewer = reduceSwarmEvents([...failedReview, ev(18, "member.retired", { memberId: "member_b", reason: "operator" }), reviseReview(19, OPERATOR)], RUN);
 assert.equal(retiredReviewer.members.member_b.status, "retired", "a retired member stays retired");
 

@@ -106,6 +106,7 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
   const active = activeAttempts(state);
   const capacity = Math.max(0, limits.maxConcurrentAttempts - active.length);
   const candidates = [];
+  const awaitingReply = [];
   for (const member of Object.values(state.members)) {
     if (TERMINAL_MEMBER_STATES.includes(member.status)) continue;
     if (!ELIGIBLE_MEMBER_STATES.includes(member.status)) {
@@ -122,7 +123,7 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
       result.deferred.push({ memberId: member.memberId, reason: task ? "no-unread-posts" : "task-not-ready" });
       continue;
     }
-    candidates.push({
+    const candidate = {
       memberId: member.memberId,
       handle: member.handle,
       taskId: task?.task.taskId || null,
@@ -135,7 +136,20 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
       priority: task?.task.priority ?? 0,
       readySeq: member.waitingSinceSeq || member.registeredSeq || 0,
       wakeReason: task ? (packet.posts.length ? "task-and-posts" : "task") : "posts",
-    });
+    };
+    // A member that asked a question waits for a reply before resuming its task.
+    if (member.lastDisposition === "needs_input" && !packet.posts.length) {
+      awaitingReply.push({ ...candidate, wakeReason: "no-reply" });
+      result.deferred.push({ memberId: member.memberId, reason: "awaiting-reply" });
+      continue;
+    }
+    candidates.push(candidate);
+  }
+  // A question nobody can answer must not stall the run: once nothing else can
+  // run, the asking members resume and proceed on their own judgment.
+  if (!candidates.length && !active.length && awaitingReply.length) {
+    result.deferred = result.deferred.filter((entry) => entry.reason !== "awaiting-reply");
+    candidates.push(...awaitingReply);
   }
   candidates.sort((left, right) => (right.priority - left.priority) || (left.readySeq - right.readySeq) || left.memberId.localeCompare(right.memberId));
   result.activations = candidates.slice(0, capacity).map(clone);
@@ -190,6 +204,15 @@ function candidateVerification(state) {
     .sort((left, right) => right.recordedSeq - left.recordedSeq)[0] || null;
 }
 
+/** The newest current verdict on the current candidate, or null when none was recorded. */
+function latestCandidateVerdict(state) {
+  if (!state.candidate || state.candidate.invalidatedSeq) return null;
+  const latest = Object.values(state.verifications)
+    .filter((verification) => verification.candidateDigest === state.candidate.digest && !verification.invalidatedSeq)
+    .sort((left, right) => right.recordedSeq - left.recordedSeq)[0];
+  return latest?.outcome || null;
+}
+
 function runOutcomeCandidate(state) {
   if (activeAttempts(state).length) return null;
   const unfinished = unfinishedTasks(state);
@@ -198,18 +221,16 @@ function runOutcomeCandidate(state) {
   if (!tasks.length) return { state: "failed", reason: "no-tasks-assigned" };
   const failedMembers = Object.values(state.members).filter((member) => member.status === "failed");
   const applied = Boolean(state.run.applyReceipt?.applied);
-  // A failed prerequisite blocks every dependent, so the run cannot make
-  // progress: settle it failed instead of reporting a deadlock on every
-  // pump. A failed task with no dependents blocks nothing and stays open
-  // for operator correction; the watchdog reports it as task-failed.
+  // A task fails only after its owner exhausted the automatic retries, so once
+  // nothing else can progress the run settles failed and names the task,
+  // instead of idling as `running` with nothing left to drive it.
   const failedTasks = tasks.filter((task) => task.status === "failed");
   const blockedByFailure = tasks.filter((task) => task.status === "blocked" && task.blockedReason === "prerequisite-failed");
-  if (blockedByFailure.length) return { state: "failed", reason: "task-failed", applied, tasks: failedTasks.map((task) => ({ taskId: task.taskId, ownerHandle: task.ownerHandle, failureReason: task.failureReason || null })), blocked: blockedByFailure.map((task) => task.taskId) };
-  if (failedTasks.length) return null;
+  if (failedTasks.length) return { state: "failed", reason: "task-failed", applied, tasks: failedTasks.map((task) => ({ taskId: task.taskId, ownerHandle: state.members[task.ownerMemberId]?.handle || null, failureReason: task.failureReason || null })), blocked: blockedByFailure.map((task) => task.taskId) };
   if (state.run.mutation === "isolated") {
     if (!state.candidate) return { state: "failed", reason: "candidate-missing", applied };
     if (state.candidate.invalidatedSeq) return { state: "failed", reason: "candidate-invalidated", applied };
-    if (!candidateVerification(state)) return { state: "failed", reason: "candidate-unverified", applied };
+    if (!candidateVerification(state)) return { state: "failed", reason: latestCandidateVerdict(state) === "failed" ? "verification-failed" : "candidate-unverified", applied };
     if (failedMembers.length) return { state: "partial", reason: "member-failed", members: failedMembers.map((member) => member.memberId), applied };
     return { state: "succeeded", reason: "verified-proposal-not-applied", candidateDigest: state.candidate.digest, applied };
   }

@@ -3,9 +3,10 @@
 /**
  * Source contracts for the `/swarm` command surface.
  *
- * The default `/swarm <task>` run edits files: a coder changes the repository
- * in an isolated workspace and an independent verifier checks the one
- * candidate, which reaches the parent only through `/swarm apply`. There is no
+ * The default `/swarm <task>` run edits files: a lead registers a plan, a coder
+ * implements that plan (delivered as its task input) in an isolated workspace
+ * and an independent verifier checks the one candidate against the same plan;
+ * the candidate reaches the parent only through `/swarm apply`. There is no
  * `mutation` subcommand; `/swarm readonly <task>` is the opt-in analysis run.
  *
  * A run that settles `succeeded` while its board and evidence are empty is a
@@ -43,9 +44,10 @@ assert.doesNotMatch(commandBlock, /"mutation"/, "there is no mutation subcommand
 const createBlock = swarmBlock('if (operation === "create")', 'if (operation === "readonly")');
 assert.ok(createBlock.length > 0, "the default /swarm create handler is present");
 assert.match(createBlock, /mutation: "isolated",\s*planApproved: true,\s*bindRoadmap: true/, "the default run is an isolated editing run with an approved plan and roadmap gate");
-assert.match(createBlock, /handle: "coder", roleId: "coder"[\s\S]*handle: "verifier", roleId: "patch-reviewer"/, "a coder edits and an independent patch reviewer verifies");
-assert.match(createBlock, /taskId: "task_code"[\s\S]*expectedArtifacts: \["proposed_patch"\]/, "the code task declares a proposed patch");
-assert.match(createBlock, /taskId: "task_verify"[\s\S]*expectedArtifacts: \["verification_receipt"\], dependencies: \["task_code"\]/, "the verify task depends on the code task and declares a verification receipt");
+assert.match(createBlock, /handle: "lead", roleId: "researcher"[\s\S]*handle: "coder", roleId: "coder"[\s\S]*handle: "verifier", roleId: "patch-reviewer"/, "a read-only lead plans, a coder edits and an independent patch reviewer verifies");
+assert.match(createBlock, /taskId: "task_plan", ownerHandle: "lead"[\s\S]*submit a bounded execution plan as roadmapPlan[\s\S]*expectedArtifacts: \["evidence_packet"\]/, "the plan task registers the plan as typed evidence");
+assert.match(createBlock, /taskId: "task_code", ownerHandle: "coder", dependencies: \["task_plan"\][\s\S]*Implement every milestone of the plan[\s\S]*expectedArtifacts: \["proposed_patch"\]/, "the code task receives the plan and declares a proposed patch");
+assert.match(createBlock, /taskId: "task_verify", ownerHandle: "verifier", dependencies: \["task_plan", "task_code"\][\s\S]*run the repository's checks[\s\S]*expectedArtifacts: \["verification_receipt"\]/, "the verify task checks the candidate against the plan and declares a verification receipt");
 assert.match(createBlock, /\/swarm readonly <task>/, "the usage names the read-only opt-in");
 
 const readOnlyBlock = swarmBlock('if (operation === "readonly")', 'if (operation === "doctor")');

@@ -94,22 +94,40 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     A run carried over a restart has no launch context until the new session binds one; its pump
     reserves no attempt meanwhile (`launch-context-unbound`) instead of launching a child that can
     only be refused, and every session operation that can wake a member binds the context first.
-    A failed task with no dependents stays open for operator correction: an operator assignment
-    or revision of that task re-admits its failed owner. A retired member stays retired, and a
-    system revision never re-admits a failed member.
+    A failed attempt is retried automatically (decision 14); a task fails only once its owner
+    exhausted those retries, and once nothing else can progress the run settles `failed`
+    (`task-failed`) and names the task, so an unattended run never idles as `running`. While the
+    run is still open, an operator assignment or revision of a failed task re-admits its failed
+    owner. A retired member stays retired, and a system revision never re-admits a failed member.
+    The bound roadmap is the parent's bookkeeping: a reconciliation that fails (for example
+    because the parent edited the bound roadmap) is recorded as the run's
+    `roadmapReconciliation` and never changes the run's outcome, so a verified candidate stays
+    applicable.
 11. **Dependencies hand off registered evidence, not posts.** When a task becomes ready, the
     scheduler selects the newest current `evidence_packet` of each prerequisite as the
     activation's `inputArtifactIds`; the reservation journals them, the delivery packet carries
     them as `inputs` (summary, `roadmapPlan`, findings, evidence) and the task text renders the
     plan and findings. A prerequisite member that submits without posting still hands its
     submitted plan to the dependent. Board posts remain the channel for
-    collaboration beyond that handoff. A dependent with no registered prerequisite evidence is
+    collaboration beyond that handoff: every activation names the run's members (handle, role,
+    brief), and a member that needs an answer posts a `question` to a peer and yields
+    `needs_input`. Its task stays open and the scheduler holds it (`awaiting-reply`) until a post
+    arrives; the question wakes the asked member, whose `answer` wakes the asker with its task.
+    A question nobody answers cannot stall the run: once nothing else can run, the asker resumes
+    with `wakeReason: "no-reply"`, and whatever it submits then settles its task. A dependent with no registered prerequisite evidence is
     told so explicitly. The published run view forwards each attempt's `inputArtifactIds`, and
     Fleet flags a dependent attempt that received none (`⚠ no prerequisite evidence`).
 12. **The default `/swarm <task>` run edits files; `/swarm readonly <task>` is the analysis run.**
-    The default run has a `coder` that changes whichever repository files the task needs in its
-    isolated workspace and a `patch-reviewer` that verifies the one candidate; the parent changes
-    only through `/swarm apply`. There is no `mutation` subcommand. A readonly run's members cannot
+    The default run plans, implements and verifies in one run: a read-only `lead` (researcher)
+    registers a bounded `roadmapPlan` (`task_plan`), a `coder` implements every milestone of that
+    plan, delivered as its task input, changing whichever repository files it needs in its
+    isolated workspace (`task_code`, depends on `task_plan`), and a `patch-reviewer` builds,
+    tests and inspects the one candidate against the same plan (`task_verify`, depends on both).
+    The patch-reviewer may run the repository's build and checks with `bash` in its isolated
+    candidate workspace but never edit: its verdict is bound to that workspace still holding
+    exactly the candidate, and a pass from a workspace whose content diverged (changed, added or
+    reverted paths, or an unreadable capture) is recorded as `not-run` with the diverged paths.
+    The parent changes only through `/swarm apply`. There is no `mutation` subcommand. A readonly run's members cannot
     change files, so the lead submits a bounded `roadmapPlan` and the worker checks it against the
     repository and turns it into file-level change steps (`task_refine`). Neither readonly task
     asks for execution or a board post the runtime does not require; the operator is pointed at
@@ -120,15 +138,33 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     launch contract and requests no budget, so no model-call, tool-call, wall-clock or queue-wait
     limit, and no role-sidecar submission phase, ends it before it submits or fails. The executor
     awaits the member's settlement (`SubagentService.awaitSubagent`) instead of a bounded
-    `waitSubagent`. A run has no deadline and no cap on activations, attempts per member, posts or
-    correction rounds; it ends by settling, an operator cancel, or closing the parent session.
-    The remaining run limits shape work rather than end it: member count, concurrent attempts,
-    post size, delivery packet size and the watchdog interval. A member's typed result keeps the
+    `waitSubagent`. A run has no deadline and no cap on activations, posts or operator correction
+    rounds; it ends by settling, an operator cancel, or closing the parent session. The run
+    limits shape work rather than end it: member count, concurrent attempts, post size, delivery
+    packet size and the watchdog interval, plus the two bounds on what the runtime does on its
+    own (decision 14). A member's typed result keeps the
     role result-size bound (`roleResultCharLimit`): the sidecar states it up front and validates
     `submit_role_result` with the parent's own validator (`validateRoleResultEnvelope`), so an
     oversized or otherwise invalid result is rejected while the member can still correct and
     resubmit it, instead of failing after it has finished. The projection reports usage
     through `counts` only.
+14. **An editing run finishes on its own.** Two run limits, recorded at creation, bound the
+    runtime's own recovery so an unattended run always ends:
+    - `maxAttemptRetries` (default 2, `PI_SWARM_MAX_ATTEMPT_RETRIES`): a member whose attempt
+      failed (an invalid submission, an empty patch, a crashed child) is re-admitted while its
+      consecutive failures stay within the bound, and its task is released rather than failed.
+      Each retry is preceded by a `system_notice` post naming the failure code and message, so the
+      member can avoid repeating it. Quota and approval blocks keep their own classification.
+    - `maxAutoCorrections` (default 3, `PI_SWARM_MAX_AUTO_CORRECTIONS`): a `failed` verdict on the
+      current candidate is returned to the producers whose patches it integrates. Each producer
+      task is revised through the ordinary correction path with a `correction_request` post
+      authored by the verifier member (its summary, findings and checks), the candidate is
+      invalidated, and the producer's next attempt starts from its own newest patch for the task
+      (seeded into its new workspace, so the next patch is cumulative). The rebuilt candidate is
+      verified again. Past the bound the run settles `failed` with `verification-failed`.
+    A run journaled before a bound existed replays with that bound at zero, so its recorded
+    outcomes never change. Operator corrections and re-admissions do not count against either
+    bound.
 
 ## Source mapping
 
@@ -155,9 +191,10 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 - Apply is operator-only (`/swarm apply`); it is never a model-callable tool. Run creation is
   also operator-only (`/swarm <task>`, `/swarm readonly <task>`); models can inspect the candidate
   but cannot create or apply it.
-- Mutation tasks must be independent in this release: a producer task with dependencies is refused
-  because dependent candidate materialization is not released.
-- `/swarm <task>` creates a bounded coder+verifier editing run and `/swarm readonly <task>` a
+- A producer task may depend only on read-only evidence tasks (such as the lead's plan), which it
+  receives as input; a producer depending on another producer's patch is refused because
+  dependent candidate materialization is not released.
+- `/swarm <task>` creates a lead+coder+verifier editing run and `/swarm readonly <task>` a
   researcher+worker analysis run (decision 12), because a coordinator role is `handler-only` and
   cannot launch as a sidecar. Operators can create custom runs through the service and typed
   plan/assign operations.
@@ -193,8 +230,19 @@ plan to the dependent through the packet and `swarm_inbox`; attempts record `inp
 `not-run` leaves artifacts `unverified`; bodies only on request), `tests/swarm-reducer.test.js`
 (verdict-only validation) and `tests/swarm-subagent-executor.test.js` (plan and findings kept in
 the packet and rendered into the dependent's task text, bounded).
+Autonomous completion is covered by `tests/swarm-mutation.test.js` (a planned lead+coder+verifier
+run hands the plan to both dependents; a failed verdict returns the verifier's findings to the
+coder, whose fix is verified without an operator; a verdict still failed after the default three
+rounds settles `verification-failed`; a diverged verifier workspace records `not-run`; a failed
+roadmap reconciliation keeps a verified run `succeeded`), `tests/swarm-runtime-controls.test.js`
+(two retries, each told the failure, then `task-failed`; a zero bound fails at once),
+`tests/swarm-reducer.test.js` (retry release, exhaustion and recorded no-retry replay),
+`tests/swarm-runtime.test.js` (a question waits for its answer; an unanswered question resumes
+on `no-reply` and settles) and `tests/swarm-subagent-executor.test.js` (member roster, own-patch
+seeding, verifier bash and workspace divergence).
 `tests/swarm-extension-source.test.js` pins the default `/swarm <task>` run to the isolated
-coder+verifier editing shape with its `proposed_patch` and `verification_receipt` declarations,
+lead+coder+verifier editing shape with its plan handoff, `proposed_patch` and
+`verification_receipt` declarations,
 pins `/swarm readonly <task>` to declare the `evidence_packet` its tasks must register, to ask the
 lead for a `roadmapPlan` and the worker for checked change steps rather than execution, and pins
 the published run view to forward the settlement's `unverified` detail and the candidate digest and

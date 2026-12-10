@@ -46,12 +46,44 @@ function inputLines(inputs) {
   return clip(lines.join("\n"), MAX_INPUT_TEXT);
 }
 
+/**
+ * Paths whose content in the verifier's workspace differs from the candidate:
+ * changed, reverted or added. A workspace whose capture is unreadable cannot
+ * show it still matches, so it diverges as a whole.
+ */
+function workspaceDivergence(candidate, verifierCapture) {
+  if (!Array.isArray(verifierCapture?.changedPaths)) return ["(verifier workspace capture unavailable)"];
+  const expected = new Map(candidate.changedPaths.map((entry) => [entry.path, entry.afterHash ?? null]));
+  const actual = new Map(verifierCapture.changedPaths.map((entry) => [entry.path, entry.afterHash ?? null]));
+  const diverged = new Set();
+  for (const [file, hash] of actual) if (!expected.has(file) || expected.get(file) !== hash) diverged.add(file);
+  for (const file of expected.keys()) if (!actual.has(file)) diverged.add(file);
+  return [...diverged].sort().slice(0, 32);
+}
+
+/** The newest patch this member registered for this task, superseded or not. */
+function latestOwnPatch(state, task, member) {
+  const own = Object.values(state.artifacts)
+    .filter((artifact) => artifact.type === "proposed_patch" && artifact.taskId === task.taskId && state.attempts[artifact.producerAttemptId]?.memberId === member.memberId)
+    .sort((left, right) => right.registeredSeq - left.registeredSeq)[0];
+  return own?.payload?.patchFile && own.payload.patchHash ? { patchFile: own.payload.patchFile, patchHash: own.payload.patchHash } : null;
+}
+
+/** Every member of the run, so a member knows whom it can ask or answer. */
+function rosterLine(state, member) {
+  const entries = Object.values(state.members)
+    .filter((peer) => peer.status !== "retired")
+    .map((peer) => `@${peer.handle} (${peer.roleId}${peer.memberId === member.memberId ? ", you" : ""}): ${clip(peer.brief, 200)}`);
+  return `Members: ${entries.join("; ")}`;
+}
+
 /** Deterministic task text: run scope, member brief, one task revision, bounded inbox. */
-function composeAttemptTask({ runId, state, member, task, packet, limits, candidate = null }) {
+function composeAttemptTask({ runId, state, member, task, packet, limits, candidate = null, previousPatch = null }) {
   const lines = [
     `Swarm run ${runId} — you are @${member.handle} (role ${member.roleId}).`,
     `Run task: ${clip(state.run.task, 1200)}`,
     `Member brief: ${clip(member.brief, 1200)}`,
+    rosterLine(state, member),
   ];
   if (task) {
     lines.push(`Task ${task.taskId} revision ${task.revision}: ${clip(task.scope, 1600)}`);
@@ -60,9 +92,11 @@ function composeAttemptTask({ runId, state, member, task, packet, limits, candid
     lines.push(`Dependencies: ${task.dependencies.length ? task.dependencies.join(", ") : "none"}`);
     if (packet.inputs?.length) lines.push(inputLines(packet.inputs));
     else if (task.dependencies.length) lines.push("Inputs: no prerequisite registered an evidence packet.");
+    if (previousPatch) lines.push(`Your workspace already contains your previous patch for this task (${previousPatch.patchHash.slice(0, 16)}); continue from it and fix it in place rather than starting over.`);
   } else {
     lines.push("No open task is assigned to you for this activation; respond to your inbox only.");
   }
+  if (packet.wakeReason === "no-reply") lines.push("No member answered your question; proceed with your best judgment and state the assumptions you made.");
   if (packet.posts.length) {
     lines.push("Inbox (oldest first):");
     for (const post of packet.posts) {
@@ -73,13 +107,13 @@ function composeAttemptTask({ runId, state, member, task, packet, limits, candid
     lines.push("Inbox: empty.");
   }
   lines.push(
-    "Collaboration: use swarm_post to message another member, swarm_inbox to read this activation's bounded delivery packet, and swarm_yield to declare how the activation ended.",
+    "Collaboration: use swarm_inbox to read this activation's bounded delivery packet and swarm_post to message another member by @handle. To ask a question you cannot settle from the repository, swarm_post kind \"question\" to that member, swarm_yield needs_input and submit your partial result; your task stays open and you are re-activated with the answer. Answer a question addressed to you with swarm_post kind \"answer\". Use swarm_yield to declare how the activation ended.",
     `Limits: at most ${limits.maxPostChars} characters per post.`,
   );
   if (state.run.mutation === "isolated" && member.roleId !== "patch-reviewer") {
     lines.push("Mutation: work only inside your leased isolated Git workspace and leave the parent working tree untouched. Your changed files become one immutable proposed patch; never claim the parent was changed or apply it yourself.");
   } else if (state.run.mutation === "isolated") {
-    lines.push("Mutation: the parent working tree is unchanged. You are the independent verifier for one integrated candidate; inspect only that candidate and report an exact passed/failed verdict with checks.");
+    lines.push("Mutation: the parent working tree is unchanged. You are the independent verifier for one integrated candidate, and your isolated workspace holds exactly that candidate. Build it and run the repository's checks there with bash, but never edit, create or delete repository files: a pass from a workspace that no longer matches the candidate is not accepted. Report an exact passed/failed verdict with the checks you ran; a failed verdict is sent back to the producer, so name exactly what must be fixed.");
   } else {
     lines.push("You may not modify the repository in this run: this is a read-only swarm. Register evidence through your typed role submission instead of editing files.");
   }
@@ -118,7 +152,7 @@ class SwarmSubagentExecutor {
   }
 
   /** Map a subagent result envelope onto a swarm settlement. */
-  static mapResult(result, { attempt, task, created, capture = null }) {
+  static mapResult(result, { attempt, task, created, capture = null, candidate = null, verifierCapture = null }) {
     const status = String(result?.status || "");
     const resultStatus = status === "succeeded" ? "succeeded" : status === "cancelled" ? "cancelled" : status === "timed_out" ? "timed_out" : "failed";
     const submission = result?.submitted_result && typeof result.submitted_result === "object" ? result.submitted_result : null;
@@ -169,6 +203,7 @@ class SwarmSubagentExecutor {
           checks: clone(rawVerification.checks || rawVerification.evidence || []),
           outcome,
           candidateDigest: rawVerification.candidateDigest || null,
+          workspaceDivergence: candidate && verifierCapture ? workspaceDivergence(candidate, verifierCapture) : [],
         }
       : null;
     // Diagnostics errors are serialized Error objects; the journal and run view
@@ -181,6 +216,7 @@ class SwarmSubagentExecutor {
       resultStatus,
       disposition: submission?.disposition && ["completed", "needs_input", "blocked_dependency", "blocked_approval", "handoff"].includes(submission.disposition) ? submission.disposition : null,
       reason: result?.reasonCode || firstError?.code || firstError?.message || null,
+      detail: firstError?.message ? clip(firstError.message, 600) : null,
       subagentId: created?.id || result?.subagent_id || null,
       receiptId: result?.receiptId || created?.launchDigest || null,
       usage,
@@ -220,7 +256,10 @@ class SwarmSubagentExecutor {
     const candidate = state.run.mutation === "isolated" && state.candidate && !state.candidate.invalidatedSeq ? state.candidate : null;
     const verifier = Boolean(task && (task.expectedArtifacts || []).includes("verification_receipt") && contract.mutationPolicy === "isolated-only");
     if (verifier && !candidate) throw new Error("a candidate verification attempt requires a built integrated candidate");
-    const taskText = composeAttemptTask({ runId, state, member, task, packet, limits, candidate: verifier ? candidate : null });
+    // A producer continues from its own newest patch for this task (after a
+    // correction request or a question), so its next patch is cumulative.
+    const previousPatch = contract.mutationPolicy === "proposed-patch" && task ? latestOwnPatch(state, task, member) : null;
+    const taskText = composeAttemptTask({ runId, state, member, task, packet, limits, candidate: verifier ? candidate : null, previousPatch });
     if (taskText.length > this.maxTaskText) throw new Error("swarm attempt task text exceeds its bound");
     const created = this.subagents.createSubagent({
       parentSessionId: context.parentSessionId,
@@ -244,6 +283,7 @@ class SwarmSubagentExecutor {
         swarmContinuityMode: attempt.continuityMode || null,
       },
       ...(verifier ? { seedPatches: [{ patchFile: candidate.patchFile, patchHash: candidate.patchHash }] } : {}),
+      ...(previousPatch ? { seedPatches: [{ patchFile: previousPatch.patchFile, patchHash: previousPatch.patchHash }] } : {}),
     });
     this.attemptSubagents.set(attempt.attemptId, created.id);
     this.subagentAttempts.set(created.id, attempt.attemptId);
@@ -270,7 +310,14 @@ class SwarmSubagentExecutor {
       try { capture = this.workspaces.readCapture(path.join(this.workspaces.rootDir, created.id)); }
       catch { capture = null; }
     }
-    return SwarmSubagentExecutor.mapResult(result, { attempt, task, created, capture });
+    // The verifier may build and test in its workspace, so its verdict is bound
+    // to that workspace still holding exactly the candidate's content.
+    let verifierCapture = null;
+    if (verifier && this.workspaces && result?.status === "succeeded") {
+      try { verifierCapture = this.workspaces.readCapture(path.join(this.workspaces.rootDir, created.id)); }
+      catch { verifierCapture = { changedPaths: null }; }
+    }
+    return SwarmSubagentExecutor.mapResult(result, { attempt, task, created, capture, candidate: verifier ? candidate : null, verifierCapture });
   }
 
   /** Interrupt the subagent that owns a swarm attempt, if it is still active. */
@@ -300,4 +347,4 @@ class SwarmSubagentExecutor {
   }
 }
 
-module.exports = { SwarmSubagentExecutor, composeAttemptTask, MAX_TASK_TEXT };
+module.exports = { SwarmSubagentExecutor, composeAttemptTask, latestOwnPatch, workspaceDivergence, MAX_TASK_TEXT };

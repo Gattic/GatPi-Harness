@@ -251,6 +251,66 @@ assert.equal(fs.readdirSync(runsDir).length, runCount, "a refused run creates no
 assert.throws(() => service.post({ runId, recipients: ["@scout"], kind: "operator_instruction", text: "late instruction" }), closedError);
 await assert.rejects(service.reconcile({ runId, resume: true }), closedError);
 
+// ---- Members ask and answer each other ------------------------------------
+// A member that asks a question keeps its task open and waits for the answer;
+// the asked member is woken by the question and its answer wakes the asker.
+function conversation({ answer }) {
+  const calls = [];
+  return {
+    calls,
+    handler: ({ task, packet, binding, member }) => {
+      calls.push({ handle: member.handle, taskId: task?.taskId || null, wakeReason: packet.wakeReason, posts: packet.posts.map((post) => `${post.authorHandle}:${post.kind}:${post.body}`) });
+      if (member.handle === "scout" && task?.taskId === "task_collect" && calls.filter((call) => call.handle === "scout").length === 1) {
+        channel.writeSwarmPost({ binding, kind: "question", recipients: ["@critic"], text: "Which recovery path should the evidence cover?", taskId: "task_collect" });
+        channel.writeSwarmYield({ binding, disposition: "needs_input", note: "waiting for @critic" });
+        return { resultStatus: "succeeded", disposition: "needs_input" };
+      }
+      if (member.handle === "critic" && !task) {
+        if (answer) channel.writeSwarmPost({ binding, kind: "answer", recipients: ["@scout"], text: "Cover the journal replay path.", taskId: "task_collect" });
+        return { resultStatus: "succeeded", disposition: "completed" };
+      }
+      // Asking again after an unanswered question settles the task with what was submitted.
+      if (member.handle === "scout" && task && packet.wakeReason === "no-reply") return { resultStatus: "succeeded", disposition: "needs_input", artifacts: [{ artifactId: "artifact_task_collect_assumed", type: "evidence_packet", taskId: task.taskId, artifact: { summary: "Covered the journal replay path by assumption" } }] };
+      return { resultStatus: "succeeded", disposition: "completed", artifacts: task ? [{ artifactId: `artifact_${task.taskId}_${calls.length}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: `${task.taskId} done` } }] : [] };
+    },
+  };
+}
+
+const askCwd = tmpFixture("pi-swarm-ask-");
+const answered = conversation({ answer: true });
+const asking = makeService(askCwd, { handler: answered.handler, config: { limits: { maxConcurrentAttempts: 1 } } });
+const askRun = asking.service.create({ ...baseInput(), defer: true });
+await asking.service.drive(askRun.runId);
+assert.equal(asking.service.projection(askRun.runId).run.state, "succeeded");
+assert.deepEqual(answered.calls.map((call) => `${call.handle}/${call.taskId}/${call.wakeReason}`), [
+  "scout/task_collect/task",
+  "critic/null/posts",
+  "scout/task_collect/task-and-posts",
+  "critic/task_review/task",
+], "the asker waits for the answer instead of being re-activated at once");
+assert.deepEqual(answered.calls[1].posts, ["scout:question:Which recovery path should the evidence cover?"]);
+assert.deepEqual(answered.calls[2].posts, ["critic:answer:Cover the journal replay path."], "the answer reaches the asker with its still-open task");
+const askedTask = asking.service.projection(askRun.runId).tasks.find((task) => task.taskId === "task_collect");
+assert.equal(askedTask.revision, 1, "the question kept the same task revision open");
+await asking.service.close();
+
+// A question nobody answers cannot stall the run: once nothing else can run,
+// the asker resumes on its own judgment, and asking again settles its task.
+const unansweredCwd = tmpFixture("pi-swarm-unanswered-");
+const unanswered = conversation({ answer: false });
+const silent = makeService(unansweredCwd, { handler: unanswered.handler, config: { limits: { maxConcurrentAttempts: 1 } } });
+const silentRun = silent.service.create({ ...baseInput(), defer: true });
+await silent.service.drive(silentRun.runId);
+assert.equal(silent.service.projection(silentRun.runId).run.state, "succeeded");
+assert.deepEqual(unanswered.calls.map((call) => `${call.handle}/${call.taskId}/${call.wakeReason}`), [
+  "scout/task_collect/task",
+  "critic/null/posts",
+  "scout/task_collect/no-reply",
+  "critic/task_review/task",
+]);
+assert.equal(silent.service.projection(silentRun.runId).tasks.find((task) => task.taskId === "task_collect").artifactId, "artifact_task_collect_assumed");
+await silent.service.close();
+
 console.log("swarm-runtime happy-path tests passed");
 })().catch((error) => {
   console.error(error);
