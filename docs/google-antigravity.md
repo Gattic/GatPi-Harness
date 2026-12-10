@@ -1,10 +1,16 @@
 # Google Antigravity provider (multi-login)
 
-`multi-login` registers two independent Google Antigravity providers:
+The preferred way to use Gemini 4 models in Pi is GatPi's own `google-ai-ultra`
+provider: Pi calls the Gemini API directly on a personal Google AI Ultra plan,
+through Pi's own agent loop and tools (see
+[Google AI Ultra plan](#google-ai-ultra-plan-preferred) below). `multi-login`
+keeps two independent Google Antigravity providers beside it:
 
 - `google-antigravity-acp` is **registered by default**. It drives Google's
-official Antigravity ACP server and is the preferred path for the models the
-Antigravity client exposes, including Gemini 4 Neon and Carbon.
+official Antigravity ACP server, an allowed Antigravity integration, for the
+models the Antigravity client exposes, including Gemini 4 Neon and Carbon. It
+draws on the plan's Antigravity limits, not on the Ultra plan's third-party
+allowance, so it is the fallback when that allowance is used up.
 - `google-antigravity` is the subscription-backed Cloud Code Assist surface and
 remains **opt-in** through `accounts`. It uses a Google OAuth client plus the
 `v1internal:streamGenerateContent` endpoint, not the Gemini API. Pi's own
@@ -12,6 +18,49 @@ remains **opt-in** through `accounts`. It uses a Google OAuth client plus the
 
 An `accounts` entry for either provider creates `-account-N` aliases and
 priority slots; it is not required to register the ACP provider.
+
+## Google AI Ultra plan (preferred)
+
+Google lists Pi among the coding agents that may use a personal Google AI Ultra
+plan directly ([Google's guide](https://aistudio.google.com/docs/google-ai-plan-in-other-apps)).
+The `google-ai-ultra` provider is part of GatPi itself, not of this extension:
+it signs in with Google OAuth (PKCE and DPoP) and sends requests to the Gemini
+Interactions API on the plan's monthly third-party allowance. Its models are
+Gemini 4 Hydrogen, Neon and Carbon and Gemini 3.5 Flash-Lite. It is
+independent of both Antigravity providers: no Antigravity token, runtime or
+quota is involved, and Google keeps the two connections apart.
+
+GatPi ships no Google OAuth client for it. Supply a client that Google approved
+for the plan once per machine in `~/.pi/agent/google-ai-ultra-oauth.json` (mode
+`600`, `{"clientId": "…", "clientSecret": "…"}`), restart Pi, then:
+
+```
+/login google-ai-ultra
+```
+
+Google ends the sign-in after 7 days, and Pi then asks for `/login` again. The
+plan excludes Google Search grounding, image generation and text-to-speech.
+GatPi's [subscriptions guide](https://github.com/Gattic/GatPi/blob/main/packages/coding-agent/docs/subscriptions.md#google-ai-ultra-plan)
+has the details.
+
+To prefer the direct models and fall back to ACP for the same model once the
+allowance is used up, list both in the multi-login priority:
+
+```json
+{
+  "priority": [
+    "google-ai-ultra/gemini-4-neon",
+    "google-antigravity-acp/gemini-4-neon",
+    "anthropic/claude-opus-5-5"
+  ]
+}
+```
+
+A used-up monthly allowance (Google's "reached your monthly … allowance", or
+Pi's "Monthly Google AI Ultra allowance reached") and an ineligible account
+(403) are account failures, so the session moves down the list. Google's
+one-minute burst limit and a model outside the plan are not: Pi retries the
+first and reports the second. `google-ai-ultra` has no `accounts` aliases.
 
 ## OAuth client credentials
 
@@ -531,13 +580,19 @@ Set `PI_AI_ANTIGRAVITY_VERSION` to announce a different IDE build.
 Cloud Code Assist reports exhausted plans as "You have exhausted your
 capacity…" and rejects keys as "API key not valid". Both now classify as
 account failures, so multi-login fails over to the next account instead of
-retrying the exhausted one.
+retrying the exhausted one. The Google AI Ultra plan's used-up allowance
+classifies the same way (see above).
 
 ## Risks
 
-- Google's terms scope this OAuth client to its own IDE. Driving it from Pi is
-  outside that grant; an account can lose access. Use it only on accounts you
-  accept that risk for.
+- Google's terms scope the Antigravity OAuth client to its own IDE. Driving it
+  from Pi (the opt-in `google-antigravity` provider) is outside that grant, and
+  Google's Ultra plan guide states it outright: reusing an Antigravity login or
+  OAuth token outside the official Antigravity runtime violates the Antigravity
+  terms, even inside an eligible app, and may suspend Antigravity access. Use it
+  only on accounts you accept that risk for; `google-ai-ultra` and the ACP
+  provider cover the same models without it. The ACP provider runs the official
+  runtime and is not affected.
 - The handshake is undocumented and may change without notice. The providers
   are isolated in `extensions/multi-login/antigravity/` and
   `extensions/multi-login/antigravity-acp/` for that reason.
