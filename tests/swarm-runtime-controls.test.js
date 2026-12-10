@@ -39,6 +39,13 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   });
 }
 
+// The packet the runtime writes before launching an attempt; swarm_post needs its roster.
+function deliverPacket(service, runId, { memberId, attemptId, taskId }, controlDir) {
+  const journal = service.journal(runId);
+  const state = journal.state();
+  channel.writeDelivered(controlDir, attemptId, service.buildDeliveryPacket(state, state.members[memberId], attemptId, { taskId }, journal));
+}
+
 (async () => {
   // ---- Posts, dedupe and negative controls -----------------------------------
   const postCwd = tmpFixture("pi-swarm-posts-");
@@ -72,8 +79,11 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   const attemptB = "attempt_00000000000000b1";
   reserveAttempt(ingest, ingestRunId, { memberId: ingestScout, attemptId: attemptA, taskId: "task_collect" });
   reserveAttempt(ingest, ingestRunId, { memberId: ingestCritic, attemptId: attemptB, taskId: "task_review" });
+  deliverPacket(ingest, ingestRunId, { memberId: ingestScout, attemptId: attemptA, taskId: "task_collect" }, controlDir);
+  deliverPacket(ingest, ingestRunId, { memberId: ingestCritic, attemptId: attemptB, taskId: "task_review" }, controlDir);
 
-  channel.writeSwarmPost({ binding: bindingFor(ingestRunId, ingestScout, attemptA, controlDir), kind: "progress_summary", recipients: ["@critic"], text: "half way", taskId: "task_collect" });
+  // A bare handle, as the board shows it, is what a member replying to an author writes.
+  channel.writeSwarmPost({ binding: bindingFor(ingestRunId, ingestScout, attemptA, controlDir), kind: "progress_summary", recipients: ["critic"], text: "half way", taskId: "task_collect" });
   const wrongToken = channel.writeSwarmPost({ binding: bindingFor(ingestRunId, ingestScout, attemptA, controlDir), kind: "question", recipients: ["@critic"], text: "wrong token record" });
   const wrongRecord = JSON.parse(fs.readFileSync(wrongToken.file, "utf8"));
   wrongRecord.token = "c".repeat(64);
@@ -85,7 +95,7 @@ function reserveAttempt(service, runId, { memberId, attemptId, taskId }) {
   fs.writeFileSync(unknownAttempt.file, JSON.stringify(staleRecord), { mode: 0o600 });
 
   const ingested = ingest.ingestInbound(ingestRunId, attemptA);
-  assert.equal(ingested.accepted, 1, "the correctly bound record is accepted");
+  assert.equal(ingested.accepted, 1, "the correctly bound record addressed by bare handle is accepted");
   assert.equal(ingested.rejected + ingested.quarantined, 2, "a wrong token and an unknown attempt are refused");
   assert.deepEqual(channel.listInbound(controlDir), [siblingPost.file], "a concurrent sibling's record is left for its own ingest");
   assert.ok(fs.readdirSync(path.join(controlDir, "quarantine")).length >= 2, "rejected records are quarantined, not deleted");

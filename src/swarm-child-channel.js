@@ -23,6 +23,8 @@ const {
   POST_KINDS,
   sanitizePostText,
   validatePostKind,
+  validatePostText,
+  resolveRecipients,
   contractError,
 } = require("./swarm-contracts");
 
@@ -111,17 +113,20 @@ function channelDir(binding, name) {
 }
 
 /**
- * Child: propose one board post. The parent resolves recipients against live
- * membership; the child only names handles it was briefed with.
+ * Child: propose one board post. The parent ingests the record only after the
+ * attempt settles, so the child applies the parent's checks first, resolving
+ * recipients against the delivered roster: a post the parent would refuse
+ * fails here, where the member can still correct it.
  */
 function writeSwarmPost({ binding, kind, recipients, text, taskId = null, correlationId = null, now = Date.now() }) {
   if (!binding) throw contractError("SWARM_CHILD_BINDING_MISSING", "swarm_post requires a swarm member binding");
   validatePostKind(kind);
-  const body = sanitizePostText(text);
-  if (!body) throw contractError("SWARM_POST_EMPTY", "swarm post body is empty");
-  if (body.length > binding.maxPostChars) throw contractError("SWARM_POST_TOO_LARGE", `swarm post body exceeds ${binding.maxPostChars} characters`);
+  const body = validatePostText(text, { maxPostChars: binding.maxPostChars });
   const targets = (Array.isArray(recipients) ? recipients : [recipients]).map((value) => String(value || "").trim()).filter(Boolean);
   if (!targets.length) throw contractError("SWARM_RECIPIENTS_REQUIRED", "swarm post requires at least one recipient");
+  const inbox = readSwarmInbox({ binding });
+  if (!inbox.present) throw contractError("SWARM_INBOX_MISSING", "swarm_post requires the delivery packet the runtime writes before launch");
+  resolveRecipients({ recipients: targets, members: inbox.members, authorMemberId: binding.memberId });
   const record = {
     schemaVersion: CHANNEL_SCHEMA_VERSION,
     kind: "post",

@@ -309,7 +309,9 @@ function validatePostKind(kind) {
 }
 
 /**
- * Resolve @handle, @group and @all against the run's membership. Resolution
+ * Resolve member ids, handles, groups and @all against the run's membership.
+ * The leading @ is optional: the board and delivery packets show bare handles,
+ * so a member replying to an author by that name must resolve. Resolution
  * happens when the post is accepted, so a later membership revision never
  * retroactively delivers an old post to a new member. The author is removed
  * from the resolved set: a member cannot wake itself through the board.
@@ -332,18 +334,14 @@ function resolveRecipients({ recipients, members, authorMemberId }) {
   for (const entry of requested) {
     const token = String(entry || "").trim();
     if (!token) continue;
-    if (token === "@all") {
-      for (const member of members || []) resolved.add(member.memberId);
+    if (memberIds.has(token)) {
+      resolved.add(token);
       continue;
     }
-    if (token.startsWith("@")) {
-      const name = normalizeHandle(token);
-      if (byHandle.has(name)) resolved.add(byHandle.get(name));
-      else if (byGroup.has(name)) for (const id of byGroup.get(name)) resolved.add(id);
-      else unknown.push(token);
-      continue;
-    }
-    if (memberIds.has(token)) resolved.add(token);
+    const name = normalizeHandle(token);
+    if (name === "all") for (const member of members || []) resolved.add(member.memberId);
+    else if (byHandle.has(name)) resolved.add(byHandle.get(name));
+    else if (byGroup.has(name)) for (const id of byGroup.get(name)) resolved.add(id);
     else unknown.push(token);
   }
   if (unknown.length) throw contractError("SWARM_RECIPIENT_UNKNOWN", `unknown swarm recipient: ${unknown.join(", ")}`);

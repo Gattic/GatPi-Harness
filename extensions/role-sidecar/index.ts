@@ -8,7 +8,7 @@ const require = createRequire(import.meta.url);
 const { SpecialistToolsAdapter } = require("../../src/integration-boundary.js");
 const { swarmBindingFromEnv, writeSwarmPost, writeSwarmYield, readSwarmInbox, SWARM_CHANNEL_TOOLS } = require("../../src/swarm-child-channel.js");
 const { POST_KINDS: SWARM_POST_KINDS, DISPOSITIONS: SWARM_DISPOSITIONS } = require("../../src/swarm-contracts.js");
-const { roleResultCharLimit, validateRoleResultEnvelope } = require("../../src/role-result-schemas.js");
+const { normalizePublicSubmission, roleResultCharLimit, validateRoleResultEnvelope } = require("../../src/role-result-schemas.js");
 const specialistTools = new SpecialistToolsAdapter();
 
 const MAX_DIAGNOSTIC_CHARS = 4000;
@@ -128,37 +128,6 @@ function safePath(root: string, input: any, allowedPrivateReadPaths: string[] = 
     }
   } catch { return false; }
   return true;
-}
-function normalizeVerificationStatus(status: any) {
-  const value = String(status || "unchecked").trim().toLowerCase().replace(/_/g, "-");
-  return ["not-run", "not-checked", "unverified"].includes(value) ? "unchecked" : value;
-}
-function publicSubmission(params: any) {
-  const roadmapPlan = params?.roadmapPlan && typeof params.roadmapPlan === "object" && !Array.isArray(params.roadmapPlan)
-    ? {
-        title: String(params.roadmapPlan.title || "").trim(),
-        milestones: Array.isArray(params.roadmapPlan.milestones) ? params.roadmapPlan.milestones.map((milestone: any) => ({
-          title: String(milestone?.title || "").trim(),
-          goals: Array.isArray(milestone?.goals) ? milestone.goals.map((goal: any) => String(goal || "").trim()) : [],
-        })) : [],
-      }
-    : null;
-  const submission: any = {
-    summary: String(params?.summary || "").trim(),
-    findings: Array.isArray(params?.findings) ? params.findings : [],
-    evidence: Array.isArray(params?.evidence) ? params.evidence : [],
-    artifacts: Array.isArray(params?.artifacts) ? params.artifacts : [],
-    proposedPatch: params?.proposedPatch ?? null,
-    verification: params?.verification && typeof params.verification === "object"
-      ? { status: normalizeVerificationStatus(params.verification.status), evidence: Array.isArray(params.verification.evidence) ? params.verification.evidence : [] }
-      : { status: "unchecked", evidence: [] },
-    ...(roadmapPlan ? { roadmapPlan } : {}),
-  };
-  if (params?.analysisPlan && typeof params.analysisPlan === "object" && !Array.isArray(params.analysisPlan)) submission.analysisPlan = params.analysisPlan;
-  for (const field of ["claims", "evidenceRefs", "auditDecisions", "disagreements", "rejectedClaims", "unresolvedGaps", "recommendedActions"]) if (Array.isArray(params?.[field])) submission[field] = params[field];
-  if (params?.coverage && typeof params.coverage === "object" && !Array.isArray(params.coverage)) submission.coverage = params.coverage;
-  for (const field of ["dossier", "visualCritique", "manifestValidation", "filterResult", "sourceReading", "workflow", "objectiveScore", "candidatePackage", "reviewDecision", "auditDecision", "candidate"]) if (params?.[field] && typeof params[field] === "object" && !Array.isArray(params[field])) submission[field] = params[field];
-  return submission;
 }
 function budgetInstruction(budget: RoleContract["budget"], submissionPhaseAfterModelCalls: number) {
   if (budget === null) return "";
@@ -296,7 +265,7 @@ export default function roleSidecar(pi: ExtensionAPI) {
     pi.registerTool({
       name: "swarm_post",
       label: "Swarm post",
-      description: "Propose one board post to named member handles. The runtime resolves recipients, enforces run policy, and validates the record; this call never mutates the journal directly.",
+      description: "Propose one board post. Recipients are run members by handle (lead or @lead), @group or @all, as listed in the swarm_inbox roster; the call fails on an unknown recipient or a refused body. The runtime records the post on the board when this activation settles; this call never mutates the journal directly.",
       parameters: Type.Object({
         kind: Type.Unsafe<string>({ type: "string", enum: SWARM_POST_KINDS }),
         recipients: Type.Array(Type.String(), { minItems: 1, maxItems: 32 }),
@@ -332,15 +301,17 @@ export default function roleSidecar(pi: ExtensionAPI) {
     async execute(_id: string, params: any, _signal: AbortSignal | undefined, _update: any, ctx: any) {
       if (submissionAccepted) throw new Error("role result was already submitted successfully");
       for (const field of contract.outputSchema?.required || []) if (!Object.prototype.hasOwnProperty.call(params || {}, field) || params?.[field] === undefined) throw new Error(`role result missing required field: ${field}`);
-      const submission = publicSubmission(params);
+      const submission = normalizePublicSubmission(params, { maxResultChars });
+      // The envelope identity follows the submission so a submitted
+      // schemaVersion or contractVersion can never replace the sidecar's own.
       const result = {
+        ...submission,
         schemaVersion: 2,
         contractVersion: "role-v2",
         subagentId,
         roleId: contract.roleId,
         status: "succeeded",
         termination: { code: "submitted", stopReason: "toolUse", message: "typed role result submitted" },
-        ...submission,
         diagnostics: {
           modelCalls,
           toolCalls: toolCallIds.size,

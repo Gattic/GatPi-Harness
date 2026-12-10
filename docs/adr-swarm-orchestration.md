@@ -37,7 +37,11 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 5. **Child collaboration is a capability channel.** The parent creates a private run-scoped control
    directory; the child writes typed posts/yields into `inbound/` and reads its bounded activation
    packet from `delivered/`. The parent re-validates every inbound record against the attempt it
-   launched. Children never touch the journal or coordinator tools. The channel tools are granted to
+   launched. Because the parent ingests posts only when the attempt settles, `swarm_post` applies
+   the same body checks and resolves recipients against the roster in the delivery packet first, so
+   a post the parent would quarantine fails the call while the member can still correct it.
+   Recipients are member handles with or without `@`, `@group` or `@all`; the board shows handles
+   bare. Children never touch the journal or coordinator tools. The channel tools are granted to
    the member launch, not declared by a role: `SwarmSubagentExecutor` extends the launch contract with
    `swarm_inbox`/`swarm_post`/`swarm_yield` before `createSubagent`, so the stored tool policy, the
    child `--tools` allowlist and the sidecar's own policy gate stay one source of truth. A swarm-bound

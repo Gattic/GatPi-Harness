@@ -18,6 +18,8 @@ const { applyRoadmapPlan } = require("../src/roadmap-plan-application.js");
 const { EvidenceStore, createEvidencePacket } = require("../src/evidence-binder.js");
 const { currentMemorySourceEvidence } = require("../src/memory-effectiveness-source.js");
 const { ROLE_OUTPUT_SCHEMAS, validateJsonSchema } = require("../src/role-result-schemas.js");
+const { DEFAULT_ROLE_CONTRACTS } = require("../src/role-contracts.js");
+const { requireTestCommands } = require("../src/swarm-subagent-executor.js");
 const { HermesAdvisoryAdapter } = require("../src/integration-boundary.js");
 
 const piPackageRoot = requirePiPackageRoot("extension-load tests");
@@ -787,6 +789,25 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           const malformedContract = { ...contract, toolPolicy: { allowedTools: [...contract.toolPolicy.allowedTools, "write"], deniedTools: contract.toolPolicy.deniedTools } };
           process.env.PI_ROLE_CONTRACT_B64 = Buffer.from(JSON.stringify(malformedContract)).toString("base64url");
           assert.throws(() => fn(stubPi({ commands: [], tools: [] })), /both allows and denies: write/);
+
+          // A swarm candidate verifier's contract requires verification.testCommands;
+          // the child must carry them into the envelope its validator checks.
+          const candidateVerifier = requireTestCommands(DEFAULT_ROLE_CONTRACTS.find((role) => role.roleId === "patch-reviewer"));
+          process.env.PI_ROLE_CONTRACT_B64 = Buffer.from(JSON.stringify(candidateVerifier)).toString("base64url");
+          const verifierState = { commands: [], tools: [], toolDefs: [], hooks: [], activeTools: [] };
+          fn(stubPi(verifierState));
+          const verifierSubmit = verifierState.toolDefs.find((tool) => tool.name === "submit_role_result");
+          const submitContext = { cwd: process.cwd(), sessionManager: { getSessionFile: () => null } };
+          const verdict = {
+            summary: "Candidate builds and its repository checks pass in the isolated workspace.",
+            findings: [],
+            evidence: [{ kind: "command", command: "npm test", observation: "all tests passed" }],
+            verification: { status: "passed", evidence: ["npm test passed"], testCommands: ["npm run build", "npm test"] },
+          };
+          await assert.rejects(() => verifierSubmit.execute("verdict-without-commands", { ...verdict, verification: { status: "passed", evidence: ["npm test passed"] } }, undefined, undefined, submitContext), /\$\.verification\.testCommands missing required property/, "a verdict without test commands is refused while the child can still correct it");
+          const submittedVerdict = await verifierSubmit.execute("verdict", { ...verdict, schemaVersion: 1 }, undefined, undefined, submitContext);
+          assert.deepEqual(submittedVerdict.details.result.verification.testCommands, ["npm run build", "npm test"], "the submitted envelope carries the verifier's test commands");
+          assert.equal(submittedVerdict.details.result.schemaVersion, 2, "a submitted schemaVersion never replaces the sidecar's envelope identity");
         } finally {
           if (oldEnabled === undefined) delete process.env.PI_ROLE_SIDECAR; else process.env.PI_ROLE_SIDECAR = oldEnabled;
           if (oldContract === undefined) delete process.env.PI_ROLE_CONTRACT_B64; else process.env.PI_ROLE_CONTRACT_B64 = oldContract;

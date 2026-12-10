@@ -1,5 +1,20 @@
 # Changelog
 
+## swarm-verifier-submission-and-posts - 2026-12-11
+
+- A swarm candidate verifier can submit its verdict again. The role sidecar
+  built its submission from its own copy of the public field list, which
+  dropped `verification.testCommands`, so every verdict failed with
+  `$.verification.testCommands missing required property`. The sidecar now
+  uses the parent's `normalizePublicSubmission`, which also owns the
+  `not-run`/`not-checked`/`unverified` to `unchecked` status aliasing.
+- Member posts addressed by bare handle (`lead`, as the board shows it) reach
+  the board. Recipient resolution accepted only `@lead` or a member id, so the
+  parent quarantined such posts after the attempt while the child had been
+  told they were queued. Handles now resolve with or without `@`, and
+  `swarm_post` checks the body and resolves recipients against the roster now
+  carried in the delivery packet, so an unknown recipient fails the call.
+
 ## swarm-apply-and-test - 2026-12-11
 
 - An editing `/swarm <task>` run now applies its verified candidate to the
