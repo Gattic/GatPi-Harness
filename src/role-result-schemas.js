@@ -14,6 +14,9 @@ const ANALYSIS_ASSIGNMENTS_MAX = 8;
 const SYNTHESIS_ITEMS_MAX = 32;
 const RESULT_STATUSES = Object.freeze(["succeeded", "failed", "cancelled", "timed_out"]);
 const VERIFICATION_STATUSES = Object.freeze(["unchecked", "passed", "failed"]);
+// The exact shell commands, run from the repository root, that build and test
+// the verified change; a swarm runs them again on the parent tree after applying it.
+const VERIFICATION_TEST_COMMANDS_SCHEMA = Object.freeze({ type: "array", maxItems: 16, items: { type: "string", minLength: 1, maxLength: 2000 } });
 
 const ROADMAP_PLAN_SCHEMA = Object.freeze({
   type: "object",
@@ -146,6 +149,7 @@ const publicResultProperties = {
     properties: {
       status: { enum: VERIFICATION_STATUSES },
       evidence: { type: "array" },
+      testCommands: VERIFICATION_TEST_COMMANDS_SCHEMA,
     },
   },
   roadmapPlan: ROADMAP_PLAN_SCHEMA,
@@ -274,6 +278,7 @@ const ROLE_OUTPUT_SCHEMAS = Object.freeze({
       properties: {
         status: { enum: VERIFICATION_STATUSES },
         evidence: { type: "array", minItems: 1 },
+        testCommands: VERIFICATION_TEST_COMMANDS_SCHEMA,
       },
     },
   }),
@@ -316,7 +321,11 @@ function normalizePublicSubmission(input = {}, { maxResultChars = DEFAULT_ROLE_R
     artifacts: Array.isArray(input.artifacts) ? input.artifacts : [],
     proposedPatch: input.proposedPatch ?? input.proposed_patch ?? null,
     verification: input.verification && typeof input.verification === "object"
-      ? { status: input.verification.status || "unchecked", evidence: Array.isArray(input.verification.evidence) ? input.verification.evidence : [] }
+      ? {
+          status: input.verification.status || "unchecked",
+          evidence: Array.isArray(input.verification.evidence) ? input.verification.evidence : [],
+          ...(Array.isArray(input.verification.testCommands) ? { testCommands: input.verification.testCommands } : {}),
+        }
       : { status: "unchecked", evidence: [] },
     ...(roadmapPlan ? { roadmapPlan } : {}),
   };

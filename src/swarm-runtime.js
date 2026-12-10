@@ -32,6 +32,7 @@ const {
   resolveRecipients,
   detectTaskCycles,
   sanitizePostText,
+  normalizeTestCommands,
   newSwarmId,
   nowIso,
   sha256,
@@ -59,6 +60,42 @@ class SwarmRuntimeError extends Error {
 
 function runtimeError(code, message, details) {
   return new SwarmRuntimeError(code, message, details);
+}
+
+/**
+ * Bounded receipts for the post-apply test commands that ran. Only a command
+ * that did not pass keeps its output tail, and a tail that matches a credential
+ * pattern is withheld.
+ */
+function testReceipts(testRun) {
+  return (testRun?.tests || []).map((test) => {
+    let outputTail = null;
+    const tail = test.status === "passed" ? "" : sanitizePostText(test.outputTail).slice(-2000);
+    if (tail) {
+      try {
+        outputTail = validatePostText(tail, { maxPostChars: 2000 });
+      } catch (error) {
+        if (error?.code !== "SWARM_POST_SECRET_SUSPECTED") throw error;
+        outputTail = "(withheld: the output matched a credential pattern)";
+      }
+    }
+    return { command: test.command, status: test.status, exitCode: test.exitCode, timedOut: test.timedOut, durationMs: test.durationMs, error: test.error || null, outputTail };
+  });
+}
+
+/**
+ * One runtime-authored post body from `lines`, bounded to the run's post limit.
+ * A body that matches a credential pattern is replaced by `withheld`.
+ */
+function boundedNote(limits, lines, withheld) {
+  const note = sanitizePostText(lines.join("\n"));
+  const bounded = note.length > limits.maxPostChars ? `${note.slice(0, limits.maxPostChars - 1)}…` : note;
+  try {
+    return validatePostText(bounded, { maxPostChars: limits.maxPostChars });
+  } catch (error) {
+    if (error?.code !== "SWARM_POST_SECRET_SUSPECTED") throw error;
+    return withheld;
+  }
 }
 
 /**
@@ -93,6 +130,7 @@ class SwarmService {
     resolveAttempt = null,
     candidateBuilder = null,
     patchService = null,
+    postApplyTests = null,
     env = process.env,
   } = {}) {
     this.cwd = cwd;
@@ -114,6 +152,7 @@ class SwarmService {
     this.resolveAttempt = resolveAttempt;
     this.candidateBuilder = candidateBuilder;
     this.patchService = patchService;
+    this.postApplyTests = postApplyTests;
     this.runs = new Map();
     this.listeners = new Set();
     this.closed = false;
@@ -252,6 +291,7 @@ class SwarmService {
         contractFor: (roleId) => this.roleContractFor(roleId),
         candidateBuilder: this.candidateBuilder,
         patchService: this.patchService,
+        postApplyTests: this.postApplyTests,
       });
     } else {
       this.assertReadOnlyMembership(memberSpecs);
@@ -793,23 +833,31 @@ class SwarmService {
     });
   }
 
-  /**
-   * Return a failed verdict on the current candidate to the producers whose
-   * patches it integrates. Each producer task is revised with the verifier's
-   * findings posted to its owner as a correction request, and the owner's next
-   * attempt starts from its own previous patch. The automatic rounds are bounded
-   * per task; past the bound the run settles on the failed verdict.
-   */
+  /** Return the verifier's failed verdict on the current candidate to its producers. */
   returnFailedVerdict(runId, verifierAttempt, journal) {
+    const state = journal.state();
+    if (!state.candidate || state.candidate.invalidatedSeq) return [];
+    const note = this.verdictNote(state, verifierAttempt, state.candidate);
+    return this.returnToProducers(runId, journal, { actor: { kind: "member", id: verifierAttempt.memberId }, note });
+  }
+
+  /**
+   * Send a failure of the current candidate back to the producers whose patches
+   * it integrates. Each producer task is revised with the note posted to its
+   * owner as a correction request, and the owner's next attempt starts from its
+   * own previous patch. The automatic rounds are bounded per task, counting every
+   * correction the runtime or a member requested; past the bound the run settles
+   * on the failure.
+   */
+  returnToProducers(runId, journal, { actor, note }) {
     const state = journal.state();
     const candidate = state.candidate;
     if (!candidate || candidate.invalidatedSeq) return [];
     const limit = Number(state.run.limits?.maxAutoCorrections || 0);
     const taskIds = [...new Set((candidate.artifactIds || []).map((artifactId) => state.artifacts[artifactId]?.taskId).filter(Boolean))];
-    const automaticRounds = (taskId) => state.posts.filter((post) => post.kind === "correction_request" && post.taskId === taskId && post.authorKind === "member").length;
+    const automaticRounds = (taskId) => state.posts.filter((post) => post.kind === "correction_request" && post.taskId === taskId && post.authorKind !== "operator").length;
     if (!taskIds.length || taskIds.some((taskId) => automaticRounds(taskId) >= limit)) return [];
-    const note = this.verdictNote(state, verifierAttempt, candidate);
-    return taskIds.map((taskId) => this.requestCorrection({ runId, taskId, note, actor: { kind: "member", id: verifierAttempt.memberId } }).taskId);
+    return taskIds.map((taskId) => this.requestCorrection({ runId, taskId, note, actor }).taskId);
   }
 
   /** The verifier's own summary, findings and checks, bounded to one post. */
@@ -825,14 +873,18 @@ class SwarmService {
       lines.push(`- Finding${finding?.severity ? ` (${finding.severity})` : ""}: ${text}`);
     }
     for (const check of receipt?.payload?.checks || []) lines.push(`- Check: ${typeof check === "string" ? check : JSON.stringify(check)}`);
-    const note = sanitizePostText(lines.join("\n"));
-    const bounded = note.length > limits.maxPostChars ? `${note.slice(0, limits.maxPostChars - 1)}…` : note;
-    try {
-      return validatePostText(bounded, { maxPostChars: limits.maxPostChars });
-    } catch (error) {
-      if (error?.code !== "SWARM_POST_SECRET_SUSPECTED") throw error;
-      return `@${handle} failed candidate ${candidate.digest.slice(0, 16)}; its findings matched a credential pattern and were withheld. Re-check your patch against the plan and the repository's checks.`;
-    }
+    return boundedNote(limits, lines, `@${handle} failed candidate ${candidate.digest.slice(0, 16)}; its findings matched a credential pattern and were withheld. Re-check your patch against the plan and the repository's checks.`);
+  }
+
+  /** The post-apply test that failed on the parent tree, bounded to one post. */
+  testFailureNote(state, candidate, testRun) {
+    const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
+    const failed = testRun.tests[testRun.tests.length - 1];
+    const lines = [`Candidate ${candidate.digest.slice(0, 16)} passed review and was applied to the parent working tree, but its tests failed there, so it was rolled back. Fix the failure; your workspace starts from your previous patch.`];
+    if (testRun.tests.length > 1) lines.push(`- ${testRun.tests.length - 1} earlier test command(s) passed.`);
+    lines.push(`- Failed: ${failed.command} (${failed.timedOut ? `timed out after ${limits.testCommandTimeoutMs} ms` : `exit code ${failed.exitCode}`})`);
+    if (failed.outputTail) lines.push(`Output tail:\n${failed.outputTail}`);
+    return boundedNote(limits, lines, `Candidate ${candidate.digest.slice(0, 16)} failed its tests on the parent tree (${failed.command}) and was rolled back; its output matched a credential pattern and was withheld. Run that command in your workspace and fix the failure.`);
   }
 
   /** Accept one runtime-authored post: content first, then the journaled post. */
@@ -966,11 +1018,18 @@ class SwarmService {
       const producerAttempt = state.attempts[state.artifacts[artifactId]?.producerAttemptId];
       if (producerAttempt) producerMembers.add(producerAttempt.memberId);
     }
+    const testCommands = normalizeTestCommands(verification.testCommands);
     let outcome = mapped;
     if (!candidate || candidate.invalidatedSeq) outcome = "not-run";
     else if (verification.candidateDigest && verification.candidateDigest !== candidate.digest) outcome = "failed";
     else if (producerMembers.has(attempt.memberId)) outcome = "failed";
     else if (outcome === "passed" && !checks.length) outcome = "not-run";
+    else if (outcome === "passed" && !testCommands.length) {
+      // The runtime tests the applied candidate with these commands; a pass
+      // without them leaves nothing to run on the parent tree.
+      outcome = "not-run";
+      checks.push("the verifier declared no valid test commands to run on the applied candidate");
+    }
     const diverged = Array.isArray(verification.workspaceDivergence) ? verification.workspaceDivergence.slice(0, 32) : [];
     if (diverged.length && outcome === "passed") {
       // A pass observed on content other than the candidate says nothing about it.
@@ -983,8 +1042,8 @@ class SwarmService {
       artifactId,
       type: "verification_receipt",
       taskId: task.taskId,
-      digest: sha256({ candidateDigest, outcome, checks }),
-      artifact: { candidateDigest, outcome, checks, verifierHandle: state.members[attempt.memberId]?.handle || null },
+      digest: sha256({ candidateDigest, outcome, checks, testCommands }),
+      artifact: { candidateDigest, outcome, checks, testCommands, verifierHandle: state.members[attempt.memberId]?.handle || null },
     }, journal);
     return this.recordVerification(runId, {
       verificationId: `verification_${attempt.attemptId}`,
@@ -993,6 +1052,7 @@ class SwarmService {
       artifactId,
       taskId: task.taskId,
       checks,
+      testCommands,
       outcome,
       verifierAttemptId: attempt.attemptId,
     }, journal);
@@ -1059,107 +1119,124 @@ class SwarmService {
     return journal.state().candidate;
   }
 
-  /** Preview the verified candidate through the existing patch service, without applying it. */
-  previewCandidate({ runId, candidateDigest = null } = {}) {
-    const state = this.journal(runId).state();
-    const candidate = state.candidate;
-    if (!candidate) throw runtimeError("SWARM_CANDIDATE_MISSING", `run ${runId} has no integrated candidate`);
-    if (candidate.invalidatedSeq) throw runtimeError("SWARM_CANDIDATE_INVALIDATED", `run ${runId} candidate ${candidate.candidateId} is invalidated`);
-    if (candidateDigest && candidateDigest !== candidate.digest) throw runtimeError("SWARM_CANDIDATE_STALE", "the requested candidate digest is not the current candidate");
-    if (!this.patchService) throw runtimeError("SWARM_APPLY_SERVICE_MISSING", "the verified patch service is unavailable");
-    return this.patchService.preview(candidate.capture);
-  }
-
   /**
-   * Apply a verified candidate only on explicit operator confirmation. The
-   * existing patch service revalidates the exact digest, parent fingerprint and
-   * candidate tree, and owns rollback on a failed post-apply check.
+   * Apply the verified candidate to the parent tree and run the verifier's test
+   * commands there. The operator authorized this by starting the editing run;
+   * the policy enforcer still decides every changed path and every command
+   * first. The verified patch service revalidates the exact candidate against
+   * the parent fingerprint, applies it, runs the tests as its post-apply check
+   * and rolls the parent back when they do not pass, so the parent keeps the
+   * candidate only once its tests passed on it. A test failure goes back to the
+   * producers like a failed verdict.
    */
-  async applyCandidate({ runId, candidateDigest, explicit = false, confirmation = null, actor = { kind: "operator", id: "operator" } } = {}) {
-    const journal = this.ownedJournal(runId);
+  async applyAndTest(runId) {
+    const journal = this.journal(runId);
     const state = journal.state();
-    if (state.run.mutation !== "isolated") throw runtimeError("SWARM_NOT_A_MUTATION_RUN", `run ${runId} is not a mutation run`);
-    if (explicit !== true) throw runtimeError("SWARM_APPLY_EXPLICIT_REQUIRED", "applying a candidate requires an explicit operator action");
-    if (confirmation !== runId) throw runtimeError("SWARM_APPLY_CONFIRMATION_REQUIRED", `confirmation must name the exact run id ${runId}`);
-    if (state.run.state !== "succeeded") throw runtimeError("SWARM_APPLY_NOT_READY", `run ${runId} is ${state.run.state}; only a verified proposal can be applied`);
     const candidate = state.candidate;
-    if (!candidate) throw runtimeError("SWARM_CANDIDATE_MISSING", `run ${runId} has no integrated candidate`);
-    if (candidate.invalidatedSeq) throw runtimeError("SWARM_CANDIDATE_INVALIDATED", "the integrated candidate is invalidated; a fresh candidate and verification are required");
-    if (candidateDigest !== candidate.digest) throw runtimeError("SWARM_CANDIDATE_STALE", "the candidate digest does not match the current candidate");
     const verification = scheduler.candidateVerification(state);
-    if (!verification) throw runtimeError("SWARM_CANDIDATE_UNVERIFIED", "the current candidate has no passing independent verification");
-    if (!this.patchService) throw runtimeError("SWARM_APPLY_SERVICE_MISSING", "the verified patch service is unavailable");
-    this.enforceCandidateWrites(candidate);
-    const evidence = { candidateDigest: candidate.digest, verificationId: verification.verificationId, checks: clone(verification.checks) };
-    let preview;
-    let result;
-    try {
-      preview = this.patchService.preview(candidate.capture);
-      result = await this.patchService.apply(preview, { explicit: true, verify: async () => ({ status: "passed", evidence: [evidence] }) });
-    } catch (error) {
-      const code = String(error?.code || "APPLICATION_FAILED");
-      const outcome = code === "SUBAGENT_PATCH_STALE_PARENT" ? "stale" : code === "SUBAGENT_PATCH_ROLLBACK_CONFLICT" ? "reconciliation-required" : "rolled-back";
+    const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
+    const testCommands = verification.testCommands || [];
+    if (!testCommands.length) throw runtimeError("SWARM_TEST_COMMANDS_MISSING", `verification ${verification.verificationId} passed without test commands to run on the applied candidate`);
+    const actor = { kind: "system", id: "swarm-runtime" };
+    const refusal = this.applicationRefusal(candidate, testCommands);
+    if (refusal) {
+      const keys = [...new Set(refusal.decision.missingApprovals.map((item) => item.key))];
+      // The `recovery` prefix lets the operator's resume re-admit blocked
+      // members once the missing approvals were granted.
       journal.append({
-        type: "application.recorded",
-        actor: validateActor(actor),
-        payload: { outcome, applied: false, candidateDigest: candidate.digest, patchHash: candidate.patchHash, changedPaths: clone(candidate.changedPaths), verificationId: verification.verificationId, previewId: preview?.id || null, error: code, recoveryFile: error?.details?.recoveryFile || null },
-        idempotencyKey: `${runId}:application:${candidate.digest}:${outcome}`,
+        type: "run.blocked",
+        actor,
+        payload: { reason: `recovery-apply-policy-denied${keys.length ? `:${keys.slice(0, 8).join(",")}` : ""}`, code: "SWARM_APPLY_POLICY_DENIED", detail: refusal.message.slice(0, 4000) },
+        idempotencyKey: `${runId}:blocked:apply-policy:${state.seq}`,
       });
       journal.writeSnapshot();
-      this.emit(runId, { kind: "application.recorded", outcome });
-      throw error;
+      this.emit(runId, { kind: "run.blocked", reason: "apply-policy-denied" });
+      return { outcome: "blocked" };
     }
-    const receipt = {
-      outcome: "applied",
-      applied: true,
-      candidateDigest: candidate.digest,
-      patchHash: candidate.patchHash,
-      changedPaths: clone(candidate.changedPaths),
-      verificationId: verification.verificationId,
-      previewId: preview.id,
-      recoveryFile: result.recoveryFile || null,
-      appliedAt: result.appliedAt || nowIso(),
-    };
+    const entry = this.entry(runId);
+    const controller = new AbortController();
+    let settled;
+    entry.application = { controller, settled: new Promise((resolve) => { settled = resolve; }) };
+    let preview = null;
+    let testRun = null;
+    let receipt;
+    try {
+      preview = this.patchService.preview(candidate.capture);
+      const result = await this.patchService.apply(preview, {
+        explicit: true,
+        verify: async ({ cwd }) => {
+          testRun = await this.postApplyTests({ cwd, commands: testCommands, timeoutMs: limits.testCommandTimeoutMs, signal: controller.signal });
+          return { status: testRun.status === "passed" ? "passed" : "failed", evidence: [{ kind: "post-apply-tests", candidateDigest: candidate.digest, verificationId: verification.verificationId, status: testRun.status }] };
+        },
+      });
+      receipt = { outcome: "applied", applied: true, previewId: preview.id, recoveryFile: result.recoveryFile || null, appliedAt: result.appliedAt || nowIso() };
+    } catch (error) {
+      const code = String(error?.code || "APPLICATION_FAILED");
+      // A rollback conflict and a stale parent outrank the tests: the parent
+      // needs reconciliation or never held the candidate. Only a cancel or a
+      // closing session aborts the tests; that interruption is retried, while a
+      // command that could not run fails the application.
+      const outcome = code === "SUBAGENT_PATCH_ROLLBACK_CONFLICT" ? "reconciliation-required"
+        : code === "SUBAGENT_PATCH_STALE_PARENT" ? "stale"
+        : testRun?.status === "failed" ? "tests-failed"
+        : controller.signal.aborted ? "interrupted"
+        : "rolled-back";
+      receipt = { outcome, applied: false, previewId: preview?.id || null, error: code, recoveryFile: error?.details?.recoveryFile || null };
+    } finally {
+      entry.application = null;
+      settled();
+    }
     journal.append({
       type: "application.recorded",
-      actor: validateActor(actor),
-      payload: receipt,
-      idempotencyKey: `${runId}:application:${candidate.digest}:applied`,
+      actor,
+      payload: {
+        ...receipt,
+        candidateDigest: candidate.digest,
+        patchHash: candidate.patchHash,
+        changedPaths: clone(candidate.changedPaths),
+        verificationId: verification.verificationId,
+        testCommands: clone(testCommands),
+        tests: testReceipts(testRun),
+      },
+      idempotencyKey: `${runId}:application:${verification.verificationId}:${state.seq}`,
     });
+    if (receipt.outcome === "tests-failed") this.returnToProducers(runId, journal, { actor, note: this.testFailureNote(journal.state(), candidate, testRun) });
     journal.writeSnapshot();
-    this.emit(runId, { kind: "application.recorded", outcome: "applied" });
-    return receipt;
+    this.emit(runId, { kind: "application.recorded", outcome: receipt.outcome });
+    return { outcome: receipt.outcome };
   }
 
   /**
-   * Applying a candidate writes each changed path to the parent tree, so the
-   * policy enforcer decides every path exactly as it decides a session's own
-   * write tool call: the project policy file, the approval store and the shared
-   * policy mode. Nothing is applied unless every path is allowed.
+   * Applying a candidate writes each changed path to the parent tree and then
+   * runs each test command there, so the policy enforcer decides every path and
+   * command exactly as it decides a session's own write and bash tool calls: the
+   * project policy file, the approval store and the shared policy mode. Nothing
+   * is applied unless every path and command is allowed.
    */
-  enforceCandidateWrites(candidate) {
+  applicationRefusal(candidate, testCommands) {
     const options = { cwd: this.cwd, policy: gatePolicy(this.cwd), mode: policyMode(), approvalStore: new FileApprovalStore({ cwd: this.cwd }) };
     // Candidate paths are relative to Git's parent root, which has symlinks
     // resolved; naming each file from the real session directory asks the same
     // question a session tool call naming that file would.
     const sessionRoot = fs.realpathSync(this.cwd);
-    const refused = candidate.changedPaths
-      .map((entry) => enforceToolCall("write", { path: path.relative(sessionRoot, path.join(candidate.capture.parentRoot, entry.path)) }, options))
-      .filter((decision) => !decision.allow);
-    if (!refused.length) return;
+    const refused = [
+      ...candidate.changedPaths.map((entry) => enforceToolCall("write", { path: path.relative(sessionRoot, path.join(candidate.capture.parentRoot, entry.path)) }, options)),
+      // The commands run in the parent root, so their relative paths resolve there.
+      ...testCommands.map((command) => enforceToolCall("bash", { command }, { ...options, cwd: candidate.capture.parentRoot })),
+    ].filter((decision) => !decision.allow);
+    if (!refused.length) return null;
     const decision = {
-      toolName: "write",
+      toolName: [...new Set(refused.map((entry) => entry.toolName))].join("+"),
       action: refused[0].action,
       mode: options.mode,
       severity: "deny",
       reasons: [...new Set(refused.flatMap((entry) => entry.reasons))],
-      missingApprovals: refused.flatMap((entry) => entry.missingApprovals),
+      missingApprovals: refused.flatMap((entry) => entry.missingApprovals || []),
     };
-    throw runtimeError(
-      "SWARM_APPLY_POLICY_DENIED",
-      `the policy enforcer refuses ${refused.length} of ${candidate.changedPaths.length} candidate path(s); nothing was applied.\n${formatEnforcementDecision(decision)}\nApprove each key with /policy-approve <key>, then apply again.`,
-      { decision },
-    );
+    return {
+      decision,
+      message: `the policy enforcer refuses ${refused.length} of the candidate's ${candidate.changedPaths.length} path write(s) and ${testCommands.length} test command(s); nothing was applied.\n${formatEnforcementDecision(decision)}\nApprove each key with /policy-approve <key>, then resume the run with /swarm resume.`,
+    };
   }
 
   recordVerification(runId, verification, journal = this.journal(runId)) {
@@ -1176,6 +1253,7 @@ class SwarmService {
         taskId: verification.taskId || null,
         artifactId: verification.artifactId || null,
         checks: clone(verification.checks || []),
+        testCommands: clone(verification.testCommands || []),
         outcome: verification.outcome,
       },
       idempotencyKey: `${runId}:verification:${verificationId}`,
@@ -1255,6 +1333,11 @@ class SwarmService {
       if (outcome) {
         const settledState = await this.settleRun(runId, outcome);
         return { terminal: true, state: settledState, launched, reason: outcome.state };
+      }
+      if (scheduler.applicationDue(state)) {
+        const application = await this.applyAndTest(runId);
+        if (application.outcome === "blocked") return { terminal: false, blocked: true, reason: "run-blocked", code: "SWARM_APPLY_POLICY_DENIED", state: journal.state() };
+        continue;
       }
       if (state.run.mutation === "isolated" && (!state.candidate || state.candidate.invalidatedSeq)) {
         try {
@@ -1432,6 +1515,8 @@ class SwarmService {
       }
       controller.abort(runtimeError("SWARM_CANCELLED", "swarm run was cancelled by the operator"));
     }
+    // Stopping the post-apply tests rolls the parent back before the run settles.
+    entry.application?.controller.abort(runtimeError("SWARM_CANCELLED", "swarm run was cancelled by the operator"));
     this.emit(runId, { kind: "run.cancelling" });
     this.schedulePump(runId);
     return this.projection(runId);
@@ -1484,10 +1569,7 @@ class SwarmService {
   requestCorrection({ runId, taskId, artifactId = null, note, actor = { kind: "operator", id: "operator" } } = {}) {
     const journal = this.ownedJournal(runId);
     const state = journal.state();
-    if (isTerminalRunState(state.run.state)) {
-      if (!(state.run.state === "succeeded" && state.run.mutation === "isolated" && state.run.applyReceipt?.applied !== true)) throw runtimeError("SWARM_RUN_TERMINAL", `run ${runId} is ${state.run.state}; a settled run cannot be corrected`);
-      journal.append({ type: "run.reopened", actor: validateActor(actor), payload: { reason: "correction-requested" }, idempotencyKey: `${runId}:reopened:${state.seq}` });
-    }
+    if (isTerminalRunState(state.run.state)) throw runtimeError("SWARM_RUN_TERMINAL", `run ${runId} is ${state.run.state}; a settled run cannot be corrected`);
     const task = state.tasks[taskId];
     if (!task) throw runtimeError("SWARM_TASK_UNKNOWN", `run ${runId} has no task ${taskId}`);
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
@@ -1751,6 +1833,11 @@ class SwarmService {
             // Best effort.
           }
           controller.abort(runtimeError("SWARM_CLOSED", "swarm orchestration closed with the parent session"));
+        }
+        // Wait for the rollback, so the parent tree never keeps an untested candidate.
+        if (entry.application) {
+          entry.application.controller.abort(runtimeError("SWARM_CLOSED", "swarm orchestration closed with the parent session"));
+          await entry.application.settled;
         }
       }
       if (entry.journal.ownerEpoch != null) {

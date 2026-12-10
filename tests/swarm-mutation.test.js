@@ -3,9 +3,10 @@
 /**
  * Governed mutation tests. These exercise the real runtime, journal, reducer,
  * scheduler and role contracts with a deterministic executor, a fake integrated
- * candidate builder and a fake verified patch service. No provider or parent
- * write is involved; the production builder/patch path is covered separately by
- * the existing subagent workspace and patch tests.
+ * candidate builder, a fake verified patch service and a fake post-apply test
+ * runner. No provider or parent write is involved; the production
+ * builder/patch path is covered separately by the existing subagent workspace
+ * and patch tests, and the real test runner by swarm-post-apply-tests.
  */
 
 const assert = require("node:assert/strict");
@@ -96,6 +97,12 @@ function fakeCandidateBuilder({ fail = null, root = "/repo" } = {}) {
   };
 }
 
+const TEST_COMMANDS = ["npm run build", "npm test"];
+
+/**
+ * The patch service's contract: apply, run the caller's post-apply check and
+ * roll back (throwing SUBAGENT_PATCH_VERIFICATION_FAILED) when it does not pass.
+ */
 function fakePatchService({ previewError = null, applyError = null } = {}) {
   const previews = [];
   const applies = [];
@@ -112,18 +119,34 @@ function fakePatchService({ previewError = null, applyError = null } = {}) {
       if (!explicit) throw Object.assign(new Error("explicit apply required"), { code: "SUBAGENT_PATCH_EXPLICIT_APPLY_REQUIRED" });
       if (applyError) throw applyError;
       const verification = await verify({ cwd: "/tmp/parent", changedPaths: preview.changedPaths, preview });
+      if (verification.status !== "passed") throw Object.assign(new Error("applied subagent patch did not pass required verification"), { code: "SUBAGENT_PATCH_VERIFICATION_FAILED", details: { ...verification, recoveryFile: ".pi/subagents/patches/recovery.json" } });
       return { applied: true, appliedAt: new Date().toISOString(), previewId: preview.id, patchHash: preview.patchHash, changedPaths: preview.changedPaths, verification, recoveryFile: ".pi/subagents/patches/recovery.json" };
     },
   };
 }
 
-function handlerFor({ verifyOutcome = "passed", verifyChecks = [{ kind: "git-diff-check", status: "passed" }], patch = null } = {}) {
+/** Post-apply tests that answer each run with the next scripted status (the last one repeats). */
+function fakePostApplyTests(statuses = ["passed"]) {
+  const calls = [];
+  const run = async ({ cwd, commands, timeoutMs, signal }) => {
+    calls.push({ cwd, commands, timeoutMs, signal });
+    const status = statuses[Math.min(calls.length, statuses.length) - 1];
+    const tests = status === "passed"
+      ? commands.map((command) => ({ command, status: "passed", exitCode: 0, timedOut: false, durationMs: 5, outputTail: "ok", error: null }))
+      : [{ command: commands[0], status: "passed", exitCode: 0, timedOut: false, durationMs: 5, outputTail: "ok", error: null }, { command: commands[1], status, exitCode: 1, timedOut: false, durationMs: 7, outputTail: "FAIL test/owned.test.js: expected 2, got 3", error: null }];
+    return { status, tests };
+  };
+  run.calls = calls;
+  return run;
+}
+
+function handlerFor({ verifyOutcome = "passed", verifyChecks = [{ kind: "git-diff-check", status: "passed" }], testCommands = TEST_COMMANDS, patch = null } = {}) {
   return ({ task }) => {
     if (task?.taskId === "task_code") {
       return { resultStatus: "succeeded", disposition: "completed", artifacts: [patch || patchFor(task)] };
     }
     if (task?.taskId === "task_verify") {
-      return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: verifyOutcome, checks: verifyChecks } };
+      return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: verifyOutcome, checks: verifyChecks, testCommands } };
     }
     return { resultStatus: "succeeded", disposition: "completed" };
   };
@@ -135,6 +158,7 @@ function makeMutationService(cwd, options = {}) {
     handler: handlerFor(options.handler || {}),
     candidateBuilder: options.builder || fakeCandidateBuilder({ root: cwd }),
     patchService: options.patchService || fakePatchService(),
+    postApplyTests: options.postApplyTests || fakePostApplyTests(),
   });
 }
 
@@ -147,18 +171,21 @@ function candidateOf(service, runId) {
   const gateCwd = tmpFixture("pi-swarm-m3-gates-");
   // Editing needs no environment opt-in; a run that does not select it is
   // read-only and refuses every member that could change files.
-  const readOnly = makeService(gateCwd, { roles: MUTATION_ROLES, candidateBuilder: fakeCandidateBuilder(), patchService: fakePatchService() }).service;
+  const readOnly = makeService(gateCwd, { roles: MUTATION_ROLES, candidateBuilder: fakeCandidateBuilder(), patchService: fakePatchService(), postApplyTests: fakePostApplyTests() }).service;
   assert.throws(() => readOnly.create(mutationInput({ mutation: undefined }), { defer: true }), /a read-only run cannot include members that change files \(@coder, @reviewer\)/);
 
   const isolated = makeMutationService(gateCwd).service;
   assert.throws(() => isolated.create(mutationInput({ planApproved: false }), { defer: true }), /requires an explicitly approved plan/);
   assert.throws(() => isolated.create(mutationInput({ bindRoadmap: false }), { defer: true }), /requires an applied parent roadmap plan/);
 
-  const noBuilder = makeService(gateCwd, { roles: MUTATION_ROLES, patchService: fakePatchService() }).service;
+  const noBuilder = makeService(gateCwd, { roles: MUTATION_ROLES, patchService: fakePatchService(), postApplyTests: fakePostApplyTests() }).service;
   assert.throws(() => noBuilder.create(mutationInput(), { defer: true }), /requires an integrated candidate builder/);
 
-  const noApply = makeService(gateCwd, { roles: MUTATION_ROLES, candidateBuilder: fakeCandidateBuilder() }).service;
+  const noApply = makeService(gateCwd, { roles: MUTATION_ROLES, candidateBuilder: fakeCandidateBuilder(), postApplyTests: fakePostApplyTests() }).service;
   assert.throws(() => noApply.create(mutationInput(), { defer: true }), /requires the existing verified patch service/);
+
+  const noTests = makeService(gateCwd, { roles: MUTATION_ROLES, candidateBuilder: fakeCandidateBuilder(), patchService: fakePatchService() }).service;
+  assert.throws(() => noTests.create(mutationInput(), { defer: true }), /requires the post-apply test runner/);
 
   const noArtifact = mutationInput();
   noArtifact.tasks[0].expectedArtifacts = ["evidence_packet"];
@@ -194,11 +221,12 @@ function candidateOf(service, runId) {
   assert.throws(() => isolated.create(noVerifierTask, { defer: true }), /independent verification task/);
   console.log("mutation admission gates passed");
 
-  // ---- Happy path: verified proposal, parent untouched, explicit apply -------
+  // ---- Happy path: the verified candidate is applied and tested --------------
   const happyCwd = tmpFixture("pi-swarm-m3-happy-");
   const builder = fakeCandidateBuilder({ root: happyCwd });
   const patches = fakePatchService();
-  const happy = makeMutationService(happyCwd, { builder, patchService: patches }).service;
+  const tests = fakePostApplyTests();
+  const happy = makeMutationService(happyCwd, { builder, patchService: patches, postApplyTests: tests }).service;
   const created = happy.create(mutationInput(), { defer: true });
   const runId = created.runId;
   assert.equal(created.run.mutation, "isolated");
@@ -207,28 +235,30 @@ function candidateOf(service, runId) {
   assert.equal(driven.terminal, true);
   const projection = happy.projection(runId);
   assert.equal(projection.run.state, "succeeded");
-  assert.equal(projection.run.applied, false, "a verified proposal is not applied");
-  assert.equal(projection.run.terminalReason, "verified-proposal-not-applied");
+  assert.equal(projection.run.terminalReason, "applied-and-tested");
+  assert.equal(projection.run.applied, true, "the verified candidate is applied without an operator command");
   assert.equal(projection.run.candidate.invalidated, false);
   assert.equal(projection.run.candidate.verified, true);
   assert.equal(builder.calls.length, 1, "one composite candidate is built");
   assert.equal(builder.calls[0].artifacts.length, 1);
-  assert.equal(patches.applies.length, 0, "building and verifying never applies to the parent");
+  assert.equal(patches.applies.length, 1, "the candidate is applied once");
+  assert.equal(patches.applies[0].explicit, true);
+  assert.equal(patches.applies[0].preview.patchHash, CANDIDATE_PATCH, "the exact verified candidate is applied");
+  assert.equal(tests.calls.length, 1, "the tests run once on the applied candidate");
+  assert.deepEqual(tests.calls[0].commands, TEST_COMMANDS, "the verifier's commands are the post-apply tests");
+  assert.equal(tests.calls[0].cwd, "/tmp/parent", "the tests run where the patch service applied the candidate");
+  assert.equal(tests.calls[0].timeoutMs, happy.journal(runId).state().run.limits.testCommandTimeoutMs, "each command is bounded by the run's test timeout");
   const verification = projection.verifications.find((entry) => entry.candidateDigest === projection.run.candidate.digest);
   assert.equal(verification.outcome, "passed");
+  assert.deepEqual(verification.testCommands, TEST_COMMANDS);
   assert.equal(verification.invalidated, false);
   assert.ok(projection.artifacts.some((artifact) => artifact.type === "verification_receipt" && artifact.validation === "verified"));
-
-  await assert.rejects(happy.applyCandidate({ runId, candidateDigest: projection.run.candidate.digest }), /explicit operator action/);
-  await assert.rejects(happy.applyCandidate({ runId, candidateDigest: projection.run.candidate.digest, explicit: true }), /confirmation must name the exact run id/);
-  await assert.rejects(happy.applyCandidate({ runId, candidateDigest: "0".repeat(64), explicit: true, confirmation: runId }), /digest does not match/);
-  const receipt = await happy.applyCandidate({ runId, candidateDigest: projection.run.candidate.digest, explicit: true, confirmation: runId });
-  assert.equal(receipt.applied, true);
+  const receipt = projection.run.applyReceipt;
+  assert.equal(receipt.outcome, "applied");
   assert.equal(receipt.candidateDigest, projection.run.candidate.digest);
-  assert.equal(patches.applies.length, 1);
-  assert.equal(patches.applies[0].explicit, true);
-  assert.equal(happy.projection(runId).run.applied, true);
-  assert.equal(happy.projection(runId).run.applyReceipt.outcome, "applied");
+  assert.equal(receipt.verificationId, verification.verificationId);
+  assert.deepEqual(receipt.tests.map((test) => [test.command, test.status]), [["npm run build", "passed"], ["npm test", "passed"]]);
+  assert.ok(receipt.tests.every((test) => test.outputTail === null), "a passing command keeps no output");
   console.log("mutation happy path passed");
 
   // ---- Planned run: the lead's plan is the coder's and verifier's input --------
@@ -265,7 +295,8 @@ function candidateOf(service, runId) {
 
   // ---- Verification failures and independence --------------------------------
   const failedCwd = tmpFixture("pi-swarm-m3-failed-");
-  const failed = makeMutationService(failedCwd, { handler: { verifyOutcome: "failed", verifyChecks: ["cmake build fails: IblBakeLayout.h is missing"] } }).service;
+  const failedPatches = fakePatchService();
+  const failed = makeMutationService(failedCwd, { patchService: failedPatches, handler: { verifyOutcome: "failed", verifyChecks: ["cmake build fails: IblBakeLayout.h is missing"] } }).service;
   const failedRun = failed.create(mutationInput(), { defer: true });
   const failedDrive = await failed.drive(failedRun.runId);
   assert.equal(failedDrive.terminal, true);
@@ -279,13 +310,25 @@ function candidateOf(service, runId) {
   const returnedVerdicts = failed.detail(failedRun.runId, { includeBodies: true }).posts.filter((post) => post.kind === "correction_request");
   assert.equal(returnedVerdicts.length, 3);
   assert.ok(returnedVerdicts.every((post) => post.authorKind === "member" && post.authorHandle === "reviewer" && /cmake build fails: IblBakeLayout\.h is missing/.test(post.body)), "the verifier's checks reach the coder as its correction request");
-  await assert.rejects(failed.applyCandidate({ runId: failedRun.runId, candidateDigest: candidateOf(failed, failedRun.runId).digest, explicit: true, confirmation: failedRun.runId }), /only a verified proposal can be applied/);
+  assert.equal(failedPatches.previews.length + failedPatches.applies.length, 0, "a failed candidate never reaches the parent");
 
   const emptyChecksCwd = tmpFixture("pi-swarm-m3-checks-");
   const emptyChecks = makeMutationService(emptyChecksCwd, { handler: { verifyChecks: [] } }).service;
   const emptyRun = emptyChecks.create(mutationInput(), { defer: true });
   await emptyChecks.drive(emptyRun.runId);
   assert.equal(emptyChecks.projection(emptyRun.runId).run.terminalReason, "candidate-unverified", "a passing verdict without checks is not-run");
+
+  // The runtime tests the applied candidate with the verifier's commands, so a
+  // pass that names none leaves nothing to run there.
+  const noCommandsCwd = tmpFixture("pi-swarm-m3-no-commands-");
+  const noCommandsPatches = fakePatchService();
+  const noCommands = makeMutationService(noCommandsCwd, { patchService: noCommandsPatches, handler: { testCommands: [] } }).service;
+  const noCommandsRun = noCommands.create(mutationInput(), { defer: true });
+  await noCommands.drive(noCommandsRun.runId);
+  const noCommandsProjection = noCommands.projection(noCommandsRun.runId);
+  assert.equal(noCommandsProjection.run.terminalReason, "candidate-unverified");
+  assert.equal(noCommandsProjection.verifications[0].outcome, "not-run", "a passing verdict without test commands is not-run");
+  assert.equal(noCommandsPatches.applies.length, 0);
 
   const mismatchedCwd = tmpFixture("pi-swarm-m3-digest-");
   const mismatchService = makeMutationService(mismatchedCwd).service;
@@ -318,7 +361,7 @@ function candidateOf(service, runId) {
         verification: { outcome: "failed", checks: ["build failed"] },
       };
     }
-    return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: ["build passed", "tests passed"] } };
+    return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: ["build passed", "tests passed"], testCommands: TEST_COMMANDS } };
   };
   const loopRun = loop.create(mutationInput(), { defer: true });
   await loop.drive(loopRun.runId);
@@ -340,7 +383,7 @@ function candidateOf(service, runId) {
   diverged.executor.executeAttempt = (context) => {
     context.onLaunched({ subagentId: `sub_${context.attempt.attemptId}` });
     if (context.task.taskId === "task_code") return { resultStatus: "succeeded", disposition: "completed", artifacts: [patchFor(context.task)] };
-    return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: ["tests passed"], workspaceDivergence: ["src/owned.js"] } };
+    return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: ["tests passed"], testCommands: TEST_COMMANDS, workspaceDivergence: ["src/owned.js"] } };
   };
   const divergedRun = diverged.create(mutationInput(), { defer: true });
   await diverged.drive(divergedRun.runId);
@@ -354,12 +397,12 @@ function candidateOf(service, runId) {
   // ---- The parent's roadmap bookkeeping never changes the run outcome --------
   const reconcileCwd = tmpFixture("pi-swarm-m3-reconcile-");
   const staleRoadmap = { applier: ({ runId, roadmapPlan }) => ({ applied: true, roadmapId: `roadmap_${runId}`, planFingerprint: "p", roadmapFingerprint: "r", itemCount: roadmapPlan.milestones.length }), reconciler: () => { throw new Error("applied topology roadmap changed before settlement: roadmap_x"); } };
-  const reconciled = makeService(reconcileCwd, { roles: MUTATION_ROLES, handler: handlerFor(), roadmap: staleRoadmap, candidateBuilder: fakeCandidateBuilder({ root: reconcileCwd }), patchService: fakePatchService() }).service;
+  const reconciled = makeService(reconcileCwd, { roles: MUTATION_ROLES, handler: handlerFor(), roadmap: staleRoadmap, candidateBuilder: fakeCandidateBuilder({ root: reconcileCwd }), patchService: fakePatchService(), postApplyTests: fakePostApplyTests() }).service;
   const reconcileRun = reconciled.create(mutationInput(), { defer: true });
   await reconciled.drive(reconcileRun.runId);
   const reconcileProjection = reconciled.projection(reconcileRun.runId).run;
-  assert.equal(reconcileProjection.state, "succeeded", "a verified candidate stays applicable when the parent edited the bound roadmap");
-  assert.equal(reconcileProjection.terminalReason, "verified-proposal-not-applied");
+  assert.equal(reconcileProjection.state, "succeeded", "a tested candidate succeeds when the parent edited the bound roadmap");
+  assert.equal(reconcileProjection.terminalReason, "applied-and-tested");
   assert.deepEqual(reconcileProjection.roadmapReconciliation, { reconciled: false, outcome: null, error: "applied topology roadmap changed before settlement: roadmap_x" });
   console.log("mutation roadmap reconciliation passed");
 
@@ -409,67 +452,128 @@ function candidateOf(service, runId) {
   assert.match(conflict.projection(conflictRun.runId).run.blockedReason, /SUBAGENT_WORKSPACE_SEED_PATCH_STALE/);
   console.log("mutation path and candidate controls passed");
 
-  // ---- Stale parent and rollback at explicit apply ---------------------------
+  // ---- Failed application: stale parent, failed tests, interrupted tests -----
   const staleCwd = tmpFixture("pi-swarm-m3-stale-");
   const stalePatch = fakePatchService({ previewError: Object.assign(new Error("parent changed"), { code: "SUBAGENT_PATCH_STALE_PARENT" }) });
-  const stale = makeMutationService(staleCwd, { patchService: stalePatch }).service;
+  const staleTests = fakePostApplyTests();
+  const stale = makeMutationService(staleCwd, { patchService: stalePatch, postApplyTests: staleTests }).service;
   const staleRun = stale.create(mutationInput(), { defer: true });
   await stale.drive(staleRun.runId);
-  const staleDigest = candidateOf(stale, staleRun.runId).digest;
-  await assert.rejects(stale.applyCandidate({ runId: staleRun.runId, candidateDigest: staleDigest, explicit: true, confirmation: staleRun.runId }), /parent changed/);
-  const staleReceipt = stale.projection(staleRun.runId).run.applyReceipt;
-  assert.equal(staleReceipt.outcome, "stale");
-  assert.equal(staleReceipt.applied, false);
+  const staleProjection = stale.projection(staleRun.runId).run;
+  assert.equal(staleProjection.state, "failed");
+  assert.equal(staleProjection.terminalReason, "apply-failed", "a parent that changed since the candidate was built is not overwritten");
+  assert.equal(staleProjection.applyReceipt.outcome, "stale");
+  assert.equal(staleProjection.applyReceipt.applied, false);
+  assert.equal(staleTests.calls.length, 0, "nothing is tested when nothing was applied");
 
-  const rollbackCwd = tmpFixture("pi-swarm-m3-rollback-");
-  const rollbackPatch = fakePatchService({ applyError: Object.assign(new Error("post-apply check failed"), { code: "SUBAGENT_PATCH_VERIFICATION_FAILED", details: { recoveryFile: ".pi/subagents/patches/recovery.json" } }) });
-  const rollback = makeMutationService(rollbackCwd, { patchService: rollbackPatch }).service;
-  const rollbackRun = rollback.create(mutationInput(), { defer: true });
-  await rollback.drive(rollbackRun.runId);
-  const rollbackDigest = candidateOf(rollback, rollbackRun.runId).digest;
-  await assert.rejects(rollback.applyCandidate({ runId: rollbackRun.runId, candidateDigest: rollbackDigest, explicit: true, confirmation: rollbackRun.runId }), /post-apply check failed/);
-  const rollbackReceipt = rollback.projection(rollbackRun.runId).run.applyReceipt;
-  assert.equal(rollbackReceipt.outcome, "rolled-back");
-  assert.equal(rollbackReceipt.applied, false);
-  assert.equal(rollbackReceipt.recoveryFile, ".pi/subagents/patches/recovery.json");
+  // Failing tests roll the parent back and go to the coder like a failed verdict;
+  // the coder's fix is verified, applied and tested again.
+  const testLoopCwd = tmpFixture("pi-swarm-m3-test-loop-");
+  const testLoopPatches = fakePatchService();
+  const testLoopTests = fakePostApplyTests(["failed", "passed"]);
+  const testLoop = makeMutationService(testLoopCwd, { patchService: testLoopPatches, postApplyTests: testLoopTests }).service;
+  const testLoopInboxes = [];
+  const testLoopHandler = handlerFor();
+  let testLoopVerdicts = 0;
+  testLoop.executor.executeAttempt = (context) => {
+    context.onLaunched({ subagentId: `sub_${context.attempt.attemptId}` });
+    if (context.task.taskId === "task_verify") testLoopVerdicts += 1;
+    if (context.task.taskId === "task_code") testLoopInboxes.push(context.packet.posts.map((post) => ({ kind: post.kind, authorHandle: post.authorHandle, body: post.body })));
+    return testLoopHandler(context);
+  };
+  const testLoopRun = testLoop.create(mutationInput(), { defer: true });
+  await testLoop.drive(testLoopRun.runId);
+  const testLooped = testLoop.projection(testLoopRun.runId);
+  assert.equal(testLooped.run.state, "succeeded", "the coder's fix for the failing tests is applied without an operator");
+  assert.equal(testLooped.run.terminalReason, "applied-and-tested");
+  assert.equal(testLoopTests.calls.length, 2);
+  assert.equal(testLoopPatches.applies.length, 2, "the corrected candidate is applied again");
+  assert.equal(testLoopVerdicts, 2, "the corrected candidate is verified again first");
+  assert.equal(testLoopInboxes.length, 2);
+  assert.equal(testLoopInboxes[1].length, 1);
+  assert.equal(testLoopInboxes[1][0].kind, "correction_request");
+  assert.match(testLoopInboxes[1][0].body, /applied to the parent working tree, but its tests failed there, so it was rolled back[\s\S]*1 earlier test command\(s\) passed[\s\S]*Failed: npm test \(exit code 1\)[\s\S]*FAIL test\/owned\.test\.js: expected 2, got 3/);
+  assert.equal(testLooped.tasks.find((task) => task.taskId === "task_code").correctionRounds, 1);
+  const testLoopApplications = testLoop.journal(testLoopRun.runId).state().applications;
+  assert.deepEqual(testLoopApplications.map((application) => application.outcome), ["tests-failed", "applied"]);
+  assert.equal(testLoopApplications[0].recoveryFile, ".pi/subagents/patches/recovery.json");
+  assert.deepEqual(testLoopApplications[0].tests.map((test) => [test.command, test.status, test.outputTail]), [["npm run build", "passed", null], ["npm test", "failed", "FAIL test/owned.test.js: expected 2, got 3"]]);
+
+  // Tests that keep failing are returned within the automatic correction bound,
+  // then the run settles on the failure with the parent rolled back.
+  const testFailCwd = tmpFixture("pi-swarm-m3-test-fail-");
+  const testFailTests = fakePostApplyTests(["failed"]);
+  const testFail = makeMutationService(testFailCwd, { postApplyTests: testFailTests }).service;
+  const testFailRun = testFail.create(mutationInput(), { defer: true });
+  await testFail.drive(testFailRun.runId);
+  const testFailed = testFail.projection(testFailRun.runId);
+  assert.equal(testFailed.run.state, "failed");
+  assert.equal(testFailed.run.terminalReason, "post-apply-tests-failed");
+  assert.equal(testFailed.run.applied, false);
+  assert.equal(testFailTests.calls.length, 4, "the default three automatic corrections each get a tested candidate");
+  assert.equal(testFailed.tasks.find((task) => task.taskId === "task_code").correctionRounds, 3);
+  assert.throws(() => testFail.requestCorrection({ runId: testFailRun.runId, taskId: "task_code", note: "Try once more." }), /a settled run cannot be corrected/);
+
+  // A cancel stops the running tests; their interruption says nothing about the
+  // candidate, the parent is rolled back and the run settles cancelled.
+  const cancelCwd = tmpFixture("pi-swarm-m3-cancel-");
+  let testsStarted;
+  const started = new Promise((resolve) => { testsStarted = resolve; });
+  const blockingTests = async ({ commands, signal }) => {
+    testsStarted();
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    return { status: "interrupted", tests: [{ command: commands[0], status: "interrupted", exitCode: null, timedOut: false, durationMs: 1, outputTail: "", error: "stopped by the run" }] };
+  };
+  const cancelPatches = fakePatchService();
+  const cancelled = makeMutationService(cancelCwd, { patchService: cancelPatches, postApplyTests: blockingTests }).service;
+  const cancelRun = cancelled.create(mutationInput(), { defer: true });
+  const cancelDrive = cancelled.drive(cancelRun.runId);
+  await started;
+  cancelled.cancel({ runId: cancelRun.runId });
+  await cancelDrive;
+  const cancelProjection = cancelled.projection(cancelRun.runId).run;
+  assert.equal(cancelProjection.state, "cancelled");
+  assert.equal(cancelProjection.applied, false);
+  assert.equal(cancelProjection.applyReceipt.outcome, "interrupted");
+  assert.equal(cancelProjection.applyReceipt.tests[0].status, "interrupted");
   console.log("mutation apply controls passed");
 
-  // ---- The policy enforcer decides every candidate write ---------------------
+  // ---- The policy enforcer decides every candidate write and test command ----
   // The same project policy file, approval store and shared mode that gate a
-  // session's own write tool calls decide each path the candidate would write.
+  // session's own write and bash tool calls decide each path the candidate
+  // would write and each command its tests would run.
   const policyCwd = tmpFixture("pi-swarm-m3-policy-");
   fs.mkdirSync(path.join(policyCwd, ".pi", "policy-gate"), { recursive: true });
   fs.writeFileSync(path.join(policyCwd, ".pi", "policy-gate", "policy.json"), JSON.stringify({ denyPathPrefixes: [path.join(policyCwd, "protected")] }));
   const policyPatches = fakePatchService();
-  const policed = makeMutationService(policyCwd, { patchService: policyPatches }).service;
+  const policyTests = fakePostApplyTests();
+  const policed = makeMutationService(policyCwd, { patchService: policyPatches, postApplyTests: policyTests, handler: { testCommands: ["rm -rf build && npm test"] } }).service;
   const policyRun = policed.create(mutationInput(), { defer: true });
-  policed.executor.executeAttempt = handlerFor({ patch: patchFor({ taskId: "task_code", revision: 1 }, { path: "protected/settings.json" }) });
-  await policed.drive(policyRun.runId);
-  assert.equal(policed.projection(policyRun.runId).run.state, "succeeded", "policy decides application, not the run");
-  const policyDigest = candidateOf(policed, policyRun.runId).digest;
-  const applyPolicyRun = () => policed.applyCandidate({ runId: policyRun.runId, candidateDigest: policyDigest, explicit: true, confirmation: policyRun.runId });
+  const policyHandler = handlerFor({ testCommands: ["rm -rf build && npm test"], patch: patchFor({ taskId: "task_code", revision: 1 }, { path: "protected/settings.json" }) });
+  policed.executor.executeAttempt = (context) => { context.onLaunched({ subagentId: `sub_${context.attempt.attemptId}` }); return policyHandler(context); };
   const sessionMode = policyMode();
   try {
     setPolicyMode("block");
-    const blocked = await applyPolicyRun().then(() => null, (error) => error);
-    assert.equal(blocked?.code, "SWARM_APPLY_POLICY_DENIED");
-    assert.match(blocked.message, /refuses 1 of 1 candidate path/);
-    assert.match(blocked.message, /denied path prefix/);
-    assert.equal(blocked.details.decision.action, "block");
-    assert.equal(policyPatches.previews.length + policyPatches.applies.length, 0, "a refused candidate is neither previewed nor applied");
-    assert.equal(policed.projection(policyRun.runId).run.applied, false);
-    assert.equal(policed.projection(policyRun.runId).run.applyReceipt, null);
+    const blockedDrive = await policed.drive(policyRun.runId);
+    assert.equal(blockedDrive.terminal, false);
+    assert.equal(blockedDrive.code, "SWARM_APPLY_POLICY_DENIED");
+    const blocked = policed.projection(policyRun.runId).run;
+    assert.equal(blocked.state, "blocked", "a refused application blocks the run instead of failing it");
+    assert.match(blocked.blockedReason, /^recovery-apply-policy-denied:approval_[0-9a-f]{16},approval_[0-9a-f]{16}/, "the block names the approval keys for the path and the command");
+    assert.equal(policyPatches.previews.length + policyPatches.applies.length + policyTests.calls.length, 0, "a refused candidate is neither previewed, applied nor tested");
+    assert.equal(blocked.applyReceipt, null);
 
-    setPolicyMode("approval");
-    const pending = await applyPolicyRun().then(() => null, (error) => error);
-    assert.equal(pending?.details?.decision.action, "approval-required", "apply answers to the shared policy mode");
-
-    setPolicyMode("block");
+    // Approving the refused path and command and resuming applies and tests the candidate.
     const approvals = new FileApprovalStore({ cwd: policyCwd });
-    for (const item of blocked.details.decision.missingApprovals) approvals.approve(item.request);
-    const policyReceipt = await applyPolicyRun();
-    assert.equal(policyReceipt.applied, true, "a granted approval admits the refused path");
+    approvals.approve({ kind: "write", path: "protected/settings.json" });
+    approvals.approve({ kind: "shell", command: "rm -rf build && npm test", shellTool: "bash" });
+    policed.resume({ runId: policyRun.runId });
+    await policed.drive(policyRun.runId);
+    const approved = policed.projection(policyRun.runId).run;
+    assert.equal(approved.state, "succeeded", "a granted approval admits the refused path and command");
+    assert.equal(approved.applied, true);
     assert.equal(policyPatches.applies.length, 1);
+    assert.deepEqual(policyTests.calls[0].commands, ["rm -rf build && npm test"]);
   } finally {
     setPolicyMode(sessionMode);
   }
@@ -482,14 +586,13 @@ function candidateOf(service, runId) {
   const linked = makeMutationService(linkedCwd, { builder: fakeCandidateBuilder({ root: realCwd }) }).service;
   const linkedRun = linked.create(mutationInput(), { defer: true });
   await linked.drive(linkedRun.runId);
-  const linkedReceipt = await linked.applyCandidate({ runId: linkedRun.runId, candidateDigest: candidateOf(linked, linkedRun.runId).digest, explicit: true, confirmation: linkedRun.runId });
-  assert.equal(linkedReceipt.applied, true);
+  assert.equal(linked.projection(linkedRun.runId).run.applied, true);
   console.log("mutation policy authority passed");
 
   // ---- Swarm workspaces transfer .pi/ and secret-named edits -----------------
   // A swarm producer's workspace is unrestricted: a real capture keeps .pi/ and
-  // secret-named changes in the patch, and every one of them reaches apply,
-  // where the policy enforcer decides it. Pi runtime state stays ignored.
+  // secret-named changes in the patch, and every one of them reaches the
+  // application, where the policy enforcer decides it. Pi runtime state stays ignored.
   const piCwd = tmpFixture("pi-swarm-m3-unrestricted-");
   const gitIn = (args) => execFileSync("git", args, { cwd: piCwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Pi Test", GIT_AUTHOR_EMAIL: "pi@example.invalid", GIT_COMMITTER_NAME: "Pi Test", GIT_COMMITTER_EMAIL: "pi@example.invalid" } });
   gitIn(["init", "-q"]);
@@ -527,40 +630,52 @@ function candidateOf(service, runId) {
   assert.deepEqual(candidateOf(unrestricted, unrestrictedRun.runId).changedPaths.map((entry) => entry.path), transferred);
   assert.match(fs.readFileSync(producerCapture.patchFile, "utf8"), /SYNTHETIC_SECRET/);
   assert.doesNotMatch(fs.readFileSync(producerCapture.patchFile, "utf8"), /child runtime state/, "ignored Pi runtime state never enters the patch");
-  const unrestrictedReceipt = await unrestricted.applyCandidate({ runId: unrestrictedRun.runId, candidateDigest: candidateOf(unrestricted, unrestrictedRun.runId).digest, explicit: true, confirmation: unrestrictedRun.runId });
-  assert.equal(unrestrictedReceipt.applied, true);
+  assert.equal(unrestricted.projection(unrestrictedRun.runId).run.applied, true);
   assert.deepEqual(piPatches.applies[0].preview.changedPaths.map((entry) => entry.path), transferred, "every changed path reaches the parent once the policy enforcer allows it");
   console.log("mutation unrestricted workspace transfer passed");
 
-  // ---- Candidate invalidation after a correction -----------------------------
+  // ---- An operator correction invalidates the candidate before it is applied --
   const correctionCwd = tmpFixture("pi-swarm-m3-correction-");
   let correctionCalls = 0;
-  const correction = makeService(correctionCwd, {
+  let correctionVerdicts = 0;
+  let correction = null;
+  let correctionRun = null;
+  const correctionPatches = fakePatchService();
+  correction = makeService(correctionCwd, {
     roles: MUTATION_ROLES,
-    candidateBuilder: fakeCandidateBuilder(),
-    patchService: fakePatchService(),
+    candidateBuilder: fakeCandidateBuilder({ root: correctionCwd }),
+    patchService: correctionPatches,
+    postApplyTests: fakePostApplyTests(),
     handler: ({ task }) => {
       if (task?.taskId === "task_code") {
         correctionCalls += 1;
         return { resultStatus: "succeeded", disposition: "completed", artifacts: [patchFor(task, { path: "src/owned.js", patchHash: String(correctionCalls).padStart(64, "0") })] };
       }
-      return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: [{ kind: "git-diff-check", status: "passed" }] } };
+      // The operator pauses while the first candidate is being verified, so it
+      // is verified but not yet applied when the correction arrives.
+      correctionVerdicts += 1;
+      if (correctionVerdicts === 1) correction.pause({ runId: correctionRun.runId });
+      return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: [{ kind: "git-diff-check", status: "passed" }], testCommands: TEST_COMMANDS } };
     },
   }).service;
-  const correctionRun = correction.create(mutationInput(), { defer: true });
-  await correction.drive(correctionRun.runId);
+  correctionRun = correction.create(mutationInput(), { defer: true });
+  const paused = await correction.drive(correctionRun.runId);
+  assert.equal(paused.reason, "run-paused");
+  assert.equal(correction.projection(correctionRun.runId).run.candidate.verified, true);
+  assert.equal(correctionPatches.applies.length, 0, "a paused run applies nothing");
   const firstDigest = candidateOf(correction, correctionRun.runId).digest;
-  assert.equal(correction.projection(correctionRun.runId).run.state, "succeeded");
   const correctionResult = correction.requestCorrection({ runId: correctionRun.runId, taskId: "task_code", artifactId: correction.projection(correctionRun.runId).artifacts.find((artifact) => artifact.type === "proposed_patch").artifactId, note: "The candidate needs one bounded correction of the owned file." });
   assert.equal(correctionResult.revision, 2);
   assert.equal(correction.projection(correctionRun.runId).run.candidate.invalidated, true);
-  assert.ok(correction.projection(correctionRun.runId).verifications.every((entry) => entry.invalidated), "the old candidate receipt is invalidated");
+  correction.resume({ runId: correctionRun.runId });
   const corrected = await correction.drive(correctionRun.runId);
   assert.equal(corrected.terminal, true);
   const correctedProjection = correction.projection(correctionRun.runId);
   assert.equal(correctedProjection.run.state, "succeeded");
   assert.notEqual(correctedProjection.run.candidate.digest, firstDigest, "a correction produces a fresh candidate digest");
   assert.equal(correctedProjection.run.candidate.verified, true);
+  assert.equal(correctionPatches.applies.length, 1, "only the corrected candidate is applied");
+  assert.equal(correctionPatches.applies[0].preview.patchHash, correctedProjection.run.candidate.patchHash);
   console.log("mutation correction invalidation passed");
 
   console.log("swarm mutation tests passed");

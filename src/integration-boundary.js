@@ -168,6 +168,7 @@ function createPiIntegrationBoundary(config = {}) {
     roleRegistry: boundary.topologies.roles,
     publish: config.swarm?.publish || (() => {}),
     journalFactory: config.swarm?.journalFactory || null,
+    shell: config.swarm?.shell || null,
   });
   return boundary;
 }

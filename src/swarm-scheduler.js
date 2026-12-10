@@ -191,12 +191,7 @@ function dependencyBlockers(state) {
     .filter((entry) => entry.missing.length > 0);
 }
 
-/**
- * Whether the run can settle now. Proposal workflows settle as `succeeded` only
- * when every declared task is settled and every expected artifact has a current
- * verification; a run whose declared scope was verified but not applied stays
- * `succeeded` with `applied: false`, and the projection says so.
- */
+/** The newest current passing verification of the current candidate, or null. */
 function candidateVerification(state) {
   if (!state.candidate || state.candidate.invalidatedSeq) return null;
   return Object.values(state.verifications)
@@ -213,6 +208,37 @@ function latestCandidateVerdict(state) {
   return latest?.outcome || null;
 }
 
+/**
+ * The run's application receipt for the current passing verification, or null.
+ * Tests stopped by a cancel or a closing session say nothing about the
+ * candidate, so an interrupted application is retried.
+ */
+function currentApplication(state, verification) {
+  const receipt = state.run.applyReceipt;
+  return receipt && verification && receipt.verificationId === verification.verificationId && receipt.outcome !== "interrupted" ? receipt : null;
+}
+
+/**
+ * Whether an editing run must now apply its verified candidate to the parent
+ * tree and test it there: every task settled, nothing failed, the current
+ * candidate passed independent verification and that verification has not been
+ * applied yet. Each passing verification is applied at most once.
+ */
+function applicationDue(state) {
+  if (state.run.mutation !== "isolated" || state.run.state !== "running") return false;
+  if (activeAttempts(state).length || unfinishedTasks(state).length) return false;
+  if (Object.values(state.tasks).some((task) => task.status === "failed")) return false;
+  if (Object.values(state.members).some((member) => member.status === "failed")) return false;
+  const verification = candidateVerification(state);
+  return Boolean(verification) && !currentApplication(state, verification);
+}
+
+/**
+ * Whether the run can settle now. An editing run settles once its verified
+ * candidate was applied to the parent tree and tested there (`succeeded`), or
+ * once that application failed; a read-only run settles `succeeded` only when
+ * every declared task is settled and every expected artifact is registered.
+ */
 function runOutcomeCandidate(state) {
   if (activeAttempts(state).length) return null;
   const unfinished = unfinishedTasks(state);
@@ -230,9 +256,14 @@ function runOutcomeCandidate(state) {
   if (state.run.mutation === "isolated") {
     if (!state.candidate) return { state: "failed", reason: "candidate-missing", applied };
     if (state.candidate.invalidatedSeq) return { state: "failed", reason: "candidate-invalidated", applied };
-    if (!candidateVerification(state)) return { state: "failed", reason: latestCandidateVerdict(state) === "failed" ? "verification-failed" : "candidate-unverified", applied };
+    const verification = candidateVerification(state);
+    if (!verification) return { state: "failed", reason: latestCandidateVerdict(state) === "failed" ? "verification-failed" : "candidate-unverified", applied };
     if (failedMembers.length) return { state: "partial", reason: "member-failed", members: failedMembers.map((member) => member.memberId), applied };
-    return { state: "succeeded", reason: "verified-proposal-not-applied", candidateDigest: state.candidate.digest, applied };
+    // The runtime applies and tests the verified candidate before the run settles.
+    const application = currentApplication(state, verification);
+    if (!application) return null;
+    if (application.applied === true) return { state: "succeeded", reason: "applied-and-tested", candidateDigest: state.candidate.digest, applied: true };
+    return { state: "failed", reason: application.outcome === "tests-failed" ? "post-apply-tests-failed" : "apply-failed", candidateDigest: state.candidate.digest, applied: false };
   }
   const tasksWithArtifacts = tasks.filter((task) => (task.expectedArtifacts || []).length);
   const unverified = [];
@@ -308,6 +339,7 @@ module.exports = {
   unfinishedTasks,
   dependencyBlockers,
   candidateVerification,
+  applicationDue,
   runOutcomeCandidate,
   waitingMembers,
   watchdogFindings,

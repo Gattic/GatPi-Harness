@@ -67,6 +67,15 @@ function runSummary(state, { ownership, digest }) {
             appliedAt: run.applyReceipt.appliedAt || null,
             error: run.applyReceipt.error || null,
             recoveryFile: run.applyReceipt.recoveryFile || null,
+            tests: (run.applyReceipt.tests || []).map((test) => ({
+              command: clip(test.command),
+              status: test.status || null,
+              exitCode: test.exitCode ?? null,
+              timedOut: test.timedOut === true,
+              durationMs: test.durationMs ?? null,
+              error: clip(test.error),
+              outputTail: clip(test.outputTail, 2000),
+            })),
           }
         : null,
       candidate: state.candidate
@@ -199,6 +208,7 @@ function projectSwarmRun(state, { ownership = null, digest = null } = {}) {
       taskId: verification.taskId,
       outcome: verification.outcome,
       candidateDigest: verification.candidateDigest,
+      testCommands: (verification.testCommands || []).map((command) => clip(command)),
       invalidated: Boolean(verification.invalidatedSeq),
       invalidatedReason: verification.invalidatedReason,
     }));

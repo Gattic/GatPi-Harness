@@ -5,9 +5,10 @@
  *
  * A mutation run is admitted only when every gate is available: the plan and
  * roadmap were explicitly approved, the executor can build an integrated
- * candidate, and an explicit apply service exists. A producer may change any
- * repository path its task needs; the policy enforcer decides at apply time
- * which changed paths may be written to the parent. Two producers may not change
+ * candidate, and the verified patch service and the post-apply test runner
+ * exist to apply and test it. A producer may change any repository path its
+ * task needs; the policy enforcer decides at application time which changed
+ * paths may be written to the parent. Two producers may not change
  * the same path, and an independent member verifies the one composite candidate.
  *
  * This module is pure. Filesystem work stays in the existing isolated workspace
@@ -200,11 +201,12 @@ function producerTasks(tasks, contractsByHandle) {
 /**
  * Admission gate. Any missing gate is a refusal, never a degraded mutation run.
  */
-function assertMutationAdmission({ input, members, tasks, contractFor, candidateBuilder, patchService }) {
+function assertMutationAdmission({ input, members, tasks, contractFor, candidateBuilder, patchService, postApplyTests }) {
   if (input?.planApproved !== true) throw mutationError("SWARM_PLAN_NOT_APPROVED", "a mutation run requires an explicitly approved plan");
   if (input?.bindRoadmap !== true) throw mutationError("SWARM_ROADMAP_GATE_REQUIRED", "a mutation run requires an applied parent roadmap plan");
   if (!candidateBuilder || typeof candidateBuilder.build !== "function") throw mutationError("SWARM_CANDIDATE_BUILDER_MISSING", "a mutation run requires an integrated candidate builder");
   if (!patchService || typeof patchService.preview !== "function" || typeof patchService.apply !== "function") throw mutationError("SWARM_APPLY_SERVICE_MISSING", "a mutation run requires the existing verified patch service");
+  if (typeof postApplyTests !== "function") throw mutationError("SWARM_TEST_RUNNER_MISSING", "a mutation run requires the post-apply test runner");
   const contractsByHandle = new Map();
   for (const member of members) {
     const contract = contractFor(member.roleId);

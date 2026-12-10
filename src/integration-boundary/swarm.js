@@ -16,6 +16,7 @@ const { SwarmService } = require("../swarm-runtime");
 const { SwarmSubagentExecutor } = require("../swarm-subagent-executor");
 const { SwarmCandidateBuilder } = require("../swarm-candidate");
 const { SubagentPatchService } = require("../subagent-patches");
+const { runPostApplyTests } = require("../swarm-post-apply-tests");
 
 const MUTATING_CONTROL_OPERATIONS = Object.freeze(["pause", "resume", "cancel"]);
 
@@ -28,6 +29,7 @@ class SwarmAdapter {
     roleRegistry = null,
     publish = () => {},
     journalFactory = null,
+    shell = null,
   } = {}) {
     this.enabled = enabled === true;
     this.cwd = cwd;
@@ -38,9 +40,11 @@ class SwarmAdapter {
     if (!subagents || typeof subagents.createSubagent !== "function") throw new Error("SwarmAdapter requires the subagent service");
     if (!roleRegistry || typeof roleRegistry.resolve !== "function") throw new Error("SwarmAdapter requires the role registry");
     this.candidateBuilder = new SwarmCandidateBuilder({ cwd, workspaces: subagents.workspaceManager || null });
-    // Swarm workspaces are unrestricted; applyCandidate puts every changed path to the policy enforcer first.
+    // Swarm workspaces are unrestricted; a run puts every changed path to the policy enforcer before applying it.
     try { this.patchService = new SubagentPatchService({ cwd, pathPolicy: "unrestricted" }); }
     catch { this.patchService = null; }
+    // The applied candidate's tests run in Pi's shell; without one no editing run is admitted.
+    this.postApplyTests = shell ? (options) => runPostApplyTests({ ...options, shell }) : null;
     this.dependencies = { cwd, config, subagents, roleRegistry, publish, journalFactory };
     this.open();
   }
@@ -66,6 +70,7 @@ class SwarmAdapter {
       resolveAttempt: (args) => this.executor.resolveAttempt(args),
       candidateBuilder: this.candidateBuilder,
       patchService: this.patchService,
+      postApplyTests: this.postApplyTests,
     });
   }
 
@@ -126,9 +131,6 @@ class SwarmAdapter {
   assign(input) { return this.enabled ? this.service.assign(input) : noopResult("swarms.assign"); }
   proposePlan(input) { return this.enabled ? this.service.proposePlan(input) : noopResult("swarms.proposePlan"); }
   approvePlan(input) { return this.enabled ? this.service.approvePlan(input) : noopResult("swarms.approvePlan"); }
-
-  previewCandidate(input = {}) { return this.enabled ? this.service.previewCandidate(input) : noopResult("swarms.previewCandidate"); }
-  applyCandidate(input = {}) { return this.enabled ? this.service.applyCandidate(input) : Promise.resolve(noopResult("swarms.applyCandidate")); }
 
   control(operation, input = {}) {
     if (!this.enabled) return noopResult(`swarms.${operation}`);

@@ -6,8 +6,9 @@
  * The default `/swarm <task>` run edits files: a lead registers a plan, a coder
  * implements that plan (delivered as its task input) in an isolated workspace
  * and an independent verifier checks the one candidate against the same plan;
- * the candidate reaches the parent only through `/swarm apply`. There is no
- * `mutation` subcommand; `/swarm readonly <task>` is the opt-in analysis run.
+ * the runtime then applies the verified candidate to the parent and runs the
+ * verifier's test commands there in the session's shell. There is no `mutation`
+ * or `apply` subcommand; `/swarm readonly <task>` is the opt-in analysis run.
  *
  * A run that settles `succeeded` while its board and evidence are empty is a
  * false green, so every task declares the artifact the runtime then requires
@@ -24,8 +25,8 @@
  * declared artifacts it could not verify, so the view must forward that detail
  * instead of only the terminal reason; otherwise an operator sees a failed run
  * with no explanation of the missing evidence. A blocked run likewise forwards
- * why it stopped admitting work, and an editing run forwards the candidate
- * digest `/swarm apply` needs and whether apply already ran.
+ * why it stopped admitting work, and an editing run forwards its candidate
+ * digest and whether the candidate was applied.
  */
 
 const assert = require("node:assert/strict");
@@ -40,6 +41,10 @@ const swarmBlock = (from, to) => source.slice(source.indexOf(from, swarmCommand)
 const commandBlock = swarmBlock('pi.registerCommand("swarm"', 'if (operation === "create")');
 assert.match(commandBlock, /"create", "readonly", "candidate"/, "readonly is a /swarm operation");
 assert.doesNotMatch(commandBlock, /"mutation"/, "there is no mutation subcommand: editing is the default");
+assert.doesNotMatch(commandBlock, /"apply"/, "there is no apply subcommand: an editing run applies and tests its own verified candidate");
+assert.doesNotMatch(source, /applyCandidate|\/swarm apply/, "no operator apply path remains");
+assert.match(source, /swarm: \{ \.\.\.config\.swarm, shell: sessionShellOrNull\(\) \}/, "the applied candidate's tests run in the session's shell");
+assert.match(source, /mutationApply: "after-verification"/, "the service descriptor says the run applies after verification");
 
 const createBlock = swarmBlock('if (operation === "create")', 'if (operation === "readonly")');
 assert.ok(createBlock.length > 0, "the default /swarm create handler is present");
@@ -49,6 +54,7 @@ assert.match(createBlock, /taskId: "task_plan", ownerHandle: "lead"[\s\S]*submit
 assert.match(createBlock, /taskId: "task_code", ownerHandle: "coder", dependencies: \["task_plan"\][\s\S]*Implement every milestone of the plan[\s\S]*expectedArtifacts: \["proposed_patch"\]/, "the code task receives the plan and declares a proposed patch");
 assert.match(createBlock, /taskId: "task_verify", ownerHandle: "verifier", dependencies: \["task_plan", "task_code"\][\s\S]*run the repository's checks[\s\S]*expectedArtifacts: \["verification_receipt"\]/, "the verify task checks the candidate against the plan and declares a verification receipt");
 assert.match(createBlock, /\/swarm readonly <task>/, "the usage names the read-only opt-in");
+assert.match(createBlock, /applied to this tree and the verifier's test commands run on it/, "the usage says the verified candidate is applied and tested");
 
 const readOnlyBlock = swarmBlock('if (operation === "readonly")', 'if (operation === "doctor")');
 assert.ok(readOnlyBlock.length > 0, "the /swarm readonly handler is present");
@@ -74,7 +80,7 @@ assert.match(viewBlock, /terminalReason: run\.terminalReason \|\| null/, "the vi
 assert.match(viewBlock, /blockedReason: run\.blockedReason \|\| null/, "the view carries why a run is blocked");
 assert.match(viewBlock, /unverified: \(run\.unverified \|\| \[\]\)[\s\S]*?taskId:[\s\S]*?reason:/, "the view forwards the unverified artifact detail");
 assert.match(viewBlock, /inputArtifactIds: attempt\.inputArtifactIds \|\| \[\]/, "the view carries the prerequisite evidence each attempt received");
-assert.match(viewBlock, /candidate: run\.candidate \? \{ digest: run\.candidate\.digest,/, "the view carries the candidate digest /swarm apply needs");
+assert.match(viewBlock, /candidate: run\.candidate \? \{ digest: run\.candidate\.digest,/, "the view carries the candidate digest");
 assert.match(viewBlock, /applied: run\.applied === true/, "the view says whether the candidate was applied");
 for (const field of ["expectedArtifacts", "artifactId", "verificationOutcome"]) {
   assert.match(viewBlock, new RegExp(`${field}:`), `the view carries each task's declared evidence and result: ${field}`);

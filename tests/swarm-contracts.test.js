@@ -15,6 +15,7 @@ const {
   sanitizePostText,
   validateEventEnvelope,
   newSwarmId,
+  normalizeTestCommands,
   SWARM_EVENT_VERSION,
   SWARM_LIMIT_BOUNDS,
   DEFAULT_SWARM_LIMITS,
@@ -28,6 +29,17 @@ assert.equal(resolveSwarmConfig({ PI_SWARM_ENABLED: "1" }).enabled, true);
 assert.equal(resolveSwarmConfig({ PI_SWARM_ENABLED: "true" }).enabled, false, "only an explicit 1 enables admission");
 assert.throws(() => resolveSwarmConfig({ PI_SWARM_MAX_MEMBERS: "99" }), /PI_SWARM_MAX_MEMBERS must be an integer/);
 assert.throws(() => resolveSwarmConfig({ PI_SWARM_CONCURRENCY: "abc" }), /must be a number/);
+assert.equal(defaults.limits.testCommandTimeoutMs, 60 * 60_000, "each post-apply test command gets an hour by default");
+assert.equal(resolveSwarmConfig({ PI_SWARM_TEST_TIMEOUT_MS: "120000" }).limits.testCommandTimeoutMs, 120_000);
+assert.throws(() => resolveSwarmConfig({ PI_SWARM_TEST_TIMEOUT_MS: "1000" }), /PI_SWARM_TEST_TIMEOUT_MS must be an integer/);
+
+// The verifier's test commands are taken exactly or not at all.
+assert.deepEqual(normalizeTestCommands([" npm run build ", "npm test"]), ["npm run build", "npm test"]);
+assert.deepEqual(normalizeTestCommands([]), []);
+assert.deepEqual(normalizeTestCommands("npm test"), []);
+assert.deepEqual(normalizeTestCommands(["npm test", "  "]), [], "one unusable command rejects the list");
+assert.deepEqual(normalizeTestCommands(Array.from({ length: 17 }, () => "true")), []);
+assert.deepEqual(normalizeTestCommands(["x".repeat(2001)]), []);
 
 // Run limits merge over defaults and reject unknown or out-of-bounds values.
 assert.deepEqual(resolveRunLimits({ maxConcurrentAttempts: 1 }), { ...DEFAULT_SWARM_LIMITS, maxConcurrentAttempts: 1 });
