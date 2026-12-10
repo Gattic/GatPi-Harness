@@ -9,7 +9,24 @@ import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:pa
 import { fileURLToPath } from "node:url";
 
 export const WINDOWS = process.platform === "win32";
-export const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+
+/**
+ * The harness these scripts act on, by the path they write into Pi's settings. That is this file's
+ * own tree unless PI_HARNESS_ROOT gives the tree another name: a packaged install passes the link
+ * that follows its current version, so the settings stay valid across updates.
+ */
+function harnessRoot() {
+	const own = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+	const named = process.env.PI_HARNESS_ROOT;
+	if (!named) return own;
+	if (!existsSync(named) || realpathSync(named) !== realpathSync(own)) {
+		console.error(`ERROR: PI_HARNESS_ROOT (${named}) does not name this harness (${own})`);
+		process.exit(1);
+	}
+	return resolve(named);
+}
+
+export const repoRoot = harnessRoot();
 
 /** The user's home directory. `os.homedir()` reads USERPROFILE on Windows, where HOME is unset. */
 export function home() {

@@ -7,9 +7,11 @@ const {
   parseHarnessEnvironment,
   readHarnessEnvironment,
   applyHarnessEnvironmentDefaults,
+  harnessDefault,
   conflictOverride,
   REDACTED,
 } = require("../src/harness-environment.js");
+const { tmpFixture } = require("./helpers/tmp-fixture");
 const { resolveRoleRuntimeConfig } = require("../src/role-runtime-rollout.js");
 const { resolveProjectMemoryRollout } = require("../src/project-memory-rollout.js");
 
@@ -156,5 +158,32 @@ assert(extension.indexOf("applyHarnessEnvironmentDefaults") < extension.indexOf(
 assert.match(extension, /harness-defaults-status/);
 assert.match(extension, /readProjectMemoryPosture/, "the defaults extension reports the declared posture");
 assert.match(extension, /applyProjectMemoryPosture/, "the defaults extension resolves the recorded posture");
+
+// A deployment's config/site/defaults.env is laid over the product defaults;
+// the process environment still wins over both.
+{
+  const product = tmpFixture("pi-harness-env-");
+  fs.mkdirSync(path.join(product, "config"), { recursive: true });
+  fs.writeFileSync(path.join(product, "config", "harness-defaults.env"), "PI_ONE=product\nPI_TWO=product\n");
+  const alone = readHarnessEnvironment({ root: product });
+  assert.equal(alone.siteFile, undefined, "a harness without a deployment has only the product defaults");
+  assert.deepEqual(alone.values, { PI_ONE: "product", PI_TWO: "product" });
+  assert.equal(harnessDefault("PI_ROLE_DELEGATE_MODEL", { root: product, env: {} }), undefined, "the product names no delegate model");
+
+  fs.mkdirSync(path.join(product, "config", "site"));
+  fs.writeFileSync(path.join(product, "config", "site", "defaults.env"), "PI_TWO=site\nPI_ROLE_DELEGATE_MODEL=site-model\n");
+  const deployed = readHarnessEnvironment({ root: product });
+  assert.equal(deployed.siteFile, path.join(product, "config", "site", "defaults.env"));
+  assert.deepEqual(deployed.values, { PI_ONE: "product", PI_TWO: "site", PI_ROLE_DELEGATE_MODEL: "site-model" });
+  assert.deepEqual(readHarnessEnvironment({ root: product, file: path.join(product, "config", "harness-defaults.env") }).values, { PI_ONE: "product", PI_TWO: "product" }, "a file named explicitly is read alone");
+  assert.equal(harnessDefault("PI_ROLE_DELEGATE_MODEL", { root: product, env: {} }), "site-model");
+  assert.equal(harnessDefault("PI_ROLE_DELEGATE_MODEL", { root: product, env: { PI_ROLE_DELEGATE_MODEL: "launch-model" } }), "launch-model");
+  const launch = { PI_TWO: "launch" };
+  const result = applyHarnessEnvironmentDefaults({ root: product, env: launch });
+  assert.deepEqual(launch, { PI_ONE: "product", PI_TWO: "launch", PI_ROLE_DELEGATE_MODEL: "site-model" });
+  assert.deepEqual(result.conflicts, [{ key: "PI_TWO", canonical: "site", override: "launch" }]);
+  fs.writeFileSync(path.join(product, "config", "site", "defaults.env"), "NOT_PI=1\n");
+  assert.throws(() => readHarnessEnvironment({ root: product }), /invalid harness environment entry/, "the site file is held to the same format");
+}
 
 console.log("harness environment tests passed");

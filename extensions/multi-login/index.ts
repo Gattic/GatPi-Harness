@@ -39,7 +39,7 @@ const ACP_QUESTION_ENTRY = "acp-question";
 
 export default function multiLogin(pi: ExtensionAPI) {
   pi = instrumentExtensionCommands(pi, { extension: "multi-login", version: EXTENSION_VERSION }) as ExtensionAPI;
-  const config = loadConfig({ agentDir: AGENT_DIR, defaultFile: join(LIB_ROOT, "config", "multi-login.json") });
+  const config = loadConfig({ agentDir: AGENT_DIR, siteFile: join(LIB_ROOT, "config", "site", "multi-login.json"), defaultFile: join(LIB_ROOT, "config", "multi-login.json") });
   const bases = new Map(builtinProviders().map((provider: any) => [provider.id, provider]));
   // The live extension context, captured from the session events below. The ACP
   // authority gate needs it outside a tool call, where Pi does not pass one.
@@ -253,7 +253,8 @@ export default function multiLogin(pi: ExtensionAPI) {
   pi.on("message_end", async (event: any, ctx: any) => {
     activeContext = ctx;
     const message = event.message;
-    if (message?.role !== "assistant" || !isAccountFailure(message)) return;
+    // Without a priority list there is no account to move to, so nothing is cooled down either.
+    if (message?.role !== "assistant" || !entries.length || !isAccountFailure(message)) return;
     const until = cooldowns.coolDown(message.provider, config.cooldownMinutes);
     const next = nextCandidate({ provider: message.provider, id: message.model }, entries, ctx.modelRegistry, cooldowns.read());
     const unavailable = `multi-login: ${message.provider} is unavailable until ${new Date(until).toLocaleTimeString()} (${message.errorMessage}).`;
@@ -288,6 +289,10 @@ export default function multiLogin(pi: ExtensionAPI) {
       if (args.trim() === "reset") {
         cooldowns.clear();
         ctx.ui.notify("multi-login: cooldowns cleared", "info");
+        return;
+      }
+      if (!entries.length) {
+        ctx.ui.notify(`config: ${config.file}\nno failover order is configured. List models under "priority", and logins per provider under "accounts", in ${join(AGENT_DIR, "multi-login.json")}.`, "info");
         return;
       }
       const lines = [

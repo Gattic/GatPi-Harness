@@ -4,6 +4,11 @@ This guide bootstraps a new machine with Pi, Hermes, CodeGraph, Semgrep, and thi
 
 The examples assume Linux/WSL and install this repo at `~/GatPi-Harness`. Adjust paths as needed.
 
+A machine that needs no source checkout can instead run `npx @gattic/gatpi init`: the
+[`@gattic/gatpi`](https://www.npmjs.com/package/@gattic/gatpi) npm package installs Pi, this harness,
+pi-dash, CodeGraph, Semgrep and ripgrep at pinned versions without root, and `gatpi update`
+keeps them current. The rest of this guide is the source route.
+
 ## Windows
 
 Native Windows 10/11 works with PowerShell 7, Windows PowerShell 5.1, Git Bash or WSL2. The harness's install, update and check scripts are Node scripts, so the steps below replace the `apt-get`/`nvm` ones; the rest of this guide applies unchanged, with `$HOME\GatPi-Harness` as the checkout path.

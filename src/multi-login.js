@@ -61,17 +61,19 @@ function validateConfig(config, source) {
   for (const [provider, count] of Object.entries(accounts)) {
     if (!Number.isInteger(count) || count < 1) fail(`accounts.${provider} must be an integer >= 1`);
   }
-  if (!Array.isArray(config.priority) || config.priority.length === 0) fail("priority must be a non-empty list of provider/model");
+  // An empty list is the product default: no failover order until the user or the deployment gives one.
+  if (!Array.isArray(config.priority)) fail("priority must be a list of provider/model");
   const priority = config.priority.map(parseModelRef);
   const cooldownMinutes = config.cooldownMinutes ?? 60;
   if (typeof cooldownMinutes !== "number" || !(cooldownMinutes > 0)) fail("cooldownMinutes must be a positive number");
   return { accounts, priority, cooldownMinutes };
 }
 
-// The user's agent-dir config replaces the harness default as a whole.
-function loadConfig({ agentDir, defaultFile }) {
+// The user's agent-dir config replaces the deployment's, which replaces the
+// harness default, each as a whole.
+function loadConfig({ agentDir, siteFile, defaultFile }) {
   const userFile = path.join(agentDir, "multi-login.json");
-  const file = fs.existsSync(userFile) ? userFile : defaultFile;
+  const file = [userFile, siteFile].find((candidate) => candidate && fs.existsSync(candidate)) ?? defaultFile;
   return { file, ...validateConfig(JSON.parse(fs.readFileSync(file, "utf8")), file) };
 }
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Reconcile Pi's global settings with this harness checkout: its extensions load in a defined
 // order, the built-in CodeMode tool is replaced by the extension's, and compaction/retry defaults
-// fill only values the user has not set. Then install the pinned queue client.
+// fill only values the user has not set. Then install the pinned queue client, where this harness
+// has the request queue: a deployment's checkout does, the packaged harness does not.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -20,8 +21,10 @@ mkdirSync(settingsDir, { recursive: true });
 if (!isFile(join(repoRoot, "extensions", "hermes-advisory", "index.ts"))) fail("missing extensions/hermes-advisory/index.ts");
 if (!isDirectory(join(repoRoot, ".pi", "extensions"))) fail("missing .pi/extensions directory");
 
-const queue = spawnSync(process.execPath, [join(repoRoot, "scripts", "setup-pi-queue.mjs")], { stdio: "inherit", cwd: repoRoot });
-if (queue.status !== 0) fail("queue client install failed", queue.status ?? 1);
+if (isDirectory(join(repoRoot, "src", "pi-queue"))) {
+	const queue = spawnSync(process.execPath, [join(repoRoot, "scripts", "setup-pi-queue.mjs")], { stdio: "inherit", cwd: repoRoot });
+	if (queue.status !== 0) fail("queue client install failed", queue.status ?? 1);
+}
 
 // The harness extensions are source-linked through Pi's global settings rather than copied into
 // ~/.pi/agent/extensions.

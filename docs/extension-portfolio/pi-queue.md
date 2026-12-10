@@ -2,7 +2,7 @@
 
 - **Schema:** 4
 - **Owner:** runtime maintainer
-- **User problem:** Shared concurrency limit and durable history for DeepSeek requests from every harness machine
+- **User problem:** Shared concurrency limit and durable history for requests to one model endpoint from every harness machine
 - **Unique trigger:** Every local model request; explicit queue inspection
 - **Canonical surface:** local streamSimple wrapper plus pi_queue_status/pi_queue_list
 - **Overlap decision:** No consumer processes: each requester waits for its own slot; Redis is the only queue service
