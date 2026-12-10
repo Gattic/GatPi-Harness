@@ -52,6 +52,7 @@ function runSummary(state, { ownership, digest }) {
       terminalReason: run.terminalReason,
       unverified: clone(run.unverified || []),
       blockedReason: run.blockedReason || null,
+      roadmapReconciliation: clone(run.roadmapReconciliation || null),
       terminal: TERMINAL_RUN_STATES.includes(run.state),
       mutation: run.mutation,
       applied: run.applyReceipt?.applied === true,

@@ -218,9 +218,13 @@ function assertMutationAdmission({ input, members, tasks, contractFor, candidate
   if (!verifiers.length) throw mutationError("SWARM_VERIFIER_REQUIRED", "a mutation run requires an independent isolated-only verifier");
   const mutations = producerTasks(tasks, contractsByHandle);
   if (!mutations.length) throw mutationError("SWARM_MUTATION_TASK_REQUIRED", "a mutation run requires at least one producer task");
+  const mutationTaskIds = new Set(mutations.map((task) => task.taskId));
   for (const task of mutations) {
     if (!(task.expectedArtifacts || []).includes("proposed_patch")) throw mutationError("SWARM_PATCH_ARTIFACT_REQUIRED", `mutation task ${task.taskId} must declare a proposed_patch artifact`);
-    if ((task.dependencies || []).length) throw mutationError("SWARM_MUTATION_DEPENDENCY_UNSUPPORTED", `mutation task ${task.taskId} depends on another task; dependent mutation materialization is not released`);
+    // A producer may wait for read-only evidence such as a plan, which it receives
+    // as input; building on another producer's patch is not released.
+    const producerDependency = (task.dependencies || []).find((dependency) => mutationTaskIds.has(dependency));
+    if (producerDependency) throw mutationError("SWARM_MUTATION_DEPENDENCY_UNSUPPORTED", `mutation task ${task.taskId} depends on mutation task ${producerDependency}; dependent mutation materialization is not released`);
   }
   const verifierTasks = tasks.filter((task) => contractsByHandle.get(String(task.ownerHandle || "").replace(/^@/, ""))?.mutationPolicy === "isolated-only" && (task.expectedArtifacts || []).includes("verification_receipt"));
   if (!verifierTasks.length) throw mutationError("SWARM_VERIFIER_TASK_REQUIRED", "a mutation run requires an independent verification task");

@@ -228,13 +228,17 @@ cascadedFailure.members.member_a.status = "failed";
 assert.deepEqual(dependencyBlockers(cascadedFailure), []);
 assert.equal(runOutcomeCandidate(cascadedFailure).reason, "task-failed");
 
-// A failed leaf task blocks nothing: the run stays open for operator correction
-// and the failure is reported instead of being settled as the run outcome.
+// A failed leaf task (its owner exhausted the automatic retries) settles the
+// run failed instead of leaving it running with nothing to drive it.
 const failedLeaf = stateFor([collectTask]);
 failedLeaf.tasks.task_collect.status = "failed";
-failedLeaf.tasks.task_collect.failureReason = "SUBAGENT_PREFLIGHT_BLOCKED";
+failedLeaf.tasks.task_collect.failureReason = "SUBAGENT_INVALID_RESULT";
 failedLeaf.members.member_a.status = "failed";
-assert.equal(runOutcomeCandidate(failedLeaf), null, "a failed task without dependents does not settle the run");
+const leafOutcome = runOutcomeCandidate(failedLeaf);
+assert.equal(leafOutcome.state, "failed");
+assert.equal(leafOutcome.reason, "task-failed");
+assert.deepEqual(leafOutcome.tasks, [{ taskId: "task_collect", ownerHandle: "alpha", failureReason: "SUBAGENT_INVALID_RESULT" }]);
+assert.deepEqual(leafOutcome.blocked, []);
 assert.ok(watchdogFindings(failedLeaf).some((entry) => entry.code === "task-failed"));
 assert.deepEqual(watchdogFindings(failedLeaf).filter((entry) => entry.code === "dependency-deadlock"), []);
 

@@ -38,7 +38,7 @@ const {
   clone,
   isTerminalRunState,
 } = require("./swarm-contracts");
-const { stateDigest, activeAttemptFor } = require("./swarm-reducer");
+const { stateDigest, activeAttemptFor, consecutiveFailures } = require("./swarm-reducer");
 const mutation = require("./swarm-mutation");
 const scheduler = require("./swarm-scheduler");
 const channel = require("./swarm-child-channel");
@@ -582,6 +582,7 @@ class SwarmService {
       inputs,
       posts,
       postsTruncated: activation.deliveryTruncated === true,
+      wakeReason: activation.wakeReason || null,
       limits: { maxPostChars: limits.maxPostChars, maxDeliveryPosts: limits.maxDeliveryPosts, maxDeliveryBytes: limits.maxDeliveryBytes },
     };
   }
@@ -706,6 +707,7 @@ class SwarmService {
       resultStatus,
       disposition,
       reason: error?.code || raw.reason || (yieldDisposition ? `yield-${yieldDisposition}` : null),
+      detail: error?.message || raw.detail || null,
       blockedKind,
       subagentId: raw.subagentId || null,
       receiptId: raw.receiptId || null,
@@ -751,15 +753,116 @@ class SwarmService {
       idempotencyKey: `${runId}:settled:${attempt.attemptId}`,
     });
     for (const artifact of normalized.artifacts) this.registerArtifact(runId, { ...artifact, producerAttemptId: attempt.attemptId, taskId: artifact.taskId || attempt.taskId }, journal);
-    if (normalized.verification) {
+    // A member that asked a question has not reached a verdict yet.
+    if (normalized.verification && normalized.disposition !== "needs_input") {
       const settledState = journal.state();
       const task = attempt.taskId ? settledState.tasks[attempt.taskId] : null;
       const owner = task ? settledState.members[task.ownerMemberId] : null;
       const verifier = Boolean(task && owner && (task.expectedArtifacts || []).includes("verification_receipt") && this.roleContractFor(owner.roleId).mutationPolicy === "isolated-only");
-      if (verifier) this.recordCandidateVerification(runId, attempt, task, normalized.verification, journal);
-      else this.recordVerification(runId, { ...normalized.verification, verifierAttemptId: attempt.attemptId }, journal);
+      if (verifier) {
+        const verificationId = this.recordCandidateVerification(runId, attempt, task, normalized.verification, journal);
+        const recorded = journal.state().verifications[verificationId];
+        // Only the verifier's own failed verdict goes back to the producers; a
+        // verdict the runtime refused (another digest, a producer reviewing
+        // itself) says nothing the producers could fix.
+        if (normalized.verification.outcome === "failed" && recorded?.outcome === "failed" && recorded.candidateDigest) this.returnFailedVerdict(runId, attempt, journal);
+      } else this.recordVerification(runId, { ...normalized.verification, verifierAttemptId: attempt.attemptId }, journal);
     }
+    this.noticeRetry(runId, attempt, normalized, journal);
     return normalized;
+  }
+
+  /**
+   * Tell a member that is about to be retried why its last attempt failed, so the
+   * retry can avoid the same failure instead of repeating it blind.
+   */
+  noticeRetry(runId, attempt, normalized, journal) {
+    if (normalized.resultStatus !== "failed") return null;
+    const state = journal.state();
+    const member = state.members[attempt.memberId];
+    if (member?.status !== "runnable") return null;
+    const retry = consecutiveFailures(state, member.memberId);
+    const limit = Number(state.run.limits?.maxAttemptRetries || 0);
+    const cause = [normalized.reason, normalized.detail].filter(Boolean).join(": ") || "the attempt failed";
+    return this.appendPost(runId, journal, {
+      actor: { kind: "system", id: "swarm-runtime" },
+      recipientIds: [member.memberId],
+      kind: "system_notice",
+      taskId: attempt.taskId || null,
+      text: `Your previous attempt failed (${cause.slice(0, 1200)}). This is automatic retry ${retry} of ${limit}: do the task again and finish with one valid submit_role_result.`,
+    });
+  }
+
+  /**
+   * Return a failed verdict on the current candidate to the producers whose
+   * patches it integrates. Each producer task is revised with the verifier's
+   * findings posted to its owner as a correction request, and the owner's next
+   * attempt starts from its own previous patch. The automatic rounds are bounded
+   * per task; past the bound the run settles on the failed verdict.
+   */
+  returnFailedVerdict(runId, verifierAttempt, journal) {
+    const state = journal.state();
+    const candidate = state.candidate;
+    if (!candidate || candidate.invalidatedSeq) return [];
+    const limit = Number(state.run.limits?.maxAutoCorrections || 0);
+    const taskIds = [...new Set((candidate.artifactIds || []).map((artifactId) => state.artifacts[artifactId]?.taskId).filter(Boolean))];
+    const automaticRounds = (taskId) => state.posts.filter((post) => post.kind === "correction_request" && post.taskId === taskId && post.authorKind === "member").length;
+    if (!taskIds.length || taskIds.some((taskId) => automaticRounds(taskId) >= limit)) return [];
+    const note = this.verdictNote(state, verifierAttempt, candidate);
+    return taskIds.map((taskId) => this.requestCorrection({ runId, taskId, note, actor: { kind: "member", id: verifierAttempt.memberId } }).taskId);
+  }
+
+  /** The verifier's own summary, findings and checks, bounded to one post. */
+  verdictNote(state, verifierAttempt, candidate) {
+    const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
+    const handle = state.members[verifierAttempt.memberId]?.handle || "verifier";
+    const packet = Object.values(state.artifacts).find((artifact) => artifact.producerAttemptId === verifierAttempt.attemptId && artifact.type === "evidence_packet");
+    const receipt = state.artifacts[`artifact_${verifierAttempt.attemptId}_verification`];
+    const lines = [`@${handle} failed candidate ${candidate.digest.slice(0, 16)}. Fix every point below; your workspace starts from your previous patch.`];
+    if (packet?.payload?.summary) lines.push(`Summary: ${packet.payload.summary}`);
+    for (const finding of packet?.payload?.findings || []) {
+      const text = typeof finding === "string" ? finding : finding?.statement || finding?.observation || finding?.detail || JSON.stringify(finding);
+      lines.push(`- Finding${finding?.severity ? ` (${finding.severity})` : ""}: ${text}`);
+    }
+    for (const check of receipt?.payload?.checks || []) lines.push(`- Check: ${typeof check === "string" ? check : JSON.stringify(check)}`);
+    const note = sanitizePostText(lines.join("\n"));
+    const bounded = note.length > limits.maxPostChars ? `${note.slice(0, limits.maxPostChars - 1)}…` : note;
+    try {
+      return validatePostText(bounded, { maxPostChars: limits.maxPostChars });
+    } catch (error) {
+      if (error?.code !== "SWARM_POST_SECRET_SUSPECTED") throw error;
+      return `@${handle} failed candidate ${candidate.digest.slice(0, 16)}; its findings matched a credential pattern and were withheld. Re-check your patch against the plan and the repository's checks.`;
+    }
+  }
+
+  /** Accept one runtime-authored post: content first, then the journaled post. */
+  appendPost(runId, journal, { actor, recipientIds, kind, taskId = null, taskRevision = null, text }) {
+    const state = journal.state();
+    const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
+    const body = validatePostText(text, { maxPostChars: limits.maxPostChars });
+    const contentId = newSwarmId("content");
+    const stored = journal.writeContent({ contentId, body });
+    const postId = newSwarmId("post");
+    const author = validateActor(actor);
+    journal.append({
+      type: "post.accepted",
+      actor: author,
+      payload: {
+        postId,
+        authorId: author.id,
+        authorKind: author.kind,
+        recipientIds: clone(recipientIds),
+        kind,
+        taskId,
+        taskRevision: taskRevision ?? (taskId ? state.tasks[taskId]?.revision ?? null : null),
+        correlationId: taskId,
+        contentRef: contentId,
+        contentSha256: stored.digest,
+        bodyChars: stored.chars,
+      },
+      idempotencyKey: `${runId}:post:${postId}`,
+    });
+    return postId;
   }
 
   /**
@@ -868,6 +971,12 @@ class SwarmService {
     else if (verification.candidateDigest && verification.candidateDigest !== candidate.digest) outcome = "failed";
     else if (producerMembers.has(attempt.memberId)) outcome = "failed";
     else if (outcome === "passed" && !checks.length) outcome = "not-run";
+    const diverged = Array.isArray(verification.workspaceDivergence) ? verification.workspaceDivergence.slice(0, 32) : [];
+    if (diverged.length && outcome === "passed") {
+      // A pass observed on content other than the candidate says nothing about it.
+      outcome = "not-run";
+      checks.push(`verifier workspace no longer matched the candidate at: ${diverged.join(", ")}`);
+    }
     const candidateDigest = candidate && !candidate.invalidatedSeq ? candidate.digest : null;
     const artifactId = `artifact_${attempt.attemptId}_verification`;
     this.registerArtifact(runId, {
@@ -1228,19 +1337,13 @@ class SwarmService {
     const state = journal.state();
     let roadmapReconciliation = null;
     if (state.run.roadmapBinding?.applied) {
+      // The roadmap is the parent's bookkeeping, not the run's evidence: a parent
+      // that edited the bound roadmap keeps its edits, and the run keeps its outcome.
       try {
         roadmapReconciliation = await this.roadmapReconciler({ cwd: this.cwd, application: state.run.roadmapBinding, runId, status: outcome.state === "succeeded" ? "succeeded" : "failed", reason: `swarm-${outcome.state}` });
         if (roadmapReconciliation?.reconciled !== true) throw new Error("roadmap reconciliation did not confirm settlement");
       } catch (error) {
-        journal.append({
-          type: "run.settled",
-          actor: { kind: "system", id: "swarm-runtime" },
-          payload: { state: "failed", reason: "roadmap-reconciliation-failed", applied: false, error: String(error?.message || error) },
-          idempotencyKey: `${runId}:settled`,
-        });
-        journal.writeSnapshot();
-        this.emit(runId);
-        return journal.state();
+        roadmapReconciliation = { reconciled: false, error: String(error?.message || error) };
       }
     }
     journal.append({
@@ -1416,27 +1519,7 @@ class SwarmService {
       journal.append({ type: "verification.invalidated", actor: validateActor(actor), payload: { verificationId: verification.verificationId, reason: "correction-requested" }, idempotencyKey: `${runId}:verification-invalidated:${verification.verificationId}` });
       invalidated.push(verification.verificationId);
     }
-    const contentId = newSwarmId("content");
-    const stored = journal.writeContent({ contentId, body });
-    const postId = newSwarmId("post");
-    journal.append({
-      type: "post.accepted",
-      actor: validateActor(actor),
-      payload: {
-        postId,
-        authorId: actor.id,
-        authorKind: actor.kind,
-        recipientIds: [task.ownerMemberId],
-        kind: "correction_request",
-        taskId,
-        taskRevision: nextRevision,
-        correlationId: taskId,
-        contentRef: contentId,
-        contentSha256: stored.digest,
-        bodyChars: stored.chars,
-      },
-      idempotencyKey: `${runId}:post:${postId}`,
-    });
+    this.appendPost(runId, journal, { actor, recipientIds: [task.ownerMemberId], kind: "correction_request", taskId, taskRevision: nextRevision, text: body });
     journal.writeSnapshot();
     this.emit(runId, { kind: "task.revised", taskId });
     this.schedulePump(runId);

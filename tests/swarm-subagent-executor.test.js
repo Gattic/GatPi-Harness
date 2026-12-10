@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 const { CAPABILITIES, skipFile } = require("./helpers/capabilities");
-const { SwarmSubagentExecutor, composeAttemptTask } = require("../src/swarm-subagent-executor");
+const { SwarmSubagentExecutor, composeAttemptTask, workspaceDivergence } = require("../src/swarm-subagent-executor");
 const channel = require("../src/swarm-child-channel");
 const { makeService, baseInput, roleRegistry } = require("./helpers/swarm-fixture");
 const { SwarmService } = require("../src/swarm-runtime");
@@ -44,7 +44,15 @@ function attemptContext(overrides = {}) {
   };
   return {
     runId: packet.runId,
-    state: { run: { task: "Audit the recovery path" } },
+    state: {
+      run: { task: "Audit the recovery path" },
+      members: {
+        [packet.memberId]: { memberId: packet.memberId, handle: "scout", roleId: "researcher", brief: "Collect recovery evidence", status: "active" },
+        member_00000000000000dd: { memberId: "member_00000000000000dd", handle: "critic", roleId: "reviewer", brief: "Review the evidence", status: "waiting" },
+      },
+      attempts: {},
+      artifacts: {},
+    },
     member: { memberId: packet.memberId, handle: "scout", roleId: "researcher", brief: "Collect recovery evidence", requestedModel: "openai/gpt-5" },
     attempt: { attemptId: packet.attemptId, continuityMode: "context-packet" },
     task: packet.task,
@@ -100,7 +108,31 @@ function attemptContext(overrides = {}) {
     coderContext.member = { ...coderContext.member, roleId: "coder" };
     await new SwarmSubagentExecutor({ subagents: isolated, roleRegistry: roleRegistry(["coder"]), parentSessionId: "sess_swarm" }).executeAttempt(coderContext);
     assert.equal(isolated.calls.created[0].workspacePathPolicy, "unrestricted", "an isolated swarm member's workspace is unrestricted");
+    assert.equal(isolated.calls.created[0].seedPatches, undefined, "a first producer attempt starts from the parent tree");
+
+    // A producer that already registered a patch for its task (a correction
+    // request or an answered question) continues from it, so its next patch is
+    // cumulative rather than starting over.
+    const continued = fakeSubagentService();
+    const continuedContext = attemptContext({ roleId: "coder", task: { taskId: "task_collect", revision: 2, scope: "fix the verifier's findings", acceptanceCriteria: ["patch"], expectedArtifacts: ["proposed_patch"], dependencies: [] } });
+    continuedContext.member = { ...continuedContext.member, roleId: "coder" };
+    continuedContext.task = continuedContext.packet.task;
+    continuedContext.state.attempts = {
+      attempt_prev: { attemptId: "attempt_prev", memberId: continuedContext.member.memberId },
+      attempt_other: { attemptId: "attempt_other", memberId: "member_00000000000000dd" },
+    };
+    continuedContext.state.artifacts = {
+      older: { artifactId: "older", type: "proposed_patch", taskId: "task_collect", producerAttemptId: "attempt_prev", registeredSeq: 5, validation: "superseded", payload: { patchFile: "/tmp/old.patch", patchHash: "1".repeat(64) } },
+      newest: { artifactId: "newest", type: "proposed_patch", taskId: "task_collect", producerAttemptId: "attempt_prev", registeredSeq: 9, validation: "superseded", payload: { patchFile: "/tmp/new.patch", patchHash: "2".repeat(64) } },
+      foreign: { artifactId: "foreign", type: "proposed_patch", taskId: "task_collect", producerAttemptId: "attempt_other", registeredSeq: 12, validation: "unverified", payload: { patchFile: "/tmp/foreign.patch", patchHash: "3".repeat(64) } },
+    };
+    await new SwarmSubagentExecutor({ subagents: continued, roleRegistry: roleRegistry(["coder"]), parentSessionId: "sess_swarm" }).executeAttempt(continuedContext);
+    assert.deepEqual(continued.calls.created[0].seedPatches, [{ patchFile: "/tmp/new.patch", patchHash: "2".repeat(64) }], "the member's own newest patch seeds its workspace");
+    assert.match(continued.calls.created[0].task, /already contains your previous patch for this task \(2222222222222222\)/);
   }
+  // Every activation names the run's members, so a member knows whom to ask.
+  assert.match(fake.calls.created[0].task, /Members: @scout \(researcher, you\): Collect recovery evidence; @critic \(reviewer\): Review the evidence/);
+  assert.match(fake.calls.created[0].task, /swarm_post kind "question"[\s\S]*swarm_yield needs_input/);
   assert.equal(created.metadata.swarmAttemptId, "attempt_00000000000000cc");
   assert.equal(created.metadata.swarmTaskId, "task_collect");
   assert.match(created.task, /you are @scout/);
@@ -180,6 +212,29 @@ function attemptContext(overrides = {}) {
   // Oversized prerequisite evidence stays bounded.
   const flood = attemptContext({ task: dependentTask, posts: [], inputs: Array.from({ length: 20 }, (_, index) => ({ taskId: `task_${index}`, artifactId: `artifact_${index}`, digest: "d", producerHandle: "lead", summary: "s".repeat(1500), roadmapPlan: plan, findings: [], evidence: [] })) });
   assert.ok(composeAttemptTask({ runId: flood.runId, state: flood.state, member: flood.member, task: dependentTask, packet: flood.packet, limits: flood.limits }).length <= 12000);
+
+  // ---- A verifier's workspace must still hold exactly the candidate ----------
+  const candidatePaths = { changedPaths: [{ path: "src/a.js", afterHash: "a1" }, { path: "src/gone.js", afterHash: null }] };
+  assert.deepEqual(workspaceDivergence(candidatePaths, { changedPaths: [{ path: "src/a.js", afterHash: "a1" }, { path: "src/gone.js", afterHash: null }] }), [], "a workspace that only built and tested matches");
+  assert.deepEqual(workspaceDivergence(candidatePaths, { changedPaths: [{ path: "src/a.js", afterHash: "a2" }, { path: "src/gone.js", afterHash: null }, { path: "src/new.js", afterHash: "n1" }] }), ["src/a.js", "src/new.js"], "an edited or added file diverges");
+  assert.deepEqual(workspaceDivergence(candidatePaths, { changedPaths: [{ path: "src/gone.js", afterHash: null }] }), ["src/a.js"], "a reverted candidate change diverges");
+  assert.deepEqual(workspaceDivergence(candidatePaths, { changedPaths: null }), ["(verifier workspace capture unavailable)"], "an unreadable capture cannot show a match");
+  {
+    const verifierService = fakeSubagentService();
+    const candidate = { digest: "c".repeat(64), patchHash: "p".repeat(64), patchFile: "/tmp/candidate.patch", changedPaths: [{ path: "src/a.js", afterHash: "a1" }] };
+    const verifierContext = attemptContext({ roleId: "patch-reviewer", task: { taskId: "task_verify", revision: 1, scope: "verify", acceptanceCriteria: ["verdict"], expectedArtifacts: ["verification_receipt"], dependencies: [] } });
+    verifierContext.member = { ...verifierContext.member, roleId: "patch-reviewer" };
+    verifierContext.task = verifierContext.packet.task;
+    verifierContext.state.run = { ...verifierContext.state.run, mutation: "isolated" };
+    verifierContext.state.candidate = candidate;
+    const workspaces = { rootDir: "/tmp/workspaces", readCapture: () => ({ changedPaths: [{ path: "src/a.js", afterHash: "edited" }] }) };
+    verifierService.setResult({ status: "succeeded", submitted_result: { summary: "built and tested", verification: { status: "passed", checks: ["build passed"] } } });
+    const verdict = await new SwarmSubagentExecutor({ subagents: verifierService, roleRegistry: roleRegistry(["patch-reviewer"]), parentSessionId: "sess_swarm", workspaces }).executeAttempt(verifierContext);
+    assert.deepEqual(verdict.verification.workspaceDivergence, ["src/a.js"], "the verifier's edited workspace is reported with its verdict");
+    assert.deepEqual(verifierService.calls.created[0].seedPatches, [{ patchFile: "/tmp/candidate.patch", patchHash: "p".repeat(64) }]);
+    assert.ok(verifierService.calls.created[0].roleContract.toolPolicy.allowedTools.includes("bash"), "the verifier can build and test the candidate");
+    assert.match(verifierService.calls.created[0].task, /Build it and run the repository's checks there with bash, but never edit/);
+  }
 
   // ---- Real SubagentService + offline RPC subprocess -------------------------
   if (!CAPABILITIES.symlinks) {

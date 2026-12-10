@@ -164,11 +164,26 @@ function candidateOf(service, runId) {
   noArtifact.tasks[0].expectedArtifacts = ["evidence_packet"];
   assert.throws(() => isolated.create(noArtifact, { defer: true }), /must declare a proposed_patch artifact/);
 
-  const dependent = mutationInput();
-  dependent.members.push({ handle: "scout", roleId: "researcher", brief: "Prepare context without mutation" });
-  dependent.tasks.unshift({ taskId: "task_prep", ownerHandle: "scout", scope: "Prepare context", acceptanceCriteria: ["Context recorded"], expectedArtifacts: ["evidence_packet"] });
-  dependent.tasks.find((task) => task.taskId === "task_code").dependencies = ["task_prep"];
-  assert.throws(() => isolated.create(dependent, { defer: true }), /depends on another task/);
+  // A producer may wait for read-only evidence such as a plan...
+  const planned = mutationInput();
+  planned.members.push({ handle: "scout", roleId: "researcher", brief: "Prepare context without mutation" });
+  planned.tasks.unshift({ taskId: "task_prep", ownerHandle: "scout", scope: "Prepare context", acceptanceCriteria: ["Context recorded"], expectedArtifacts: ["evidence_packet"] });
+  planned.tasks.find((task) => task.taskId === "task_code").dependencies = ["task_prep"];
+  assert.equal(isolated.create(planned, { defer: true }).run.mutation, "isolated");
+  // ...but never on another producer's patch.
+  const chained = mutationInput({
+    members: [
+      { handle: "coder", roleId: "coder", brief: "First change" },
+      { handle: "coder2", roleId: "coder", brief: "Second change" },
+      { handle: "reviewer", roleId: "patch-reviewer", brief: "Independent verification" },
+    ],
+    tasks: [
+      { taskId: "task_code", ownerHandle: "coder", scope: "Change the module", acceptanceCriteria: ["Patch"], expectedArtifacts: ["proposed_patch"] },
+      { taskId: "task_code2", ownerHandle: "coder2", scope: "Build on the first change", acceptanceCriteria: ["Patch"], expectedArtifacts: ["proposed_patch"], dependencies: ["task_code"] },
+      { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify", acceptanceCriteria: ["Pass"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_code", "task_code2"] },
+    ],
+  });
+  assert.throws(() => isolated.create(chained, { defer: true }), /task_code2 depends on mutation task task_code/);
 
   const missingVerifierDep = mutationInput();
   missingVerifierDep.tasks[1].dependencies = [];
@@ -216,14 +231,54 @@ function candidateOf(service, runId) {
   assert.equal(happy.projection(runId).run.applyReceipt.outcome, "applied");
   console.log("mutation happy path passed");
 
+  // ---- Planned run: the lead's plan is the coder's and verifier's input --------
+  const plannedCwd = tmpFixture("pi-swarm-m3-planned-");
+  const roadmapPlan = { title: "Refactor the module", milestones: [{ title: "M1 Extract helper", goals: ["Move the helper into src/owned.js"] }] };
+  const seenInputs = {};
+  const plannedService = makeMutationService(plannedCwd).service;
+  const plannedHandler = handlerFor();
+  plannedService.executor.executeAttempt = (context) => {
+    const { task, packet, attempt } = context;
+    context.onLaunched({ subagentId: `sub_${attempt.attemptId}` });
+    seenInputs[task.taskId] = packet.inputs.map((input) => ({ taskId: input.taskId, plan: input.roadmapPlan?.title || null }));
+    if (task.taskId === "task_plan") return { resultStatus: "succeeded", disposition: "completed", artifacts: [{ artifactId: `artifact_${attempt.attemptId}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: "Plan for the module refactor", roadmapPlan } }] };
+    return plannedHandler(context);
+  };
+  const plannedRun = plannedService.create(mutationInput({
+    members: [
+      { handle: "lead", roleId: "researcher", brief: "Plan the change" },
+      { handle: "coder", roleId: "coder", brief: "Implement the plan" },
+      { handle: "reviewer", roleId: "patch-reviewer", brief: "Verify against the plan" },
+    ],
+    tasks: [
+      { taskId: "task_plan", ownerHandle: "lead", scope: "Plan the change", acceptanceCriteria: ["Plan registered"], expectedArtifacts: ["evidence_packet"] },
+      { taskId: "task_code", ownerHandle: "coder", scope: "Implement the plan", acceptanceCriteria: ["Patch captured"], expectedArtifacts: ["proposed_patch"], dependencies: ["task_plan"] },
+      { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify against the plan", acceptanceCriteria: ["Candidate passes checks"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_plan", "task_code"] },
+    ],
+  }), { defer: true });
+  await plannedService.drive(plannedRun.runId);
+  assert.equal(plannedService.projection(plannedRun.runId).run.state, "succeeded");
+  assert.deepEqual(seenInputs.task_plan, []);
+  assert.deepEqual(seenInputs.task_code, [{ taskId: "task_plan", plan: roadmapPlan.title }], "the coder receives the lead's plan");
+  assert.deepEqual(seenInputs.task_verify, [{ taskId: "task_plan", plan: roadmapPlan.title }], "the verifier checks against the same plan");
+  console.log("mutation planned run passed");
+
   // ---- Verification failures and independence --------------------------------
   const failedCwd = tmpFixture("pi-swarm-m3-failed-");
-  const failed = makeMutationService(failedCwd, { handler: { verifyOutcome: "failed" } }).service;
+  const failed = makeMutationService(failedCwd, { handler: { verifyOutcome: "failed", verifyChecks: ["cmake build fails: IblBakeLayout.h is missing"] } }).service;
   const failedRun = failed.create(mutationInput(), { defer: true });
   const failedDrive = await failed.drive(failedRun.runId);
   assert.equal(failedDrive.terminal, true);
-  assert.equal(failed.projection(failedRun.runId).run.state, "failed");
-  assert.equal(failed.projection(failedRun.runId).run.terminalReason, "candidate-unverified");
+  const failedProjection = failed.projection(failedRun.runId);
+  assert.equal(failedProjection.run.state, "failed");
+  assert.equal(failedProjection.run.terminalReason, "verification-failed", "a verdict that stays failed after the automatic corrections names the verdict");
+  const failedCode = failedProjection.tasks.find((task) => task.taskId === "task_code");
+  assert.equal(failedCode.revision, 4, "the default three automatic corrections return the verdict to the coder");
+  assert.equal(failedCode.correctionRounds, 3);
+  assert.equal(failed.executor.calls.filter((call) => call.taskId === "task_verify").length, 4, "every corrected candidate is verified again");
+  const returnedVerdicts = failed.detail(failedRun.runId, { includeBodies: true }).posts.filter((post) => post.kind === "correction_request");
+  assert.equal(returnedVerdicts.length, 3);
+  assert.ok(returnedVerdicts.every((post) => post.authorKind === "member" && post.authorHandle === "reviewer" && /cmake build fails: IblBakeLayout\.h is missing/.test(post.body)), "the verifier's checks reach the coder as its correction request");
   await assert.rejects(failed.applyCandidate({ runId: failedRun.runId, candidateDigest: candidateOf(failed, failedRun.runId).digest, explicit: true, confirmation: failedRun.runId }), /only a verified proposal can be applied/);
 
   const emptyChecksCwd = tmpFixture("pi-swarm-m3-checks-");
@@ -241,6 +296,72 @@ function candidateOf(service, runId) {
   assert.equal(mismatched.run.state, "succeeded");
   assert.equal(mismatched.verifications[0].candidateDigest, mismatched.run.candidate.digest);
   console.log("mutation verification controls passed");
+
+  // ---- A failed verdict goes back to the coder, and the fix is verified -------
+  const loopCwd = tmpFixture("pi-swarm-m3-loop-");
+  const loop = makeMutationService(loopCwd).service;
+  const coderInboxes = [];
+  let verdicts = 0;
+  loop.executor.executeAttempt = (context) => {
+    const { task, packet, attempt } = context;
+    context.onLaunched({ subagentId: `sub_${attempt.attemptId}` });
+    if (task.taskId === "task_code") {
+      coderInboxes.push(packet.posts.map((post) => ({ kind: post.kind, authorHandle: post.authorHandle, body: post.body })));
+      return { resultStatus: "succeeded", disposition: "completed", artifacts: [patchFor(task)] };
+    }
+    verdicts += 1;
+    if (verdicts === 1) {
+      return {
+        resultStatus: "succeeded",
+        disposition: "completed",
+        artifacts: [{ artifactId: `artifact_${attempt.attemptId}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: "The candidate does not build.", findings: [{ severity: "high", statement: "src/owned.js calls a helper that no longer exists" }] } }],
+        verification: { outcome: "failed", checks: ["build failed"] },
+      };
+    }
+    return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: ["build passed", "tests passed"] } };
+  };
+  const loopRun = loop.create(mutationInput(), { defer: true });
+  await loop.drive(loopRun.runId);
+  const looped = loop.projection(loopRun.runId);
+  assert.equal(looped.run.state, "succeeded", "the corrected candidate passes without an operator");
+  assert.equal(looped.run.candidate.verified, true);
+  assert.equal(coderInboxes.length, 2);
+  assert.deepEqual(coderInboxes[0], []);
+  assert.equal(coderInboxes[1].length, 1);
+  assert.equal(coderInboxes[1][0].kind, "correction_request");
+  assert.equal(coderInboxes[1][0].authorHandle, "reviewer", "the verifier itself tells the coder what to fix");
+  assert.match(coderInboxes[1][0].body, /Summary: The candidate does not build\.[\s\S]*Finding \(high\): src\/owned\.js calls a helper that no longer exists[\s\S]*Check: build failed/);
+  assert.equal(looped.tasks.find((task) => task.taskId === "task_code").correctionRounds, 1);
+  console.log("mutation correction loop passed");
+
+  // ---- A pass from a workspace that no longer holds the candidate is not a pass
+  const divergedCwd = tmpFixture("pi-swarm-m3-diverged-");
+  const diverged = makeMutationService(divergedCwd).service;
+  diverged.executor.executeAttempt = (context) => {
+    context.onLaunched({ subagentId: `sub_${context.attempt.attemptId}` });
+    if (context.task.taskId === "task_code") return { resultStatus: "succeeded", disposition: "completed", artifacts: [patchFor(context.task)] };
+    return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: ["tests passed"], workspaceDivergence: ["src/owned.js"] } };
+  };
+  const divergedRun = diverged.create(mutationInput(), { defer: true });
+  await diverged.drive(divergedRun.runId);
+  const divergedProjection = diverged.projection(divergedRun.runId);
+  assert.equal(divergedProjection.run.terminalReason, "candidate-unverified");
+  assert.equal(divergedProjection.verifications.find((entry) => entry.taskId === "task_verify").outcome, "not-run");
+  assert.equal(divergedProjection.attempts.filter((attempt) => attempt.taskId === "task_code").length, 1, "a diverged pass is not returned to the coder as a failure");
+  assert.ok(divergedProjection.verifications.some((entry) => entry.taskId === "task_verify"));
+  console.log("mutation verifier workspace integrity passed");
+
+  // ---- The parent's roadmap bookkeeping never changes the run outcome --------
+  const reconcileCwd = tmpFixture("pi-swarm-m3-reconcile-");
+  const staleRoadmap = { applier: ({ runId, roadmapPlan }) => ({ applied: true, roadmapId: `roadmap_${runId}`, planFingerprint: "p", roadmapFingerprint: "r", itemCount: roadmapPlan.milestones.length }), reconciler: () => { throw new Error("applied topology roadmap changed before settlement: roadmap_x"); } };
+  const reconciled = makeService(reconcileCwd, { roles: MUTATION_ROLES, handler: handlerFor(), roadmap: staleRoadmap, candidateBuilder: fakeCandidateBuilder({ root: reconcileCwd }), patchService: fakePatchService() }).service;
+  const reconcileRun = reconciled.create(mutationInput(), { defer: true });
+  await reconciled.drive(reconcileRun.runId);
+  const reconcileProjection = reconciled.projection(reconcileRun.runId).run;
+  assert.equal(reconcileProjection.state, "succeeded", "a verified candidate stays applicable when the parent edited the bound roadmap");
+  assert.equal(reconcileProjection.terminalReason, "verified-proposal-not-applied");
+  assert.deepEqual(reconcileProjection.roadmapReconciliation, { reconciled: false, outcome: null, error: "applied topology roadmap changed before settlement: roadmap_x" });
+  console.log("mutation roadmap reconciliation passed");
 
   // ---- Any repository path, escaping paths and same-path conflicts ---------
   const escapeCwd = tmpFixture("pi-swarm-m3-escape-");

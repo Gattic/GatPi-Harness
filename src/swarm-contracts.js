@@ -140,8 +140,17 @@ const SWARM_LIMIT_BOUNDS = Object.freeze({
   maxDeliveryPosts: { min: 1, max: 64 },
   maxDeliveryBytes: { min: 1024, max: 262144 },
   watchdogIntervalMs: { min: 5_000, max: 10 * 60_000 },
+  maxAttemptRetries: { min: 0, max: 10 },
+  maxAutoCorrections: { min: 0, max: 10 },
 });
 
+/**
+ * `maxAttemptRetries` bounds how often a member is re-activated automatically
+ * after consecutive failed attempts, and `maxAutoCorrections` how often a failed
+ * verdict is returned to a producer per task. Both only bound what the runtime
+ * does on its own, so an unattended run always ends; operator corrections and
+ * re-admissions are not counted against them.
+ */
 const DEFAULT_SWARM_LIMITS = Object.freeze({
   maxMembers: 4,
   maxConcurrentAttempts: 2,
@@ -149,6 +158,8 @@ const DEFAULT_SWARM_LIMITS = Object.freeze({
   maxDeliveryPosts: 32,
   maxDeliveryBytes: 32768,
   watchdogIntervalMs: 30_000,
+  maxAttemptRetries: 2,
+  maxAutoCorrections: 3,
 });
 
 const HANDLE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -215,6 +226,8 @@ function resolveSwarmConfig(env = process.env) {
     maxDeliveryPosts: read("PI_SWARM_MAX_DELIVERY_POSTS", DEFAULT_SWARM_LIMITS.maxDeliveryPosts, SWARM_LIMIT_BOUNDS.maxDeliveryPosts),
     maxDeliveryBytes: read("PI_SWARM_MAX_DELIVERY_BYTES", DEFAULT_SWARM_LIMITS.maxDeliveryBytes, SWARM_LIMIT_BOUNDS.maxDeliveryBytes),
     watchdogIntervalMs: read("PI_SWARM_WATCHDOG_MS", DEFAULT_SWARM_LIMITS.watchdogIntervalMs, SWARM_LIMIT_BOUNDS.watchdogIntervalMs),
+    maxAttemptRetries: read("PI_SWARM_MAX_ATTEMPT_RETRIES", DEFAULT_SWARM_LIMITS.maxAttemptRetries, SWARM_LIMIT_BOUNDS.maxAttemptRetries),
+    maxAutoCorrections: read("PI_SWARM_MAX_AUTO_CORRECTIONS", DEFAULT_SWARM_LIMITS.maxAutoCorrections, SWARM_LIMIT_BOUNDS.maxAutoCorrections),
   };
   return Object.freeze({
     schemaVersion: SWARM_SCHEMA_VERSION,

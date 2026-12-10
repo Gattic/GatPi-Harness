@@ -1,5 +1,31 @@
 # Changelog
 
+## swarm-autonomous-collaboration - 2026-12-10
+
+- `/swarm <task>` plans, implements and verifies in one run: a read-only
+  `lead` registers a `roadmapPlan`, the `coder` receives it as its task input
+  and implements every milestone, and the `verifier` checks the candidate
+  against the same plan. A producer task may now depend on read-only evidence
+  tasks; producer-on-producer dependencies stay refused.
+- A failed verdict goes back to the coder: the verifier's summary, findings
+  and checks arrive as a `correction_request` from the verifier, the coder's
+  next workspace starts from its own previous patch, and the rebuilt candidate
+  is verified again, up to `maxAutoCorrections` (default 3) rounds; past that
+  the run settles `verification-failed`.
+- A failed attempt is retried up to `maxAttemptRetries` (default 2), each
+  retry told the failure code and message; once exhausted, the run settles
+  `failed` (`task-failed`) instead of staying `running` with nothing to drive
+  it. Runs journaled before these limits replay with them at zero.
+- The patch-reviewer may build and test with `bash` in its isolated candidate
+  workspace; a pass from a workspace that no longer holds exactly the
+  candidate is recorded as `not-run`.
+- Members are told who their peers are and how to ask: a `needs_input`
+  question keeps the task open until an answer arrives, and an unanswered
+  question resumes the asker once nothing else can run.
+- A failed roadmap reconciliation (for example after the parent edited the
+  bound roadmap) is recorded as `roadmapReconciliation` and no longer turns a
+  verified run into `failed`.
+
 ## google-ai-ultra - 2026-12-10
 
 - multi-login treats a used-up Google AI Ultra plan allowance as an account

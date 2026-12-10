@@ -2472,7 +2472,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       const remainder = operation === "create" ? rest.replace(/^create\s+/i, "").trim() : tokens.slice(1).join(" ").trim();
       try {
         if (operation === "create") {
-          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates an editing coder+verifier run: the coder changes whichever repository files the task needs in an isolated Git workspace, and /swarm apply writes the verified candidate to this tree once the policy enforcer allows every changed path. Use /swarm readonly <task> for an analysis run that changes no files.", "warning");
+          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates an editing lead+coder+verifier run: the lead plans, the coder implements the plan in an isolated Git workspace, the verifier builds and checks the candidate against the plan and sends failures back to the coder, and /swarm apply writes the verified candidate to this tree once the policy enforcer allows every changed path. Use /swarm readonly <task> for an analysis run that changes no files.", "warning");
           const context = swarmContextFor(ctx);
           const projection = swarms.create({
             task: remainder,
@@ -2482,16 +2482,20 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
             bindRoadmap: true,
             parentSessionId: context.parentSessionId,
             parentBranchId: context.parentBranchId,
+            // The lead's registered plan is the coder's and the verifier's task
+            // input; a failed verdict returns the verifier's findings to the coder.
             members: [
-              { handle: "coder", roleId: "coder", brief: "Implement the task inside the leased isolated Git workspace, changing whichever repository files it needs; never touch the parent tree." },
-              { handle: "verifier", roleId: "patch-reviewer", brief: "Independently inspect and verify the one integrated candidate against its exact digest." },
+              { handle: "lead", roleId: "researcher", brief: "Plan the change: inspect the repository and submit a bounded roadmapPlan whose milestones the coder implements and the verifier checks; answer the coder's questions." },
+              { handle: "coder", roleId: "coder", brief: "Implement every milestone of the lead's plan inside the leased isolated Git workspace, changing whichever repository files it needs; never touch the parent tree." },
+              { handle: "verifier", roleId: "patch-reviewer", brief: "Independently build, test and inspect the one integrated candidate against the lead's plan and its exact digest; a failed verdict names what the coder must fix." },
             ],
             tasks: [
-              { taskId: "task_code", ownerHandle: "coder", scope: remainder, acceptanceCriteria: ["An immutable proposed patch is captured", "Checks actually run are reported"], expectedArtifacts: ["proposed_patch"] },
-              { taskId: "task_verify", ownerHandle: "verifier", scope: `Independently verify the integrated candidate for: ${remainder}`, acceptanceCriteria: ["The exact candidate digest is inspected", "A passed or failed verdict with checks is reported"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_code"] },
+              { taskId: "task_plan", ownerHandle: "lead", scope: `Inspect the repository and submit a bounded execution plan as roadmapPlan, with milestones of concrete, checkable goals and supporting evidence, for: ${remainder}`, acceptanceCriteria: ["A bounded roadmapPlan is registered in the role submission", "Plan goals cite repository evidence"], expectedArtifacts: ["evidence_packet"] },
+              { taskId: "task_code", ownerHandle: "coder", dependencies: ["task_plan"], scope: `Implement every milestone of the plan delivered from task_plan and run the repository's checks: ${remainder}`, acceptanceCriteria: ["Every plan milestone is implemented, or reported as not done with the reason", "An immutable proposed patch is captured", "Checks actually run are reported"], expectedArtifacts: ["proposed_patch"] },
+              { taskId: "task_verify", ownerHandle: "verifier", dependencies: ["task_plan", "task_code"], scope: `Independently verify the integrated candidate against the plan delivered from task_plan: build it, run the repository's checks in the isolated workspace and confirm each milestone is implemented, for: ${remainder}`, acceptanceCriteria: ["The exact candidate digest is inspected", "Repository checks are run and reported", "Each plan milestone is checked against the candidate", "A passed or failed verdict with checks is reported, and a failed verdict names what the coder must fix"], expectedArtifacts: ["verification_receipt"] },
             ],
           }, context);
-          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted an editing run. This tree stays unchanged until /swarm apply ${projection.runId} <candidate-digest>; /swarm candidate ${projection.runId} shows the digest once the verifier has checked it.`, "info");
+          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted an editing run: @lead plans, @coder implements, @verifier checks. This tree stays unchanged until /swarm apply ${projection.runId} <candidate-digest>; /swarm candidate ${projection.runId} shows the digest once the verifier has checked it.`, "info");
         }
         if (operation === "readonly") {
           const readOnlyTask = rest.replace(/^readonly\b/i, "").trim();

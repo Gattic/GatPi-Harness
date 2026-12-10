@@ -41,6 +41,7 @@ function emptyState(runId) {
       planMilestones: [],
       planApproved: false,
       roadmapBinding: null,
+      roadmapReconciliation: null,
       limits: null,
       mutation: "read-only",
       parentSessionId: null,
@@ -253,6 +254,7 @@ function applyAttemptReserved(state, event) {
     deliveredSeqs: clone(payload.deliveredSeqs || []),
     inputArtifactIds: clone(payload.inputArtifactIds || []),
     tokenSha256: payload.tokenSha256 || null,
+    wakeReason: payload.wakeReason || null,
     resultStatus: null,
     disposition: null,
     usage: null,
@@ -305,7 +307,25 @@ function deriveMemberStatus(state, member, attempt) {
   // deadlock every dependent behind it.
   if (attempt.disposition === "blocked_approval") return "blocked_approval";
   if (attempt.disposition === "needs_input") return "waiting";
-  return "failed";
+  // A failed attempt (an invalid submission, an empty patch, a crashed child) is
+  // retried automatically up to the run's recorded bound; only then is the
+  // member failed. A run journaled without the bound keeps its recorded
+  // no-retry behavior on replay.
+  const retries = Number(state.run.limits?.maxAttemptRetries || 0);
+  return consecutiveFailures(state, member.memberId) <= retries ? "runnable" : "failed";
+}
+
+/** Settled failed attempts of one member since its last non-failed attempt. */
+function consecutiveFailures(state, memberId) {
+  const settled = Object.values(state.attempts)
+    .filter((attempt) => attempt.memberId === memberId && attempt.status === "settled")
+    .sort((left, right) => right.settledSeq - left.settledSeq);
+  let count = 0;
+  for (const attempt of settled) {
+    if (attempt.resultStatus !== "failed" || ["needs_input", "blocked_approval"].includes(attempt.disposition)) break;
+    count += 1;
+  }
+  return count;
 }
 
 /**
@@ -355,12 +375,17 @@ function applyAttemptSettled(state, event) {
     member.lastDisposition = attempt.disposition;
     member.status = deriveMemberStatus(state, member, attempt);
     member.statusReason = payload.reason || null;
+    if (attempt.resultStatus === "failed" && member.status === "runnable") member.statusReason = `retrying:${(typeof payload.reason === "string" ? payload.reason : payload.reason?.code) || "attempt-failed"}`;
     if (IDLE_MEMBER_STATES.includes(member.status)) member.waitingSinceSeq = event.seq;
   }
   if (attempt.taskId) {
     const task = taskOf(state, attempt.taskId);
     if (task) {
-      if (attempt.resultStatus === "succeeded") {
+      // A member that asked a question keeps its task open for the answer. One
+      // woken because nobody answered settles whatever it submits next, so an
+      // unanswerable question cannot loop.
+      const awaitsAnswer = attempt.disposition === "needs_input" && attempt.wakeReason !== "no-reply";
+      if (attempt.resultStatus === "succeeded" && !awaitsAnswer) {
         if (task.status === "in_progress") task.status = "settled";
         task.settledSeq = event.seq;
       } else if (member && TERMINAL_MEMBER_STATES.includes(member.status)) {
@@ -455,6 +480,10 @@ function applyRunSettled(state, event) {
   state.run.settledAt = event.recordedAt;
   state.run.terminalReason = payload.reason || null;
   state.run.unverified = boundedUnverified(payload.unverified);
+  const reconciliation = payload.roadmapReconciliation;
+  state.run.roadmapReconciliation = reconciliation
+    ? { reconciled: reconciliation.reconciled === true, outcome: reconciliation.outcome || null, error: reconciliation.error ? String(reconciliation.error).slice(0, 400) : null }
+    : null;
   for (const member of Object.values(state.members)) {
     if (member.status === "active") member.status = "waiting";
     if (!["retired", "failed"].includes(member.status)) member.statusReason = `run-${runState}`;
@@ -802,4 +831,5 @@ module.exports = {
   memberOf,
   taskOf,
   deriveMemberStatus,
+  consecutiveFailures,
 };
