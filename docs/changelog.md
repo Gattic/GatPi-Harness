@@ -1,5 +1,19 @@
 # Changelog
 
+## google-ai-ultra - 2026-12-10
+
+- multi-login treats a used-up Google AI Ultra plan allowance as an account
+  failure (Google's "reached your monthly … allowance" and Pi's "Monthly Google
+  AI Ultra allowance reached"), so a session on GatPi's `google-ai-ultra`
+  provider moves down the priority list, for example to the same model on
+  `google-antigravity-acp`. The plan's one-minute burst limit and a model
+  outside the plan stay on the selected model.
+- `docs/google-antigravity.md` names `google-ai-ultra` as the preferred path
+  for Gemini 4 models, keeps the ACP provider as the allowed Antigravity
+  integration and fallback, and records Google's statement that reusing an
+  Antigravity OAuth token outside the official runtime (the opt-in
+  `google-antigravity` provider) violates the Antigravity terms.
+
 ## role-submit-validation-parity - 2026-12-10
 
 - A role child's `submit_role_result` validates its result envelope with the

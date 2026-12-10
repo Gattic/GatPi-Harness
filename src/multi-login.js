@@ -13,11 +13,15 @@ const { createHash } = require("node:crypto");
 // A generic 429/rate limit can be temporary throttling, not an exhausted subscription;
 // leave those errors and the selected model alone so Pi/user retries stay on that account.
 // Cloud Code Assist (Google Antigravity) words quota exhaustion as "exhausted your capacity"
-// and rejects keys as "API key not valid", so both need their own alternatives.
+// and rejects keys as "API key not valid", so both need their own alternatives. The Google AI
+// Ultra plan reports its used-up monthly allowance in Google's words ("reached your monthly ...
+// allowance") or, when Google gives none, Pi's ("Monthly Google AI Ultra allowance reached").
 const ACCOUNT_FAILURE_PATTERN = new RegExp(
   [
     "usage[ _-]?limit",
     "exhausted your capacity",
+    "reached (?:your monthly|today's) .{0,80}?(?:allowance|limit)",
+    "allowance reached",
     "api[ _-]?key not valid",
     "api_key_invalid",
     "insufficient[ _-]?(?:quota|credits|balance)",

@@ -56,6 +56,9 @@ for (const text of [
   "Your credit balance is too low to access the Anthropic API.",
   '401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}',
   "OpenAI Codex token refresh failed (401)",
+  // Google AI Ultra plan: Google's allowance text, and Pi's hint when Google sends none.
+  "429 You've reached your monthly Google AI Ultra allowance in third-party apps. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset. Resets in 12d 3h. Learn more: https://ai.dev/connect",
+  "429 Too many requests. Monthly Google AI Ultra allowance reached (resets in 5h 19m). Use a Gemini API key until then. Learn more: https://ai.dev/connect",
 ]) {
   assert.equal(isAccountFailure({ stopReason: "error", errorMessage: text }), true, text);
 }
@@ -65,6 +68,9 @@ for (const text of [
   "429 Too many requests",
   "Rate limit reached for requests per minute",
   "429 quota for tokens per minute exceeded; retry later",
+  // Google AI Ultra plan burst limit and a model outside the plan: the account itself is still usable.
+  "429 Resource exhausted.",
+  "429 Resource exhausted. gemini-4-hydrogen is not available on the Google AI Ultra plan. Choose another model.",
   "529 overloaded_error", "503 service unavailable", "fetch failed",
 ]) {
   assert.equal(isAccountFailure({ stopReason: "error", errorMessage: text }), false, text);
