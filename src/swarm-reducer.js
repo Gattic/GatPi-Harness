@@ -588,6 +588,7 @@ function applyVerificationRecorded(state, event) {
     taskId: payload.taskId || null,
     artifactId: payload.artifactId || null,
     checks: clone(payload.checks || []),
+    testCommands: clone(payload.testCommands || []),
     outcome: payload.outcome,
     recordedSeq: event.seq,
     invalidatedSeq: null,
@@ -680,6 +681,8 @@ function applyEvent(state, event) {
     case "run.settled":
       return applyRunSettled(state, event);
     case "run.reopened": {
+      // Only journals from before editing runs applied their own candidates
+      // reopen a verified, unapplied run; replay still folds them.
       if (!TERMINAL_RUN_STATES.includes(runState) || runState !== "succeeded" || state.run.mutation !== "isolated" || state.run.applyReceipt?.applied === true) return anomaly(state, event, "reopen-not-applicable", runState);
       state.run.state = "running";
       state.run.settledAt = null;

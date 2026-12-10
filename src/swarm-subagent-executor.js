@@ -69,6 +69,21 @@ function latestOwnPatch(state, task, member) {
   return own?.payload?.patchFile && own.payload.patchHash ? { patchFile: own.payload.patchFile, patchHash: own.payload.patchHash } : null;
 }
 
+/**
+ * The candidate verifier's contract, with `verification.testCommands` required.
+ * The runtime re-runs those commands on the parent tree after applying the
+ * candidate, so the child and the parent validator both refuse a verdict
+ * without them while the child can still correct it.
+ */
+function requireTestCommands(contract) {
+  const schema = clone(contract.outputSchema);
+  const verification = schema.properties?.verification;
+  if (!verification?.properties?.testCommands) throw new Error(`role ${contract.roleId} has no verification.testCommands result field`);
+  verification.required = [...new Set([...(verification.required || []), "testCommands"])];
+  verification.properties.testCommands = { ...verification.properties.testCommands, minItems: 1 };
+  return validateRoleContract({ ...contract, outputSchema: schema });
+}
+
 /** Every member of the run, so a member knows whom it can ask or answer. */
 function rosterLine(state, member) {
   const entries = Object.values(state.members)
@@ -114,6 +129,7 @@ function composeAttemptTask({ runId, state, member, task, packet, limits, candid
     lines.push("Mutation: work only inside your leased isolated Git workspace and leave the parent working tree untouched. Your changed files become one immutable proposed patch; never claim the parent was changed or apply it yourself.");
   } else if (state.run.mutation === "isolated") {
     lines.push("Mutation: the parent working tree is unchanged. You are the independent verifier for one integrated candidate, and your isolated workspace holds exactly that candidate. Build it and run the repository's checks there with bash, but never edit, create or delete repository files: a pass from a workspace that no longer matches the candidate is not accepted. Report an exact passed/failed verdict with the checks you ran; a failed verdict is sent back to the producer, so name exactly what must be fixed.");
+    lines.push("Test commands: list in verification.testCommands the exact shell commands, run from the repository root in order, that build the candidate and run its tests, as you ran them here. Once you pass the candidate, the runtime applies it to the parent working tree and runs these commands there; if one fails, the candidate is rolled back and the failure is sent to the producer. The commands may write only Git-ignored paths such as build directories: a command that changes or creates any other file also rolls the candidate back.");
   } else {
     lines.push("You may not modify the repository in this run: this is a read-only swarm. Register evidence through your typed role submission instead of editing files.");
   }
@@ -201,6 +217,7 @@ class SwarmSubagentExecutor {
           artifactId: `artifact_${attempt.attemptId}`,
           taskId: task?.taskId || null,
           checks: clone(rawVerification.checks || rawVerification.evidence || []),
+          testCommands: Array.isArray(rawVerification.testCommands) ? clone(rawVerification.testCommands) : [],
           outcome,
           candidateDigest: rawVerification.candidateDigest || null,
           workspaceDivergence: candidate && verifierCapture ? workspaceDivergence(candidate, verifierCapture) : [],
@@ -251,11 +268,12 @@ class SwarmSubagentExecutor {
     // role's own tool policy. Swarm members are unbudgeted: no model-call,
     // tool-call or wall-clock limit closes an attempt before the member submits
     // or fails; only an operator cancel or closing the parent session interrupts it.
-    const contract = validateRoleContract({ ...grantSwarmChannelTools(this.roleRegistry.resolve(member.roleId)), budget: null });
+    const memberContract = validateRoleContract({ ...grantSwarmChannelTools(this.roleRegistry.resolve(member.roleId)), budget: null });
     const context = this.contextFor(runId, state);
     const candidate = state.run.mutation === "isolated" && state.candidate && !state.candidate.invalidatedSeq ? state.candidate : null;
-    const verifier = Boolean(task && (task.expectedArtifacts || []).includes("verification_receipt") && contract.mutationPolicy === "isolated-only");
+    const verifier = Boolean(task && (task.expectedArtifacts || []).includes("verification_receipt") && memberContract.mutationPolicy === "isolated-only");
     if (verifier && !candidate) throw new Error("a candidate verification attempt requires a built integrated candidate");
+    const contract = verifier ? requireTestCommands(memberContract) : memberContract;
     // A producer continues from its own newest patch for this task (after a
     // correction request or a question), so its next patch is cumulative.
     const previousPatch = contract.mutationPolicy === "proposed-patch" && task ? latestOwnPatch(state, task, member) : null;
@@ -347,4 +365,4 @@ class SwarmSubagentExecutor {
   }
 }
 
-module.exports = { SwarmSubagentExecutor, composeAttemptTask, latestOwnPatch, workspaceDivergence, MAX_TASK_TEXT };
+module.exports = { SwarmSubagentExecutor, composeAttemptTask, latestOwnPatch, workspaceDivergence, requireTestCommands, MAX_TASK_TEXT };

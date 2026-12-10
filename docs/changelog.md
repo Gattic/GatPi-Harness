@@ -1,5 +1,31 @@
 # Changelog
 
+## swarm-apply-and-test - 2026-12-11
+
+- An editing `/swarm <task>` run now applies its verified candidate to the
+  parent tree itself and runs the verifier's test commands there. The
+  patch-reviewer must name them in `verification.testCommands` (1-16 shell
+  commands from the repository root); a pass without them is `not-run`.
+- The policy enforcer decides every changed path as a write and every test
+  command as a `bash` call before anything is applied; a refusal blocks the
+  run, and `/swarm resume` applies again after `/policy-approve`.
+- The verified patch service runs the commands as its post-apply check, each
+  bounded by `testCommandTimeoutMs` (default 1 hour,
+  `PI_SWARM_TEST_TIMEOUT_MS`), and rolls the parent back when one fails. The
+  failing command and its output tail go back to the coder like a failed
+  verdict, within `maxAutoCorrections`. Test commands may write only
+  Git-ignored paths: any other change to the tree also rolls the candidate
+  back.
+- Runs settle `applied-and-tested`, `post-apply-tests-failed` or
+  `apply-failed` (stale parent, a command that could not start, a rollback
+  conflict) instead of `verified-proposal-not-applied`. Each application is
+  journaled with per-command receipts, shown by `/swarm candidate`. A cancel
+  or a closing session stops the tests, waits for the rollback and the
+  application is retried when the run continues.
+- `/swarm apply` and the adapter's `previewCandidate`/`applyCandidate` are
+  removed, and a settled run can no longer be reopened by a correction. The
+  service descriptor reports `mutationApply: "after-verification"`.
+
 ## swarm-autonomous-collaboration - 2026-12-10
 
 - `/swarm <task>` plans, implements and verifies in one run: a read-only

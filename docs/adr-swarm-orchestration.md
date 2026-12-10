@@ -60,12 +60,14 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    state stays out because the harness ignores the children of `.pi/` (`.pi/*`) in the shared
    `info/exclude`, which still lets a repository's `.gitignore` re-include tracked `.pi/` source
    such as a new extension file. The parent stays
-   unchanged until a separate explicit `/swarm apply <run-id> <candidate-digest>` confirmation. Apply
-   first puts every changed path to the policy enforcer as a write to the parent, with the same
-   project policy, approval store and shared mode as a session's own write tool call; any refusal
-   applies nothing and names the `/policy-approve` keys. Apply then uses the existing verified patch
-   service and its rollback. Auto-routing stays default `off`; creating a run is an explicit
-   `/swarm` operator action.
+   unchanged until the candidate passed independent verification; the run then applies and tests
+   it itself (decision 15). The application first puts every changed path to the policy enforcer
+   as a write to the parent and every test command as a `bash` call, with the same project
+   policy, approval store and shared mode as a session's own tool calls; any refusal applies
+   nothing, blocks the run and names the `/policy-approve` keys. The application then uses the
+   existing verified patch service and its rollback. Auto-routing stays default `off`; creating
+   a run is an explicit `/swarm` operator action, and that action authorizes the run to apply its
+   verified candidate.
 7. **Extensions reach swarm internals only through the boundary.** `SwarmAdapter` is the single
    allowlisted surface; it binds one durable service per boundary to the existing subagent service
    and role registry and stores the per-run parent session/launch context.
@@ -127,13 +129,15 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     candidate workspace but never edit: its verdict is bound to that workspace still holding
     exactly the candidate, and a pass from a workspace whose content diverged (changed, added or
     reverted paths, or an unreadable capture) is recorded as `not-run` with the diverged paths.
-    The parent changes only through `/swarm apply`. There is no `mutation` subcommand. A readonly run's members cannot
+    The parent changes only when the run applies its verified candidate and tests it there
+    (decision 15). There is no `mutation` or `apply` subcommand. A readonly run's members cannot
     change files, so the lead submits a bounded `roadmapPlan` and the worker checks it against the
     repository and turns it into file-level change steps (`task_refine`). Neither readonly task
     asks for execution or a board post the runtime does not require; the operator is pointed at
     `/swarm <task>` to implement changes. Artifact bodies, including the plan, are readable
     through `/swarm artifacts` and `swarm_orchestrate artifacts` with `includeBodies`. The
-    published run view carries the candidate digest `/swarm apply` needs and whether it applied.
+    published run view carries the candidate digest and whether it was applied; `/swarm candidate`
+    shows the application receipt with each test command's result.
 13. **Swarm members and runs are unbudgeted.** A member attempt launches with a `budget: null`
     launch contract and requests no budget, so no model-call, tool-call, wall-clock or queue-wait
     limit, and no role-sidecar submission phase, ends it before it submits or fails. The executor
@@ -164,7 +168,34 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
       verified again. Past the bound the run settles `failed` with `verification-failed`.
     A run journaled before a bound existed replays with that bound at zero, so its recorded
     outcomes never change. Operator corrections and re-admissions do not count against either
-    bound.
+    bound; corrections the runtime returns for failed post-apply tests (decision 15) count
+    against `maxAutoCorrections` with the verifier's.
+15. **An editing run applies and tests its verified candidate.** The patch-reviewer's verdict
+    names, in `verification.testCommands`, 1-16 shell commands that build the candidate and run
+    its tests from the repository root, as it ran them in its workspace. A candidate verifier's
+    contract requires them, so the child's own validator refuses a verdict without them while it
+    can still resubmit; the runtime records a pass without valid commands as `not-run`. Once
+    every task settled and the current candidate passed, the pump applies it: the policy
+    enforcer decides the writes and commands (decision 6), then `SubagentPatchService.apply`
+    revalidates the exact candidate against the parent fingerprint, applies it and runs the
+    commands as its post-apply check, in order, in the session's shell
+    (`src/swarm-post-apply-tests.js`). Each command is bounded by `testCommandTimeoutMs`
+    (default 1 hour, `PI_SWARM_TEST_TIMEOUT_MS`), and its whole process group is stopped on the
+    deadline or a cancel. The parent keeps the candidate only if every command passed and the
+    tree still matches the applied candidate afterwards, so the commands may write only
+    Git-ignored paths such as build directories. Every outcome is journaled as
+    `application.recorded` with bounded per-command receipts:
+    - All commands pass: the run settles `succeeded` with `applied-and-tested`.
+    - A command fails or times out: the patch service rolls the parent back, and the failing
+      command and its output tail go to the producers as a `correction_request`, exactly like a
+      failed verdict; the rebuilt candidate is verified, applied and tested again. Past
+      `maxAutoCorrections` the run settles `failed` with `post-apply-tests-failed`.
+    - The parent changed since the candidate was captured, a command could not start, or the
+      rollback conflicts: the run settles `failed` with `apply-failed` and the receipt names the
+      cause and any recovery record.
+    - A policy refusal blocks the run; after `/policy-approve`, `/swarm resume` applies again.
+    - A cancel or a closing session stops the tests and waits for the rollback; the application
+      is `interrupted` and is retried when the run continues.
 
 ## Source mapping
 
@@ -179,6 +210,7 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 | Durable run service | `src/swarm-runtime.js` |
 | Subagent-backed attempts and candidate seeding | `src/swarm-subagent-executor.js` |
 | Mutation admission and patch validation | `src/swarm-mutation.js` |
+| Post-apply test commands | `src/swarm-post-apply-tests.js` |
 | Integrated composite candidate | `src/swarm-candidate.js` |
 | Boundary surface | `src/integration-boundary/swarm.js`, `boundary.swarms` |
 | Extension commands/tools/publisher | `.pi/extensions/reasoning-runtime/index.ts` |
@@ -188,9 +220,10 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 
 - `boundary.swarms` uses the adapter's operation names rather than the illustrative `boundary.swarms`
   method list; behavior and validation are equivalent.
-- Apply is operator-only (`/swarm apply`); it is never a model-callable tool. Run creation is
-  also operator-only (`/swarm <task>`, `/swarm readonly <task>`); models can inspect the candidate
-  but cannot create or apply it.
+- Applying is part of an editing run (decision 15) rather than a separate operator command: the
+  operator authorizes it by creating the run, and the policy enforcer still decides every write
+  and test command. Run creation is operator-only (`/swarm <task>`, `/swarm readonly <task>`);
+  models can inspect the candidate but cannot create a run or apply a candidate.
 - A producer task may depend only on read-only evidence tasks (such as the lead's plan), which it
   receives as input; a producer depending on another producer's patch is refused because
   dependent candidate materialization is not released.

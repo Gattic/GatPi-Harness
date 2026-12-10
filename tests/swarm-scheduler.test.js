@@ -5,6 +5,7 @@ const {
   nextActivations,
   deliveryPacket,
   runOutcomeCandidate,
+  applicationDue,
   watchdogFindings,
   dependencyBlockers,
   projectedMemberStatus,
@@ -241,5 +242,33 @@ assert.deepEqual(leafOutcome.tasks, [{ taskId: "task_collect", ownerHandle: "alp
 assert.deepEqual(leafOutcome.blocked, []);
 assert.ok(watchdogFindings(failedLeaf).some((entry) => entry.code === "task-failed"));
 assert.deepEqual(watchdogFindings(failedLeaf).filter((entry) => entry.code === "dependency-deadlock"), []);
+
+// An editing run applies its verified candidate before it settles, and settles
+// on the application of the current passing verification.
+function verifiedEditingRun(applyReceipt) {
+  const state = stateFor([collectTask]);
+  state.tasks.task_collect.status = "settled";
+  state.run.mutation = "isolated";
+  state.candidate = { candidateId: "candidate_1", digest: "d".repeat(64), invalidatedSeq: null };
+  state.verifications = { verification_1: { verificationId: "verification_1", candidateDigest: "d".repeat(64), outcome: "passed", testCommands: ["npm test"], recordedSeq: 20, invalidatedSeq: null } };
+  state.run.applyReceipt = applyReceipt;
+  return state;
+}
+const unapplied = verifiedEditingRun(null);
+assert.equal(applicationDue(unapplied), true, "a verified candidate is applied before the run settles");
+assert.equal(runOutcomeCandidate(unapplied), null, "a verified candidate is never settled unapplied");
+const pausedApplication = verifiedEditingRun(null);
+pausedApplication.run.state = "paused";
+assert.equal(applicationDue(pausedApplication), false, "a paused run applies nothing");
+const applied = verifiedEditingRun({ verificationId: "verification_1", outcome: "applied", applied: true });
+assert.equal(applicationDue(applied), false, "each passing verification is applied once");
+assert.deepEqual(runOutcomeCandidate(applied), { state: "succeeded", reason: "applied-and-tested", candidateDigest: "d".repeat(64), applied: true });
+assert.equal(runOutcomeCandidate(verifiedEditingRun({ verificationId: "verification_1", outcome: "tests-failed", applied: false })).reason, "post-apply-tests-failed");
+assert.equal(runOutcomeCandidate(verifiedEditingRun({ verificationId: "verification_1", outcome: "stale", applied: false })).reason, "apply-failed");
+const interruptedApplication = verifiedEditingRun({ verificationId: "verification_1", outcome: "interrupted", applied: false });
+assert.equal(applicationDue(interruptedApplication), true, "tests stopped by a closing session are run again");
+assert.equal(runOutcomeCandidate(interruptedApplication), null);
+const earlierApplication = verifiedEditingRun({ verificationId: "verification_0", outcome: "tests-failed", applied: false });
+assert.equal(applicationDue(earlierApplication), true, "an earlier candidate's failed application does not settle the corrected one");
 
 console.log("swarm-scheduler tests passed");

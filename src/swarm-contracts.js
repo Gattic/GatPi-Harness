@@ -142,14 +142,18 @@ const SWARM_LIMIT_BOUNDS = Object.freeze({
   watchdogIntervalMs: { min: 5_000, max: 10 * 60_000 },
   maxAttemptRetries: { min: 0, max: 10 },
   maxAutoCorrections: { min: 0, max: 10 },
+  testCommandTimeoutMs: { min: 60_000, max: 6 * 60 * 60_000 },
 });
 
 /**
  * `maxAttemptRetries` bounds how often a member is re-activated automatically
  * after consecutive failed attempts, and `maxAutoCorrections` how often a failed
- * verdict is returned to a producer per task. Both only bound what the runtime
- * does on its own, so an unattended run always ends; operator corrections and
- * re-admissions are not counted against them.
+ * verdict or a failed post-apply test is returned to a producer per task. Both
+ * only bound what the runtime does on its own, so an unattended run always ends;
+ * operator corrections and re-admissions are not counted against them.
+ * `testCommandTimeoutMs` bounds each test command the runtime runs on the
+ * parent tree after applying a verified candidate, so a hung command cannot keep
+ * a run from settling.
  */
 const DEFAULT_SWARM_LIMITS = Object.freeze({
   maxMembers: 4,
@@ -160,6 +164,7 @@ const DEFAULT_SWARM_LIMITS = Object.freeze({
   watchdogIntervalMs: 30_000,
   maxAttemptRetries: 2,
   maxAutoCorrections: 3,
+  testCommandTimeoutMs: 60 * 60_000,
 });
 
 const HANDLE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -228,6 +233,7 @@ function resolveSwarmConfig(env = process.env) {
     watchdogIntervalMs: read("PI_SWARM_WATCHDOG_MS", DEFAULT_SWARM_LIMITS.watchdogIntervalMs, SWARM_LIMIT_BOUNDS.watchdogIntervalMs),
     maxAttemptRetries: read("PI_SWARM_MAX_ATTEMPT_RETRIES", DEFAULT_SWARM_LIMITS.maxAttemptRetries, SWARM_LIMIT_BOUNDS.maxAttemptRetries),
     maxAutoCorrections: read("PI_SWARM_MAX_AUTO_CORRECTIONS", DEFAULT_SWARM_LIMITS.maxAutoCorrections, SWARM_LIMIT_BOUNDS.maxAutoCorrections),
+    testCommandTimeoutMs: read("PI_SWARM_TEST_TIMEOUT_MS", DEFAULT_SWARM_LIMITS.testCommandTimeoutMs, SWARM_LIMIT_BOUNDS.testCommandTimeoutMs),
   };
   return Object.freeze({
     schemaVersion: SWARM_SCHEMA_VERSION,
@@ -431,6 +437,18 @@ function validateSwarmPlan(input) {
   return { title, milestones: milestones.slice(0, 20) };
 }
 
+/**
+ * The test commands a verifier declared for its verdict: one to sixteen
+ * non-empty commands of at most 2000 characters each. Anything else is refused
+ * as a whole and yields no commands, because running a trimmed or partial list
+ * on the parent tree would not be the check the verifier passed.
+ */
+function normalizeTestCommands(value) {
+  if (!Array.isArray(value) || !value.length || value.length > 16) return [];
+  const commands = value.map((command) => (typeof command === "string" ? command.trim() : ""));
+  return commands.every((command) => command && command.length <= 2000) ? commands : [];
+}
+
 function validateActor(actor) {
   const kind = String(actor?.kind || "");
   if (!ACTOR_KINDS.includes(kind)) throw contractError("SWARM_ACTOR_INVALID", `invalid swarm actor kind: ${actor?.kind}`);
@@ -507,6 +525,7 @@ module.exports = {
   validateTaskSpec,
   validateMemberSpec,
   validateSwarmPlan,
+  normalizeTestCommands,
   validateActor,
   validateEventEnvelope,
   isRunMutable,

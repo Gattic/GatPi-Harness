@@ -228,12 +228,20 @@ function attemptContext(overrides = {}) {
     verifierContext.state.run = { ...verifierContext.state.run, mutation: "isolated" };
     verifierContext.state.candidate = candidate;
     const workspaces = { rootDir: "/tmp/workspaces", readCapture: () => ({ changedPaths: [{ path: "src/a.js", afterHash: "edited" }] }) };
-    verifierService.setResult({ status: "succeeded", submitted_result: { summary: "built and tested", verification: { status: "passed", checks: ["build passed"] } } });
+    verifierService.setResult({ status: "succeeded", submitted_result: { summary: "built and tested", verification: { status: "passed", checks: ["build passed"], testCommands: ["cmake --build build", "ctest --test-dir build"] } } });
     const verdict = await new SwarmSubagentExecutor({ subagents: verifierService, roleRegistry: roleRegistry(["patch-reviewer"]), parentSessionId: "sess_swarm", workspaces }).executeAttempt(verifierContext);
     assert.deepEqual(verdict.verification.workspaceDivergence, ["src/a.js"], "the verifier's edited workspace is reported with its verdict");
     assert.deepEqual(verifierService.calls.created[0].seedPatches, [{ patchFile: "/tmp/candidate.patch", patchHash: "p".repeat(64) }]);
     assert.ok(verifierService.calls.created[0].roleContract.toolPolicy.allowedTools.includes("bash"), "the verifier can build and test the candidate");
     assert.match(verifierService.calls.created[0].task, /Build it and run the repository's checks there with bash, but never edit/);
+    // The runtime re-runs the verifier's commands on the applied candidate, so the
+    // verdict must name them and they reach the runtime unchanged.
+    assert.deepEqual(verdict.verification.testCommands, ["cmake --build build", "ctest --test-dir build"]);
+    const verdictSchema = verifierService.calls.created[0].roleContract.outputSchema.properties.verification;
+    assert.ok(verdictSchema.required.includes("testCommands"), "a candidate verdict without test commands is refused");
+    assert.equal(verdictSchema.properties.testCommands.minItems, 1);
+    assert.match(verifierService.calls.created[0].task, /verification\.testCommands[\s\S]*applies it to the parent working tree and runs these commands there/);
+    assert.equal(roleRegistry(["patch-reviewer"]).resolve("patch-reviewer").outputSchema.properties.verification.required?.includes("testCommands") || false, false, "other uses of the role keep testCommands optional");
   }
 
   // ---- Real SubagentService + offline RPC subprocess -------------------------

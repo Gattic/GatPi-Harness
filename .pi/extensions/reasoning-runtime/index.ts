@@ -733,8 +733,8 @@ function swarmRunView(swarms: any, runId: string) {
     blockedReason: run.blockedReason || null,
     unverified: (run.unverified || []).slice(0, 32).map((entry: any) => ({ taskId: String(entry?.taskId || ""), reason: String(entry?.reason || "") })),
     mutation: run.mutation || "read-only",
-    // An editing run changes this tree only through an explicit /swarm apply, so the
-    // view names the candidate digest that apply needs and whether it already ran.
+    // An editing run applies its verified candidate to this tree and tests it there;
+    // the view names that candidate and whether it was applied.
     candidate: run.candidate ? { digest: run.candidate.digest, changedPathCount: (run.candidate.changedPaths || []).length, verified: run.candidate.verified === true, invalidated: run.candidate.invalidated === true } : null,
     applied: run.applied === true,
     createdAt: run.createdAt || null,
@@ -761,8 +761,8 @@ function swarmServiceDescriptor() {
     service: "swarm",
     enabled: true,
     autoRouter: "off",
-    capabilities: { create: "operator-command", drive: true, post: true, assign: true, plan: true, pause: "operator-confirmed", resume: "operator-confirmed", cancel: "operator-confirmed", message: "operator-command", control: "operator-confirmed", controlVersion: "1", receipts: true, reconcile: true, export: true, mutationApply: "operator-command", remotePlacement: false },
-    note: "Swarm control is operator-only, confirmation-bound and receipt-backed; runs edit in isolated workspaces by default, applying a candidate remains an explicit operator command and remote placement is out of scope.",
+    capabilities: { create: "operator-command", drive: true, post: true, assign: true, plan: true, pause: "operator-confirmed", resume: "operator-confirmed", cancel: "operator-confirmed", message: "operator-command", control: "operator-confirmed", controlVersion: "1", receipts: true, reconcile: true, export: true, mutationApply: "after-verification", remotePlacement: false },
+    note: "Swarm control is operator-only, confirmation-bound and receipt-backed; runs edit in isolated workspaces by default, an editing run applies its verified candidate to the parent tree and tests it there, rolling it back when the tests fail, and remote placement is out of scope.",
   };
 }
 function swarmRunIdFor(swarms: any, requested?: string) {
@@ -1159,6 +1159,9 @@ function topologyShell(cwd: string, command: string, args: string[] = []) {
       try { child.kill("SIGKILL"); } catch {}
     }, timeoutMs);
   });
+}
+function sessionShellOrNull() {
+  try { return getShellConfig(); } catch { return null; }
 }
 /** Bash comes from Pi: a topology shell command runs in the shell getShellConfig() resolves. */
 function topologyShellCommand(cwd: string, command: string) {
@@ -1814,6 +1817,9 @@ function makeBoundary(cwd: string) {
     subagents: { ...config.subagents, cwd, store: SUBAGENT_STATE_ROOT ? new SubagentStore({ cwd, dir: SUBAGENT_STATE_ROOT }) : undefined },
     topologies: { ...config.topologies, tools: {}, options: { ...(config.topologies?.options || {}), cwd, roleRuntimeConfig: resolveRoleRuntimeConfig(process.env, { cwd }), enforceRoleRollout: true } },
     skillIntake: { ...config.skillIntake, cwd },
+    // An editing swarm run tests its applied candidate in the session's shell;
+    // a host without one admits no editing run.
+    swarm: { ...config.swarm, shell: sessionShellOrNull() },
     learning: { enabled: process.env.PI_LEARNING_LOOP !== "0", cwd },
     executionOutcomes: { enabled: true, cwd, storage: new FileIntegrationStorage(join(cwd, ".pi", "execution-outcomes")), prefix: "" },
     memoryState: { enabled: true, cwd },
@@ -2459,20 +2465,20 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("swarm", {
-    description: "Start or inspect a durable swarm run: /swarm <task> (edits files) | readonly <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]",
+    description: "Start or inspect a durable swarm run: /swarm <task> (edits files) | readonly <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate [run-id]",
     handler: async (args: any, ctx: any) => {
       if (!runtime) return ctx.ui.notify("Reasoning runtime is not initialized", "warning");
       const swarms = swarmAdapter();
       if (!swarms?.enabled) return ctx.ui.notify("Swarm runtime is disabled: set integration config swarm.enabled (PI_SWARM_ENABLED=1).", "warning");
       const tokens = String(args || "").trim().split(/\s+/).filter(Boolean);
       const verb = (tokens[0] || "").toLowerCase();
-      const operations = new Set(["status", "board", "members", "graph", "message", "pause", "resume", "cancel", "artifacts", "recover", "export", "doctor", "create", "readonly", "candidate", "apply"]);
+      const operations = new Set(["status", "board", "members", "graph", "message", "pause", "resume", "cancel", "artifacts", "recover", "export", "doctor", "create", "readonly", "candidate"]);
       const operation = operations.has(verb) ? verb : "create";
       const rest = String(args || "").trim();
       const remainder = operation === "create" ? rest.replace(/^create\s+/i, "").trim() : tokens.slice(1).join(" ").trim();
       try {
         if (operation === "create") {
-          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates an editing lead+coder+verifier run: the lead plans, the coder implements the plan in an isolated Git workspace, the verifier builds and checks the candidate against the plan and sends failures back to the coder, and /swarm apply writes the verified candidate to this tree once the policy enforcer allows every changed path. Use /swarm readonly <task> for an analysis run that changes no files.", "warning");
+          if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates an editing lead+coder+verifier run: the lead plans, the coder implements the plan in an isolated Git workspace, the verifier builds and checks the candidate against the plan and sends failures back to the coder, and the verified candidate is then applied to this tree and the verifier's test commands run on it; failing tests roll it back and return to the coder. The policy enforcer must allow every changed path and test command. Use /swarm readonly <task> for an analysis run that changes no files.", "warning");
           const context = swarmContextFor(ctx);
           const projection = swarms.create({
             task: remainder,
@@ -2495,7 +2501,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
               { taskId: "task_verify", ownerHandle: "verifier", dependencies: ["task_plan", "task_code"], scope: `Independently verify the integrated candidate against the plan delivered from task_plan: build it, run the repository's checks in the isolated workspace and confirm each milestone is implemented, for: ${remainder}`, acceptanceCriteria: ["The exact candidate digest is inspected", "Repository checks are run and reported", "Each plan milestone is checked against the candidate", "A passed or failed verdict with checks is reported, and a failed verdict names what the coder must fix"], expectedArtifacts: ["verification_receipt"] },
             ],
           }, context);
-          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted an editing run: @lead plans, @coder implements, @verifier checks. This tree stays unchanged until /swarm apply ${projection.runId} <candidate-digest>; /swarm candidate ${projection.runId} shows the digest once the verifier has checked it.`, "info");
+          return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted an editing run: @lead plans, @coder implements, @verifier checks. Once the verifier passes the candidate, it is applied to this tree and tested here; /swarm candidate ${projection.runId} shows the application and its test results.`, "info");
         }
         if (operation === "readonly") {
           const readOnlyTask = rest.replace(/^readonly\b/i, "").trim();
@@ -2525,16 +2531,6 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
           const runId = swarmRunIdFor(swarms, remainder.split(/\s+/).filter(Boolean)[0]);
           if (!runId) return ctx.ui.notify("No swarm run to inspect.", "warning");
           return ctx.ui.notify(JSON.stringify({ run: swarms.projection(runId).run }, null, 2), "info");
-        }
-        if (operation === "apply") {
-          const parts = remainder.split(/\s+/).filter(Boolean);
-          const runId = parts[0];
-          const candidateDigest = parts[1];
-          if (!runId || !candidateDigest) return ctx.ui.notify("Usage: /swarm apply <run-id> <candidate-digest> — applies the verified composite patch to the parent working tree after confirmation; the policy enforcer must allow every changed path.", "warning");
-          const confirmed = await ctx.ui.confirm("Apply verified swarm candidate?", `Run ${runId}\nCandidate ${candidateDigest}\nThis writes the verified composite patch to the parent working tree; the existing patch service rolls back on a failed post-apply check.`);
-          if (!confirmed) return ctx.ui.notify("Swarm candidate apply cancelled.", "info");
-          const receipt = await swarms.applyCandidate({ runId, candidateDigest, explicit: true, confirmation: runId, actor: { kind: "operator", id: "operator" } });
-          return ctx.ui.notify(JSON.stringify(receipt, null, 2), "info");
         }
         if (operation === "recover") {
           const requested = remainder.split(/\s+/).filter(Boolean)[0];
@@ -2578,7 +2574,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
         if (operation === "graph") return ctx.ui.notify(JSON.stringify(swarms.graph(runId), null, 2), "info");
         if (operation === "artifacts") return ctx.ui.notify(JSON.stringify(swarms.artifacts(runId, { includeBodies: true }), null, 2), "info");
         if (operation === "board") return ctx.ui.notify(JSON.stringify(swarms.detail(runId, { includeBodies: true, limit: 40 }), null, 2), "info");
-        return ctx.ui.notify("Usage: /swarm <task> | readonly <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate|apply [run-id]", "warning");
+        return ctx.ui.notify("Usage: /swarm <task> | readonly <task> | status|board|members|graph|message|pause|resume|cancel|artifacts|recover|export|candidate [run-id]", "warning");
       } catch (error: any) { ctx.ui.notify(error?.message || String(error), "warning"); }
     },
   });
@@ -2597,10 +2593,10 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
   pi.registerTool({
     name: "swarm_orchestrate",
     label: "Swarm",
-    description: "Coordinate a durable swarm run through typed operations: inspect state and candidate, post to the board, assign tasks, propose or approve plans, drive, reconcile, or export. Creating runs and applying a verified candidate are operator-only via /swarm; pause, resume and cancel are operator commands. Candidate application is never model-callable.",
+    description: "Coordinate a durable swarm run through typed operations: inspect state and candidate, post to the board, assign tasks, propose or approve plans, drive, reconcile, or export. Creating runs is operator-only via /swarm; pause, resume and cancel are operator commands. An editing run applies and tests its own verified candidate.",
     executionMode: "parallel",
     parameters: Type.Object({
-      operation: Type.String({ description: "Operation: list, status, detail, candidate, board, graph, artifacts, post, assign, propose_plan, approve_plan, drive, reconcile, or export. Apply is operator-only." }),
+      operation: Type.String({ description: "Operation: list, status, detail, candidate, board, graph, artifacts, post, assign, propose_plan, approve_plan, drive, reconcile, or export." }),
       runId: Type.Optional(Type.String({ description: "Explicit swarm run id. Required for every operation except list." })),
       task: Type.Optional(Type.Object({
         taskId: Type.Optional(Type.String()),
@@ -2636,7 +2632,6 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       if (!runId) throw new Error("swarm_orchestrate requires runId (no swarm runs exist yet; start one with /swarm <task>)");
       if (operation === "status") return reply(swarms.projection(runId));
       if (operation === "candidate") return reply({ run: swarms.projection(runId).run });
-      if (operation === "apply") throw new Error("Applying a swarm candidate is operator-only: use /swarm apply <run-id> <candidate-digest> with explicit confirmation.");
       if (operation === "detail") return reply(swarms.detail(runId, { includeBodies: false, afterSeq: Number(params.afterSeq || 0), limit: Math.max(1, Math.min(200, Number(params.limit || 50))) }));
       if (operation === "board") return reply(swarms.detail(runId, { includeBodies: params.includeBodies === true, afterSeq: Number(params.afterSeq || 0), limit: Math.max(1, Math.min(200, Number(params.limit || 50))) }));
       if (operation === "graph") return reply(swarms.graph(runId));
