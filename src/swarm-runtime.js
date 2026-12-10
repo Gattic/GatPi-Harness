@@ -620,6 +620,9 @@ class SwarmService {
           }
         : null,
       inputs,
+      // The roster the parent resolves this attempt's posts against at ingest;
+      // swarm_post resolves against it too, so a bad recipient fails the call.
+      members: Object.values(state.members).map((peer) => ({ memberId: peer.memberId, handle: peer.handle, groupIds: clone(peer.groupIds || []) })),
       posts,
       postsTruncated: activation.deliveryTruncated === true,
       wakeReason: activation.wakeReason || null,

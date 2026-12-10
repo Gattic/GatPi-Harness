@@ -74,7 +74,11 @@ const members = [
 assert.deepEqual(resolveRecipients({ recipients: ["@field"], members }), ["member_a", "member_b"]);
 assert.deepEqual(resolveRecipients({ recipients: ["@all"], members, authorMemberId: "member_b" }), ["member_a", "member_c"]);
 assert.deepEqual(resolveRecipients({ recipients: ["@gamma", "@alpha"], members }), ["member_a", "member_c"]);
+assert.deepEqual(resolveRecipients({ recipients: ["gamma", "Alpha"], members }), ["member_a", "member_c"], "a bare handle, as the board and delivery packets show it, resolves like @handle");
+assert.deepEqual(resolveRecipients({ recipients: ["review", "all"], members, authorMemberId: "member_c" }), ["member_a", "member_b"], "bare groups and all resolve like their @ forms");
+assert.deepEqual(resolveRecipients({ recipients: ["member_b"], members }), ["member_b"], "a member id still resolves directly");
 assert.throws(() => resolveRecipients({ recipients: ["@nobody"], members }), /unknown swarm recipient/);
+assert.throws(() => resolveRecipients({ recipients: ["alpha", "swarm-runtime"], members }), /unknown swarm recipient: swarm-runtime/, "a name outside the roster is still refused");
 assert.throws(() => resolveRecipients({ recipients: ["@alpha"], members, authorMemberId: "member_a" }), /resolved recipients are empty/);
 assert.throws(() => resolveRecipients({ recipients: [], members }), /requires at least one recipient/);
 

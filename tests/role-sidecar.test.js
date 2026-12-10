@@ -8,7 +8,7 @@ const { AgentRoleRegistry } = require("../src/multi-agent-topologies");
 const { DEFAULT_DELEGATE_MODEL } = require("../src/role-contracts");
 const { SubagentRunner, SubagentService } = require("../src/subagents");
 const { validateRpcCompletion } = require("../src/subagent-result-validator");
-const { validateRoleResultEnvelope, createRoleResultEnvelope } = require("../src/role-result-schemas");
+const { validateRoleResultEnvelope, createRoleResultEnvelope, normalizePublicSubmission } = require("../src/role-result-schemas");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
 const sidecarFile = path.join(__dirname, "..", "extensions", "role-sidecar", "index.ts");
@@ -16,8 +16,15 @@ assert(fs.existsSync(sidecarFile), "the explicit role sidecar extension exists")
 const source = fs.readFileSync(sidecarFile, "utf8");
 assert(source.includes('PI_ROLE_SIDECAR !== "1"'), "the sidecar is a no-op unless explicitly enabled");
 assert(source.includes('name: "submit_role_result"'), "the sidecar registers typed result submission");
-assert(source.includes("roadmapPlan"), "planner submissions can preserve the bounded public roadmap hierarchy");
-for (const field of ["analysisPlan", "claims", "evidenceRefs", "auditDecisions", "rejectedClaims", "unresolvedGaps", "coverage", "sourceReading", "workflow", "candidatePackage", "reviewDecision", "auditDecision"]) assert(source.includes(field), `role sidecar preserves structured evidence field ${field}`);
+const structuredSubmission = {
+  summary: "s",
+  roadmapPlan: { title: "Plan", milestones: [{ title: "M1", goals: ["G1"] }] },
+  analysisPlan: { questions: ["q"] },
+  claims: [{ id: "c1" }], evidenceRefs: [{ id: "e1" }], auditDecisions: [{ claimId: "c1" }], rejectedClaims: [], unresolvedGaps: [],
+  coverage: { ratio: 1 }, sourceReading: { path: "a" }, workflow: { step: 1 }, candidatePackage: { id: "p" }, reviewDecision: { decision: "accept" }, auditDecision: { decision: "accept" },
+};
+const normalizedStructured = normalizePublicSubmission(structuredSubmission);
+for (const field of Object.keys(structuredSubmission)) assert.deepEqual(normalizedStructured[field], structuredSubmission[field], `role submissions preserve structured field ${field}, including the bounded public roadmap hierarchy`);
 assert(source.includes("allowedPrivateReadPaths") && source.includes("privateAllowlist.has(absolute)") && source.includes("restrictReadPaths"), "intake readers can access only exact parent-validated source paths and cannot inspect unrelated repository files");
 assert(source.includes("submissionTransportSchema(contract.outputSchema)") && source.includes("delete transport.properties.summary.minLength") && source.includes("delete transport.properties.evidence.minItems") && !source.includes("Type.Any()"), "submission transport relaxes only completion minima so every canonical-shaped attempt reaches the per-response gate");
 assert(source.includes("terminate: true"), "typed submission terminates the child turn");
@@ -36,7 +43,9 @@ assert(source.includes("FINAL_SUBMISSION_CALL_RESERVE") && source.includes("subm
 assert(source.includes("submissionAttemptModelCall") && source.includes("only one submit_role_result call is allowed per model response") && source.includes("submissionAccepted"), "duplicate submissions are blocked atomically within and after a model response");
 assert(source.includes("validateRoleResultEnvelope(result, { contract, subagentId })") && !source.includes("function completionPolicyError"), "the child validates its result with the parent's validator instead of a copied subset, so an accepted result is never rejected after the child has finished");
 assert(source.includes("Object.prototype.hasOwnProperty.call(params || {}, field)"), "required nullable fields count as present instead of being misreported as missing");
-assert(source.includes('"not-run", "not-checked", "unverified"') && source.includes('? "unchecked" : value'), "natural no-verification statuses normalize to the role-v2 unchecked status at the sidecar boundary");
+assert(source.includes("normalizePublicSubmission(params, { maxResultChars })") && !source.includes("function publicSubmission"), "the child builds its submission with the parent's normalizer instead of a copied field list, so it never drops a field the parent requires");
+for (const status of ["not-run", "not_run", "Not-Checked", "unverified"]) assert.equal(normalizePublicSubmission({ summary: "s", verification: { status, evidence: [] } }).verification.status, "unchecked", `natural no-verification status ${status} normalizes to the role-v2 unchecked status`);
+assert.deepEqual(normalizePublicSubmission({ summary: "s", verification: { status: "passed", evidence: ["ran"], testCommands: ["npm test"] } }).verification, { status: "passed", evidence: ["ran"], testCommands: ["npm test"] }, "verification.testCommands survive normalization");
 assert(source.includes("pi.getAllTools()"), "required tools are resolved against the actual child registry");
 assert(source.includes("pi.setActiveTools"), "the resolved allowlist becomes the active child tool set");
 assert(source.includes("SWARM_CHANNEL_TOOLS") && source.includes("must allow the channel tools"), "a swarm-bound child refuses to launch without the channel tools instead of running blind");

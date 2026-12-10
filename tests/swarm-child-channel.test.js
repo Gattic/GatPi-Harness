@@ -50,12 +50,37 @@ for (const name of ["inbound", "delivered", "yield", "quarantine"]) assert.ok(fs
 
 const binding = bindingFor(controlDir);
 
-// Child posts: typed, bounded and written privately.
+// Child posts: typed, bounded, checked as the parent will check them, and written privately.
 assert.throws(() => channel.writeSwarmPost({ binding: null, kind: "progress_summary", recipients: ["@a"], text: "x" }), /requires a swarm member binding/);
 assert.throws(() => channel.writeSwarmPost({ binding, kind: "chat", recipients: ["@a"], text: "x" }), /invalid swarm post kind/);
 assert.throws(() => channel.writeSwarmPost({ binding, kind: "progress_summary", recipients: [], text: "x" }), /requires at least one recipient/);
 assert.throws(() => channel.writeSwarmPost({ binding, kind: "progress_summary", recipients: ["@a"], text: "" }), /body is empty/);
 assert.throws(() => channel.writeSwarmPost({ binding, kind: "progress_summary", recipients: ["@a"], text: "x".repeat(2048) }), /exceeds 1024/);
+assert.throws(() => channel.writeSwarmPost({ binding, kind: "progress_summary", recipients: ["@a"], text: "sk-Q7fL2mZ9xR4tY8nB3vC6kD1sH5jG0pWa" }), /credential pattern/, "a body the parent's secret scan refuses fails at the call");
+
+// Recipients resolve against the roster in the parent-written delivery packet.
+const absent = channel.readSwarmInbox({ binding });
+assert.equal(absent.present, false);
+assert.throws(() => channel.writeSwarmPost({ binding, kind: "progress_summary", recipients: ["@critic"], text: "x" }), /requires the delivery packet/, "an attempt the runtime never delivered to cannot resolve recipients");
+const packet = {
+  schemaVersion: channel.CHANNEL_SCHEMA_VERSION,
+  runId: RUN,
+  memberId: MEMBER,
+  attemptId: ATTEMPT,
+  runState: "running",
+  runTask: "Audit",
+  brief: "collect",
+  roleId: "researcher",
+  task: { taskId: "task_collect", revision: 1, scope: "collect", acceptanceCriteria: ["packet"], expectedArtifacts: ["evidence_packet"], dependencies: [] },
+  members: [{ memberId: MEMBER, handle: "scout", groupIds: [] }, { memberId: "member_00000000000000dd", handle: "critic", groupIds: ["review"] }],
+  posts: [{ postId: "post_1", seq: 1, kind: "progress_summary", authorHandle: "critic", body: "review this" }],
+  postsTruncated: false,
+  limits: { maxPostChars: 1024, maxDeliveryPosts: 8, maxDeliveryBytes: 4096 },
+};
+channel.writeDelivered(controlDir, ATTEMPT, packet);
+assert.throws(() => channel.writeSwarmPost({ binding, kind: "blocker", recipients: ["swarm-runtime", "critic"], text: "x" }), /unknown swarm recipient: swarm-runtime/, "a recipient outside the roster fails at the call instead of being quarantined after the attempt");
+assert.throws(() => channel.writeSwarmPost({ binding, kind: "progress_summary", recipients: ["scout"], text: "x" }), /resolved recipients are empty/, "a member cannot post only to itself");
+assert.equal(channel.listInbound(controlDir).length, 0, "a refused post leaves no record");
 const written = channel.writeSwarmPost({ binding, kind: "progress_summary", recipients: ["@critic"], text: "found \u001b[31mevidence\u001b[0m", taskId: "task_collect" });
 assert.ok(fs.existsSync(written.file));
 if (CAPABILITIES.posixModes) assertPrivateMode(written.file, 0o600);
@@ -76,22 +101,6 @@ assert.equal(takenYield.disposition, "needs_input");
 assert.equal(fs.existsSync(yieldFile), false, "a taken yield is removed");
 
 // Delivery packets are parent-written and validated on read.
-const absent = channel.readSwarmInbox({ binding });
-assert.equal(absent.present, false);
-const packet = {
-  schemaVersion: channel.CHANNEL_SCHEMA_VERSION,
-  runId: RUN,
-  memberId: MEMBER,
-  attemptId: ATTEMPT,
-  runState: "running",
-  runTask: "Audit",
-  brief: "collect",
-  roleId: "researcher",
-  task: { taskId: "task_collect", revision: 1, scope: "collect", acceptanceCriteria: ["packet"], expectedArtifacts: ["evidence_packet"], dependencies: [] },
-  posts: [{ postId: "post_1", seq: 1, kind: "progress_summary", authorHandle: "critic", body: "review this" }],
-  postsTruncated: false,
-  limits: { maxPostChars: 1024, maxDeliveryPosts: 8, maxDeliveryBytes: 4096 },
-};
 channel.writeDelivered(controlDir, ATTEMPT, packet);
 const inbox = channel.readSwarmInbox({ binding });
 assert.equal(inbox.present, true);
@@ -109,7 +118,8 @@ assert.throws(() => channel.readSwarmInbox({ binding: wrongRun }), /does not bel
 assert.throws(() => channel.writeDelivered(controlDir, "attempt_00000000000000ff", { ...packet, attemptId: "attempt_00000000000000ff", posts: [{ body: "x".repeat(600 * 1024) }] }), /exceeds the inbox limit/);
 
 // The parent lists, reads and quarantines inbound records deterministically.
-const second = channel.writeSwarmPost({ binding, kind: "question", recipients: ["@critic"], text: "second record", now: Date.now() + 1 });
+const second = channel.writeSwarmPost({ binding, kind: "question", recipients: ["critic"], text: "second record", now: Date.now() + 1 });
+assert.deepEqual(channel.readInbound(second.file).post.recipients, ["critic"], "a bare handle from the roster is accepted");
 const listed = channel.listInbound(controlDir);
 assert.equal(listed.length, 2);
 assert.deepEqual(listed, [...listed].sort());

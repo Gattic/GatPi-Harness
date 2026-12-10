@@ -310,6 +310,16 @@ function normalizeRoadmapPlan(input) {
   return { title: String(input.title || "").trim(), milestones };
 }
 
+// Models name a missing verdict in several ways; role-v2 has one: unchecked.
+function normalizeVerificationStatus(status) {
+  const value = String(status || "unchecked").trim().toLowerCase().replace(/_/g, "-");
+  return ["not-run", "not-checked", "unverified"].includes(value) ? "unchecked" : value;
+}
+
+/**
+ * The public role-v2 submission: the one field set both the child sidecar and
+ * the parent validator keep, so neither can drop a field the other requires.
+ */
 function normalizePublicSubmission(input = {}, { maxResultChars = DEFAULT_ROLE_RESULT_CHARS } = {}) {
   const roadmapPlan = normalizeRoadmapPlan(input.roadmapPlan ?? input.roadmap_plan);
   const result = {
@@ -322,7 +332,7 @@ function normalizePublicSubmission(input = {}, { maxResultChars = DEFAULT_ROLE_R
     proposedPatch: input.proposedPatch ?? input.proposed_patch ?? null,
     verification: input.verification && typeof input.verification === "object"
       ? {
-          status: input.verification.status || "unchecked",
+          status: normalizeVerificationStatus(input.verification.status),
           evidence: Array.isArray(input.verification.evidence) ? input.verification.evidence : [],
           ...(Array.isArray(input.verification.testCommands) ? { testCommands: input.verification.testCommands } : {}),
         }
