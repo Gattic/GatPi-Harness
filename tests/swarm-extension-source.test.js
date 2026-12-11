@@ -12,8 +12,9 @@
  *
  * A run that settles `succeeded` while its board and evidence are empty is a
  * false green, so every task declares the artifact the runtime then requires
- * before it can settle the run. The command handler is the only place these
- * shapes are defined, so they are pinned here.
+ * before it can settle the run. The run templates are the only place these
+ * shapes are defined, and the command handler creates runs only from them, so
+ * both are pinned here.
  *
  * A read-only run's members cannot change files: the lead registers its plan
  * as roadmapPlan (the runtime hands it to the dependent as input) and the
@@ -32,6 +33,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { editingRunInput, readOnlyRunInput } = require("../src/swarm-run-templates");
 
 const source = fs.readFileSync(path.join(__dirname, "..", ".pi", "extensions", "reasoning-runtime", "index.ts"), "utf8");
 
@@ -48,23 +50,36 @@ assert.match(source, /mutationApply: "after-verification"/, "the service descrip
 
 const createBlock = swarmBlock('if (operation === "create")', 'if (operation === "readonly")');
 assert.ok(createBlock.length > 0, "the default /swarm create handler is present");
-assert.match(createBlock, /mutation: "isolated",\s*planApproved: true,\s*bindRoadmap: true/, "the default run is an isolated editing run with an approved plan and roadmap gate");
-assert.match(createBlock, /handle: "lead", roleId: "researcher"[\s\S]*handle: "coder", roleId: "coder"[\s\S]*handle: "verifier", roleId: "patch-reviewer"/, "a read-only lead plans, a coder edits and an independent patch reviewer verifies");
-assert.match(createBlock, /taskId: "task_plan", ownerHandle: "lead"[\s\S]*submit a bounded execution plan as roadmapPlan[\s\S]*expectedArtifacts: \["evidence_packet"\]/, "the plan task registers the plan as typed evidence");
-assert.match(createBlock, /taskId: "task_code", ownerHandle: "coder", dependencies: \["task_plan"\][\s\S]*Implement every milestone of the plan[\s\S]*expectedArtifacts: \["proposed_patch"\]/, "the code task receives the plan and declares a proposed patch");
-assert.match(createBlock, /taskId: "task_verify", ownerHandle: "verifier", dependencies: \["task_plan", "task_code"\][\s\S]*run the repository's checks[\s\S]*expectedArtifacts: \["verification_receipt"\]/, "the verify task checks the candidate against the plan and declares a verification receipt");
+assert.match(createBlock, /swarms\.createEditingRun\(remainder, swarmContextFor\(ctx\)\)/, "the default /swarm run is the editing template, bound to this session's launch context");
 assert.match(createBlock, /\/swarm readonly <task>/, "the usage names the read-only opt-in");
 assert.match(createBlock, /applied to this tree and the verifier's test commands run on it/, "the usage says the verified candidate is applied and tested");
 
+const editing = editingRunInput("Ship the feature");
+assert.equal(editing.mutation, "isolated", "the default run is an isolated editing run");
+assert.equal(editing.planApproved, true);
+assert.equal(editing.bindRoadmap, true, "the default run binds the parent roadmap");
+assert.deepEqual(editing.members.map((member) => [member.handle, member.roleId]), [["lead", "researcher"], ["coder", "coder"], ["verifier", "patch-reviewer"]], "a read-only lead plans, a coder edits and an independent patch reviewer verifies");
+const editingTask = (taskId) => editing.tasks.find((task) => task.taskId === taskId);
+assert.equal(editingTask("task_plan").ownerHandle, "lead");
+assert.match(editingTask("task_plan").scope, /submit a bounded execution plan as roadmapPlan/, "the plan task registers the plan as typed evidence");
+assert.deepEqual(editingTask("task_plan").expectedArtifacts, ["evidence_packet"]);
+assert.deepEqual([editingTask("task_code").ownerHandle, editingTask("task_code").dependencies, editingTask("task_code").expectedArtifacts], ["coder", ["task_plan"], ["proposed_patch"]], "the code task receives the plan and declares a proposed patch");
+assert.match(editingTask("task_code").scope, /Implement every milestone of the plan/);
+assert.deepEqual([editingTask("task_verify").ownerHandle, editingTask("task_verify").dependencies, editingTask("task_verify").expectedArtifacts], ["verifier", ["task_plan", "task_code"], ["verification_receipt"]], "the verify task checks the candidate against the plan and declares a verification receipt");
+assert.match(editingTask("task_verify").scope, /run the repository's checks/);
+
 const readOnlyBlock = swarmBlock('if (operation === "readonly")', 'if (operation === "doctor")');
 assert.ok(readOnlyBlock.length > 0, "the /swarm readonly handler is present");
-assert.doesNotMatch(readOnlyBlock, /mutation: "isolated"/, "a readonly run is not an editing run");
-assert.match(readOnlyBlock, /taskId: "task_plan"[\s\S]*expectedArtifacts: \["evidence_packet"\]/, "the plan task declares an evidence packet");
-assert.match(readOnlyBlock, /taskId: "task_refine"[\s\S]*dependencies: \["task_plan"\][\s\S]*expectedArtifacts: \["evidence_packet"\]/, "the refine task depends on the plan and declares an evidence packet");
-assert.match(readOnlyBlock, /submit a bounded execution plan as roadmapPlan/, "the plan task asks for the plan in the typed submission");
-assert.doesNotMatch(readOnlyBlock, /Execute the declared scope|publish an execution plan to @worker|A bounded plan is posted/, "a read-only run never asks for execution or a board post it does not need");
-assert.match(readOnlyBlock, /no files change in this run/, "the worker task states that the run is read-only");
+assert.match(readOnlyBlock, /swarms\.createReadOnlyRun\(readOnlyTask, swarmContextFor\(ctx\)\)/, "/swarm readonly creates the read-only template");
 assert.match(readOnlyBlock, /Use \/swarm <task> to implement changes/, "the operator is pointed at the default editing run for implementation");
+const readOnly = readOnlyRunInput("Survey the code");
+assert.equal(readOnly.mutation, undefined, "a readonly run is not an editing run");
+const readOnlyTask = (taskId) => readOnly.tasks.find((task) => task.taskId === taskId);
+assert.deepEqual(readOnlyTask("task_plan").expectedArtifacts, ["evidence_packet"], "the plan task declares an evidence packet");
+assert.match(readOnlyTask("task_plan").scope, /submit a bounded execution plan as roadmapPlan/, "the plan task asks for the plan in the typed submission");
+assert.deepEqual([readOnlyTask("task_refine").dependencies, readOnlyTask("task_refine").expectedArtifacts], [["task_plan"], ["evidence_packet"]], "the refine task depends on the plan and declares an evidence packet");
+assert.match(readOnlyTask("task_refine").scope, /no files change in this run/, "the worker task states that the run is read-only");
+assert.doesNotMatch(JSON.stringify(readOnly), /Execute the declared scope|publish an execution plan to @worker|A bounded plan is posted/, "a read-only run never asks for execution or a board post it does not need");
 
 const toolBlock = source.slice(source.indexOf('name: "swarm_orchestrate"'), source.indexOf('if (operation === "post")', source.indexOf('name: "swarm_orchestrate"')));
 assert.match(toolBlock, /swarms\.artifacts\(runId, \{ includeBodies: params\.includeBodies === true \}\)/, "the artifacts operation exposes registered bodies on request");

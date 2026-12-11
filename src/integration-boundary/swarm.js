@@ -17,6 +17,7 @@ const { SwarmSubagentExecutor } = require("../swarm-subagent-executor");
 const { SwarmCandidateBuilder } = require("../swarm-candidate");
 const { SubagentPatchService } = require("../subagent-patches");
 const { runPostApplyTests } = require("../swarm-post-apply-tests");
+const { editingRunInput, readOnlyRunInput } = require("../swarm-run-templates");
 
 const MUTATING_CONTROL_OPERATIONS = Object.freeze(["pause", "resume", "cancel"]);
 
@@ -101,6 +102,18 @@ class SwarmAdapter {
       launchContext: context.launchContext,
     });
     return projection;
+  }
+
+  /** The default `/swarm <task>` run: a lead plans, a coder implements, a patch reviewer verifies. */
+  createEditingRun(task, context = {}) {
+    if (!this.enabled) return noopResult("swarms.createEditingRun");
+    return this.create({ ...editingRunInput(task), parentSessionId: context.parentSessionId, parentBranchId: context.parentBranchId }, context);
+  }
+
+  /** The `/swarm readonly <task>` analysis run: a lead plans, a worker checks the plan. */
+  createReadOnlyRun(task, context = {}) {
+    if (!this.enabled) return noopResult("swarms.createReadOnlyRun");
+    return this.create({ ...readOnlyRunInput(task), parentSessionId: context.parentSessionId, parentBranchId: context.parentBranchId }, context);
   }
 
   drive(runId, options = {}, context = {}) {

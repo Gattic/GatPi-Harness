@@ -335,7 +335,12 @@ class SubagentWorkspaceManager {
     const indexPath = String(git(lease.cwd, ["rev-parse", "--git-path", "index"])).trim();
     const realIndex = path.isAbsolute(indexPath) ? indexPath : path.join(lease.cwd, indexPath);
     const captureIndex = path.join(lease.workspaceDir, `capture-${Date.now()}.index`);
+    const realIndexStat = fs.statSync(realIndex);
     writePrivateBuffer(captureIndex, fs.readFileSync(realIndex));
+    // Git rechecks the content of an entry modified no earlier than its index
+    // file (racy-clean detection). The copy keeps the original index time, so a
+    // same-size rewrite in the second the baseline was checked out is still seen.
+    fs.utimesSync(captureIndex, realIndexStat.atime, realIndexStat.mtime);
     const env = { GIT_INDEX_FILE: captureIndex };
     git(lease.cwd, ["add", "-A", "--"], { env });
     // A changed path the workspace never transfers stays out of the patch

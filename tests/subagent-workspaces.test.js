@@ -348,5 +348,30 @@ setInterval(() => {}, 1000);
     assert(result.diagnostics.errors.some((error) => error.code === "SUBAGENT_BASELINE_SATISFACTION_INVALID"));
   }
 
+  {
+    // Regression: a same-size, in-place rewrite whose stat matches the index entry
+    // is only caught by Git's racy-clean check, which compares the entry against
+    // the index file's own time. A child that edits within the second its
+    // baseline was checked out must still produce a patch. The repository
+    // compares whole-second mtimes and no ctime, as Git without nanosecond stat
+    // support does, and the entry and index time are pinned so the outcome does
+    // not depend on when the test runs.
+    const cwd = repo();
+    git(cwd, ["config", "core.checkStat", "minimal"]);
+    git(cwd, ["config", "core.trustctime", "false"]);
+    const manager = new SubagentWorkspaceManager({ cwd });
+    const lease = manager.acquire({ subagentId: "sub_racy", parentSessionId: "sess", task: "racy same-second edit" });
+    const file = path.join(lease.cwd, "tracked.txt");
+    const pinned = new Date("2001-02-03T04:05:06Z");
+    fs.utimesSync(file, pinned, pinned);
+    git(lease.cwd, ["update-index", "--refresh"]);
+    fs.writeFileSync(file, "edit\n");
+    fs.utimesSync(file, pinned, pinned);
+    const indexFile = path.resolve(lease.cwd, git(lease.cwd, ["rev-parse", "--git-path", "index"]));
+    fs.utimesSync(indexFile, pinned, pinned);
+    const capture = manager.capture(lease, { status: "succeeded" });
+    assert.deepEqual(capture.changedPaths.map((entry) => entry.path), ["tracked.txt"], "a same-size rewrite in the baseline's second is captured");
+  }
+
   console.log("subagent workspace tests passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

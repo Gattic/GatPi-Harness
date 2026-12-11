@@ -2479,51 +2479,13 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       try {
         if (operation === "create") {
           if (!remainder) return ctx.ui.notify("Usage: /swarm <task> — creates an editing lead+coder+verifier run: the lead plans, the coder implements the plan in an isolated Git workspace, the verifier builds and checks the candidate against the plan and sends failures back to the coder, and the verified candidate is then applied to this tree and the verifier's test commands run on it; failing tests roll it back and return to the coder. The policy enforcer must allow every changed path and test command. Use /swarm readonly <task> for an analysis run that changes no files.", "warning");
-          const context = swarmContextFor(ctx);
-          const projection = swarms.create({
-            task: remainder,
-            title: remainder.slice(0, 120),
-            mutation: "isolated",
-            planApproved: true,
-            bindRoadmap: true,
-            parentSessionId: context.parentSessionId,
-            parentBranchId: context.parentBranchId,
-            // The lead's registered plan is the coder's and the verifier's task
-            // input; a failed verdict returns the verifier's findings to the coder.
-            members: [
-              { handle: "lead", roleId: "researcher", brief: "Plan the change: inspect the repository and submit a bounded roadmapPlan whose milestones the coder implements and the verifier checks; answer the coder's questions." },
-              { handle: "coder", roleId: "coder", brief: "Implement every milestone of the lead's plan inside the leased isolated Git workspace, changing whichever repository files it needs; never touch the parent tree." },
-              { handle: "verifier", roleId: "patch-reviewer", brief: "Independently build, test and inspect the one integrated candidate against the lead's plan and its exact digest; a failed verdict names what the coder must fix." },
-            ],
-            tasks: [
-              { taskId: "task_plan", ownerHandle: "lead", scope: `Inspect the repository and submit a bounded execution plan as roadmapPlan, with milestones of concrete, checkable goals and supporting evidence, for: ${remainder}`, acceptanceCriteria: ["A bounded roadmapPlan is registered in the role submission", "Plan goals cite repository evidence"], expectedArtifacts: ["evidence_packet"] },
-              { taskId: "task_code", ownerHandle: "coder", dependencies: ["task_plan"], scope: `Implement every milestone of the plan delivered from task_plan and run the repository's checks: ${remainder}`, acceptanceCriteria: ["Every plan milestone is implemented, or reported as not done with the reason", "An immutable proposed patch is captured", "Checks actually run are reported"], expectedArtifacts: ["proposed_patch"] },
-              { taskId: "task_verify", ownerHandle: "verifier", dependencies: ["task_plan", "task_code"], scope: `Independently verify the integrated candidate against the plan delivered from task_plan: build it, run the repository's checks in the isolated workspace and confirm each milestone is implemented, for: ${remainder}`, acceptanceCriteria: ["The exact candidate digest is inspected", "Repository checks are run and reported", "Each plan milestone is checked against the candidate", "A passed or failed verdict with checks is reported, and a failed verdict names what the coder must fix"], expectedArtifacts: ["verification_receipt"] },
-            ],
-          }, context);
+          const projection = swarms.createEditingRun(remainder, swarmContextFor(ctx));
           return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted an editing run: @lead plans, @coder implements, @verifier checks. Once the verifier passes the candidate, it is applied to this tree and tested here; /swarm candidate ${projection.runId} shows the application and its test results.`, "info");
         }
         if (operation === "readonly") {
           const readOnlyTask = rest.replace(/^readonly\b/i, "").trim();
           if (!readOnlyTask) return ctx.ui.notify("Usage: /swarm readonly <task> — creates a researcher+worker analysis run whose members cannot change files; the result is a checked plan. Use /swarm <task> to implement changes.", "warning");
-          const context = swarmContextFor(ctx);
-          const projection = swarms.create({
-            task: readOnlyTask,
-            title: readOnlyTask.slice(0, 120),
-            parentSessionId: context.parentSessionId,
-            parentBranchId: context.parentBranchId,
-            // Members of a read-only run cannot change files, so the worker checks
-            // and details the lead's plan rather than claiming to execute it. The
-            // runtime hands the lead's registered plan to the worker as input.
-            members: [
-              { handle: "lead", roleId: "researcher", brief: "Analyze the run scope and submit a bounded execution plan as roadmapPlan with supporting evidence; the runtime hands it to @worker." },
-              { handle: "worker", roleId: "worker", brief: "Check the lead's plan, delivered as your task input, against the repository and register concrete, evidence-backed change steps." },
-            ],
-            tasks: [
-              { taskId: "task_plan", ownerHandle: "lead", scope: `Analyze this scope and submit a bounded execution plan as roadmapPlan with supporting evidence: ${readOnlyTask}`, acceptanceCriteria: ["A bounded roadmapPlan is registered in the role submission", "Plan steps cite repository evidence"], expectedArtifacts: ["evidence_packet"] },
-              { taskId: "task_refine", ownerHandle: "worker", dependencies: ["task_plan"], scope: `Check the plan delivered from task_plan against the repository and turn each milestone into concrete, file-level change steps (read-only: no files change in this run): ${readOnlyTask}`, acceptanceCriteria: ["Each plan milestone is checked against cited repository evidence", "Concrete change steps are registered in the role submission"], expectedArtifacts: ["evidence_packet"] },
-            ],
-          }, context);
+          const projection = swarms.createReadOnlyRun(readOnlyTask, swarmContextFor(ctx));
           return ctx.ui.notify(`${swarmSummaryLine(projection)}\nStarted a read-only analysis run: members cannot change files, and the result is a checked plan (/swarm artifacts ${projection.runId}). Use /swarm <task> to implement changes. Inspect with /swarm status ${projection.runId} or /swarm board ${projection.runId}.`, "info");
         }
         if (operation === "doctor") return ctx.ui.notify(JSON.stringify({ ...swarmServiceDescriptor(), enabled: swarms.enabled, runs: swarms.list({ limit: 5 }).map((projection: any) => swarmRunView(swarms, projection.runId)) }, null, 2), "info");
