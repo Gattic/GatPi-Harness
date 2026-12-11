@@ -31,6 +31,16 @@
 - `/swarm <task>` and `/swarm readonly <task>` probe each member's model
   endpoint first and refuse to create a run when one is unreachable, naming the
   endpoint and the `PI_ROLE_MODEL_*` variable to change.
+- An editing `/swarm <task>` run now owns a Git worktree,
+  `.worktrees/swarm-<id>` on branch `swarm/<slug>-<id>` from the session
+  checkout's HEAD. Its members work from it, and the run applies and tests its
+  verified candidate there; the session checkout is never written, so editing
+  it during a run no longer makes the apply stale, and the run's builds no
+  longer use its `build/`. The result stays uncommitted on the run branch for
+  review. The `/swarm` reply names the worktree, the branch and how many
+  uncommitted session paths it does not include. Applying to the session
+  checkout is gone: an editing run created before this change blocks with
+  `SWARM_RUN_WORKTREE_MISSING`.
 - A coder whose attempt failed before it changed anything no longer crashes the
   run's pump with `SWARM_PATCH_SIZE_INVALID`: an empty workspace proposes no
   patch.

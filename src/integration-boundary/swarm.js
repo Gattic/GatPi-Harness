@@ -41,10 +41,11 @@ class SwarmAdapter {
     if (!this.enabled) return;
     if (!subagents || typeof subagents.createSubagent !== "function") throw new Error("SwarmAdapter requires the subagent service");
     if (!roleRegistry || typeof roleRegistry.resolve !== "function") throw new Error("SwarmAdapter requires the role registry");
-    this.candidateBuilder = new SwarmCandidateBuilder({ cwd, workspaces: subagents.workspaceManager || null });
-    // Swarm workspaces are unrestricted; a run puts every changed path to the policy enforcer before applying it.
-    try { this.patchService = new SubagentPatchService({ cwd, pathPolicy: "unrestricted" }); }
-    catch { this.patchService = null; }
+    this.candidateBuilder = subagents.workspaceManager ? new SwarmCandidateBuilder({ rootDir: subagents.workspaceManager.rootDir }) : null;
+    // Each editing run applies in its own worktree. Swarm workspaces are
+    // unrestricted; a run puts every changed path to the policy enforcer before
+    // applying it.
+    this.patchServiceFor = (root) => new SubagentPatchService({ cwd: root, pathPolicy: "unrestricted" });
     // The applied candidate's tests run in Pi's shell; without one no editing run is admitted.
     this.postApplyTests = shell ? (options) => runPostApplyTests({ ...options, shell }) : null;
     this.dependencies = { cwd, config, subagents, roleRegistry, publish, journalFactory };
@@ -71,7 +72,7 @@ class SwarmAdapter {
       journalFactory,
       resolveAttempt: (args) => this.executor.resolveAttempt(args),
       candidateBuilder: this.candidateBuilder,
-      patchService: this.patchService,
+      patchServiceFor: this.patchServiceFor,
       postApplyTests: this.postApplyTests,
       providerProbe: ({ runId, model }) => {
         const baseUrl = modelEndpoint(this.contexts.get(runId)?.launchContext, model);

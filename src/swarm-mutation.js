@@ -201,11 +201,11 @@ function producerTasks(tasks, contractsByHandle) {
 /**
  * Admission gate. Any missing gate is a refusal, never a degraded mutation run.
  */
-function assertMutationAdmission({ input, members, tasks, contractFor, candidateBuilder, patchService, postApplyTests }) {
+function assertMutationAdmission({ input, members, tasks, contractFor, candidateBuilder, patchServiceFor, postApplyTests }) {
   if (input?.planApproved !== true) throw mutationError("SWARM_PLAN_NOT_APPROVED", "a mutation run requires an explicitly approved plan");
   if (input?.bindRoadmap !== true) throw mutationError("SWARM_ROADMAP_GATE_REQUIRED", "a mutation run requires an applied parent roadmap plan");
   if (!candidateBuilder || typeof candidateBuilder.build !== "function") throw mutationError("SWARM_CANDIDATE_BUILDER_MISSING", "a mutation run requires an integrated candidate builder");
-  if (!patchService || typeof patchService.preview !== "function" || typeof patchService.apply !== "function") throw mutationError("SWARM_APPLY_SERVICE_MISSING", "a mutation run requires the existing verified patch service");
+  if (typeof patchServiceFor !== "function") throw mutationError("SWARM_APPLY_SERVICE_MISSING", "a mutation run requires the existing verified patch service");
   if (typeof postApplyTests !== "function") throw mutationError("SWARM_TEST_RUNNER_MISSING", "a mutation run requires the post-apply test runner");
   const contractsByHandle = new Map();
   for (const member of members) {

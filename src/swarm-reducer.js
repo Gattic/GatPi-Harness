@@ -105,6 +105,7 @@ function applyRunCreated(state, event) {
   state.run.mutation = payload.mutation || "read-only";
   state.run.parentSessionId = payload.parentSessionId || null;
   state.run.parentBranchId = payload.parentBranchId || null;
+  if (payload.worktree) state.run.worktree = clone(payload.worktree);
 }
 
 function applyMemberRegistered(state, event) {

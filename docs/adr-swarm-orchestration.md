@@ -55,8 +55,8 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    same path. Every swarm workspace (producer, candidate and verifier) uses the `unrestricted`
    path policy, so `.pi/` source and secret-named files are seeded, captured and applied like any
    other path, and the member's role sidecar lets its file tools reach `.pi/` inside that isolated
-   checkout (never `.git`). A shared-readonly member has no workspace and works in the parent
-   tree, so it stays `protected`. Ordinary subagent workspaces and transfers stay `protected`
+   checkout (never `.git`). A shared-readonly member has no workspace and works in the run's
+   worktree (decision 12), so it stays `protected`. Ordinary subagent workspaces and transfers stay `protected`
    and still leave those paths out. The transfer's path policy belongs to its caller: the swarm adapter's patch service
    is unrestricted, the subagent service's is protected, and either refuses a capture taken under
    the other policy. Git's own path rules still apply: Git never stages or applies a `.git` path,
@@ -66,10 +66,10 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    directory they run in, so nested state is neither seeded nor part of the parent fingerprint, and
    a tool writing it mid-run cannot make the parent stale. Ignoring the children rather than `.pi/`
    itself still lets a repository's `.gitignore` re-include tracked `.pi/` source such as a new
-   extension file. The parent stays
+   extension file. The run worktree stays
    unchanged until the candidate passed independent verification; the run then applies and tests
-   it itself (decision 15). The application first puts every changed path to the policy enforcer
-   as a write to the parent and every test command as a `bash` call, with the same project
+   it there itself (decision 15). The application first puts every changed path to the policy
+   enforcer as a write to the run worktree and every test command as a `bash` call, with the same project
    policy, approval store and shared mode as a session's own tool calls; any refusal applies
    nothing, blocks the run and names the `/policy-approve` keys. The application then uses the
    existing verified patch service and its rollback. Auto-routing stays default `off`; creating
@@ -136,15 +136,26 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     candidate workspace but never edit: its verdict is bound to that workspace still holding
     exactly the candidate, and a pass from a workspace whose content diverged (changed, added or
     reverted paths, or an unreadable capture) is recorded as `not-run` with the diverged paths.
-    The parent changes only when the run applies its verified candidate and tests it there
-    (decision 15). There is no `mutation` or `apply` subcommand. A readonly run's members cannot
+    An editing run owns a Git worktree, `<project>/.worktrees/swarm-<id>` on branch
+    `swarm/<slug>-<id>`, created from the session checkout's HEAD when the run is created
+    (`src/swarm-worktree.js`); `.worktrees/` is made ignored through Git's local exclude file when
+    no rule covers it. `run.created` journals its root, branch and base revision. Every member
+    works from it: workspaces are leased from it, shared-readonly members run in it, the
+    candidate is built from it, and the run applies and tests the candidate in it (decision 15).
+    The session checkout is never written, so edits made there during a long run cannot make the
+    apply stale and the run's builds never touch its build directories. Uncommitted session
+    changes are not in the run worktree; the `/swarm` reply counts them. The applied result stays
+    uncommitted on the run branch; committing, merging and removing the worktree are operator
+    actions. A run journaled before runs owned a worktree cannot build or apply a candidate and
+    blocks with `SWARM_RUN_WORKTREE_MISSING`. There is no `mutation` or `apply` subcommand. A readonly run's members cannot
     change files, so the lead submits a bounded `roadmapPlan` and the worker checks it against the
     repository and turns it into file-level change steps (`task_refine`). Neither readonly task
     asks for execution or a board post the runtime does not require; the operator is pointed at
     `/swarm <task>` to implement changes. Artifact bodies, including the plan, are readable
     through `/swarm artifacts` and `swarm_orchestrate artifacts` with `includeBodies`. The
     published run view carries the candidate digest and whether it was applied; `/swarm candidate`
-    shows the application receipt with each test command's result.
+    shows the run worktree, its branch and the application receipt with each test command's
+    result.
 13. **Swarm members and runs are unbudgeted.** A member attempt launches with a `budget: null`
     launch contract and requests no budget, so no model-call, tool-call, wall-clock or queue-wait
     limit, and no role-sidecar submission phase, ends it before it submits or fails. The executor
@@ -183,22 +194,23 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     its tests from the repository root, as it ran them in its workspace. A candidate verifier's
     contract requires them, so the child's own validator refuses a verdict without them while it
     can still resubmit; the runtime records a pass without valid commands as `not-run`. Once
-    every task settled and the current candidate passed, the pump applies it: the policy
-    enforcer decides the writes and commands (decision 6), then `SubagentPatchService.apply`
-    revalidates the exact candidate against the parent fingerprint, applies it and runs the
-    commands as its post-apply check, in order, in the session's shell
+    every task settled and the current candidate passed, the pump applies it to the run worktree
+    (decision 12): the policy enforcer decides the writes and commands (decision 6), then a
+    `SubagentPatchService` bound to the run worktree revalidates the exact candidate against the
+    worktree's fingerprint, applies it and runs the commands there as its post-apply check, in
+    order, in the session's shell
     (`src/swarm-post-apply-tests.js`). Each command is bounded by `testCommandTimeoutMs`
     (default 1 hour, `PI_SWARM_TEST_TIMEOUT_MS`), and its whole process group is stopped on the
-    deadline or a cancel. The parent keeps the candidate only if every command passed and the
-    tree still matches the applied candidate afterwards, so the commands may write only
+    deadline or a cancel. The run worktree keeps the candidate only if every command passed and
+    the tree still matches the applied candidate afterwards, so the commands may write only
     Git-ignored paths such as build directories. Every outcome is journaled as
     `application.recorded` with bounded per-command receipts:
     - All commands pass: the run settles `succeeded` with `applied-and-tested`.
-    - A command fails or times out: the patch service rolls the parent back, and the failing
+    - A command fails or times out: the patch service rolls the run worktree back, and the failing
       command and its output tail go to the producers as a `correction_request`, exactly like a
       failed verdict; the rebuilt candidate is verified, applied and tested again. Past
       `maxAutoCorrections` the run settles `failed` with `post-apply-tests-failed`.
-    - The parent changed since the candidate was captured, a command could not start, or the
+    - The run worktree changed since the candidate was captured, a command could not start, or the
       rollback conflicts: the run settles `failed` with `apply-failed` and the receipt names the
       cause and any recovery record.
     - A policy refusal blocks the run; after `/policy-approve`, `/swarm resume` applies again.

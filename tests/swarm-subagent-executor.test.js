@@ -244,7 +244,7 @@ function attemptContext(overrides = {}) {
     const verdictSchema = verifierService.calls.created[0].roleContract.outputSchema.properties.verification;
     assert.ok(verdictSchema.required.includes("testCommands"), "a candidate verdict without test commands is refused");
     assert.equal(verdictSchema.properties.testCommands.minItems, 1);
-    assert.match(verifierService.calls.created[0].task, /verification\.testCommands[\s\S]*applies it to the parent working tree and runs these commands there/);
+    assert.match(verifierService.calls.created[0].task, /verification\.testCommands[\s\S]*applies it to the run worktree and runs these commands there/);
     assert.equal(roleRegistry(["patch-reviewer"]).resolve("patch-reviewer").outputSchema.properties.verification.required?.includes("testCommands") || false, false, "other uses of the role keep testCommands optional");
   }
 

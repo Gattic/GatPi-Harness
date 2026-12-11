@@ -72,8 +72,8 @@ function fakeCandidateBuilder({ fail = null, root = "/repo" } = {}) {
   const calls = [];
   return {
     calls,
-    async build({ runId, artifacts }) {
-      calls.push({ runId, artifacts });
+    async build({ runId, root: runRoot, artifacts }) {
+      calls.push({ runId, root: runRoot, artifacts });
       if (fail) throw fail;
       const changedPaths = artifacts.flatMap((artifact) => artifact.changedPaths).map((entry) => ({ path: entry.path, beforeHash: entry.beforeHash, afterHash: entry.afterHash }));
       const first = artifacts[0];
@@ -159,6 +159,7 @@ function makeMutationService(cwd, options = {}) {
     candidateBuilder: options.builder || fakeCandidateBuilder({ root: cwd }),
     patchService: options.patchService || fakePatchService(),
     postApplyTests: options.postApplyTests || fakePostApplyTests(),
+    createWorktree: options.createWorktree || null,
   });
 }
 
@@ -231,6 +232,7 @@ function candidateOf(service, runId) {
   const runId = created.runId;
   assert.equal(created.run.mutation, "isolated");
   assert.equal(created.run.planApproved, true);
+  assert.deepEqual(created.run.worktree, { root: happyCwd, branch: "swarm/fixture", baseRevision: "0".repeat(40), uncommittedPaths: 0 }, "the run records the worktree it owns");
   const driven = await happy.drive(runId);
   assert.equal(driven.terminal, true);
   const projection = happy.projection(runId);
@@ -241,6 +243,7 @@ function candidateOf(service, runId) {
   assert.equal(projection.run.candidate.verified, true);
   assert.equal(builder.calls.length, 1, "one composite candidate is built");
   assert.equal(builder.calls[0].artifacts.length, 1);
+  assert.equal(builder.calls[0].root, happyCwd, "the candidate is built from the run worktree");
   assert.equal(patches.applies.length, 1, "the candidate is applied once");
   assert.equal(patches.applies[0].explicit, true);
   assert.equal(patches.applies[0].preview.patchHash, CANDIDATE_PATCH, "the exact verified candidate is applied");
@@ -260,6 +263,17 @@ function candidateOf(service, runId) {
   assert.deepEqual(receipt.tests.map((test) => [test.command, test.status]), [["npm run build", "passed"], ["npm test", "passed"]]);
   assert.ok(receipt.tests.every((test) => test.outputTail === null), "a passing command keeps no output");
   console.log("mutation happy path passed");
+
+  // ---- A run without a worktree cannot build or apply a candidate -------------
+  // Editing runs journaled before runs owned a worktree applied to the session
+  // checkout; that path is gone, so such a run blocks instead.
+  const legacyCwd = tmpFixture("pi-swarm-m3-legacy-");
+  const legacy = makeMutationService(legacyCwd, { createWorktree: () => null }).service;
+  const legacyRun = legacy.create(mutationInput(), { defer: true });
+  assert.equal(legacyRun.run.worktree, null);
+  const legacyResult = await legacy.drive(legacyRun.runId);
+  assert.equal(legacyResult.code, "SWARM_RUN_WORKTREE_MISSING");
+  assert.equal(legacy.projection(legacyRun.runId).run.state, "blocked");
 
   // ---- Planned run: the lead's plan is the coder's and verifier's input --------
   const plannedCwd = tmpFixture("pi-swarm-m3-planned-");
@@ -492,7 +506,7 @@ function candidateOf(service, runId) {
   assert.equal(testLoopInboxes.length, 2);
   assert.equal(testLoopInboxes[1].length, 1);
   assert.equal(testLoopInboxes[1][0].kind, "correction_request");
-  assert.match(testLoopInboxes[1][0].body, /applied to the parent working tree, but its tests failed there, so it was rolled back[\s\S]*1 earlier test command\(s\) passed[\s\S]*Failed: npm test \(exit code 1\)[\s\S]*FAIL test\/owned\.test\.js: expected 2, got 3/);
+  assert.match(testLoopInboxes[1][0].body, /applied to the run worktree, but its tests failed there, so it was rolled back[\s\S]*1 earlier test command\(s\) passed[\s\S]*Failed: npm test \(exit code 1\)[\s\S]*FAIL test\/owned\.test\.js: expected 2, got 3/);
   assert.equal(testLooped.tasks.find((task) => task.taskId === "task_code").correctionRounds, 1);
   const testLoopApplications = testLoop.journal(testLoopRun.runId).state().applications;
   assert.deepEqual(testLoopApplications.map((application) => application.outcome), ["tests-failed", "applied"]);

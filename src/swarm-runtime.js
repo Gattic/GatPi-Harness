@@ -46,6 +46,7 @@ const scheduler = require("./swarm-scheduler");
 const channel = require("./swarm-child-channel");
 const { applyRoadmapPlan, reconcileRoadmapPlan } = require("./roadmap-plan-application");
 const { projectSwarmRun, projectSwarmDetail } = require("./swarm-projection");
+const { createRunWorktree } = require("./swarm-worktree");
 const { FileApprovalStore, enforceToolCall, formatEnforcementDecision } = require("./policy-enforcement");
 const { policyMode } = require("./policy-mode");
 const { gatePolicy } = require("./acp-permission-gate");
@@ -88,6 +89,16 @@ function testReceipts(testRun) {
  * One runtime-authored post body from `lines`, bounded to the run's post limit.
  * A body that matches a credential pattern is replaced by `withheld`.
  */
+/**
+ * The worktree an editing run builds, applies and tests in. A run journaled
+ * before runs owned a worktree has none and cannot apply.
+ */
+function runRoot(state) {
+  const root = state.run.worktree?.root;
+  if (!root) throw runtimeError("SWARM_RUN_WORKTREE_MISSING", `editing run ${state.runId} has no run worktree; it was created before editing runs owned one`);
+  return root;
+}
+
 function boundedNote(limits, lines, withheld) {
   const note = sanitizePostText(lines.join("\n"));
   const bounded = note.length > limits.maxPostChars ? `${note.slice(0, limits.maxPostChars - 1)}…` : note;
@@ -130,9 +141,10 @@ class SwarmService {
     journalFactory = null,
     resolveAttempt = null,
     candidateBuilder = null,
-    patchService = null,
+    patchServiceFor = null,
     postApplyTests = null,
     providerProbe = null,
+    createWorktree = createRunWorktree,
     env = process.env,
   } = {}) {
     this.cwd = cwd;
@@ -153,7 +165,9 @@ class SwarmService {
     this.journalFactory = journalFactory || ((runId) => new SwarmJournal({ cwd, runId }));
     this.resolveAttempt = resolveAttempt;
     this.candidateBuilder = candidateBuilder;
-    this.patchService = patchService;
+    // (root) => the verified patch service bound to one run's worktree.
+    this.patchServiceFor = patchServiceFor;
+    this.createWorktree = createWorktree;
     this.postApplyTests = postApplyTests;
     // ({ runId, model }) => Promise<{ reachable, detail }>; without one, a run
     // blocked on its provider is re-admitted once its backoff has passed.
@@ -295,7 +309,7 @@ class SwarmService {
         tasks: taskSpecs,
         contractFor: (roleId) => this.roleContractFor(roleId),
         candidateBuilder: this.candidateBuilder,
-        patchService: this.patchService,
+        patchServiceFor: this.patchServiceFor,
         postApplyTests: this.postApplyTests,
       });
     } else {
@@ -304,6 +318,9 @@ class SwarmService {
     if (options.defer !== true) this.assertExecutor();
 
     const runId = newSwarmId("swarm");
+    // An editing run works, applies and tests in its own worktree, never in the
+    // session checkout.
+    const worktree = mutationMode === "isolated" ? this.createWorktree({ cwd: this.cwd, runId, task }) : null;
     const journal = this.journal(runId);
 
     journal.createManifest({ task, title: String(input.title || task).slice(0, 240), parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, mutation: mutationMode, limits });
@@ -315,7 +332,7 @@ class SwarmService {
     journal.append({
       type: "run.created",
       actor,
-      payload: { task, title: String(input.title || task).slice(0, 240), limits, mutation: mutationMode, parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null },
+      payload: { task, title: String(input.title || task).slice(0, 240), limits, mutation: mutationMode, parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, ...(worktree ? { worktree } : {}) },
       idempotencyKey: `${runId}:created`,
     });
     memberSpecs.forEach((spec, index) => {
@@ -898,15 +915,15 @@ class SwarmService {
     return boundedNote(limits, lines, `@${handle} failed candidate ${candidate.digest.slice(0, 16)}; its findings matched a credential pattern and were withheld. Re-check your patch against the plan and the repository's checks.`);
   }
 
-  /** The post-apply test that failed on the parent tree, bounded to one post. */
+  /** The post-apply test that failed in the run worktree, bounded to one post. */
   testFailureNote(state, candidate, testRun) {
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
     const failed = testRun.tests[testRun.tests.length - 1];
-    const lines = [`Candidate ${candidate.digest.slice(0, 16)} passed review and was applied to the parent working tree, but its tests failed there, so it was rolled back. Fix the failure; your workspace starts from your previous patch.`];
+    const lines = [`Candidate ${candidate.digest.slice(0, 16)} passed review and was applied to the run worktree, but its tests failed there, so it was rolled back. Fix the failure; your workspace starts from your previous patch.`];
     if (testRun.tests.length > 1) lines.push(`- ${testRun.tests.length - 1} earlier test command(s) passed.`);
     lines.push(`- Failed: ${failed.command} (${failed.timedOut ? `timed out after ${limits.testCommandTimeoutMs} ms` : `exit code ${failed.exitCode}`})`);
     if (failed.outputTail) lines.push(`Output tail:\n${failed.outputTail}`);
-    return boundedNote(limits, lines, `Candidate ${candidate.digest.slice(0, 16)} failed its tests on the parent tree (${failed.command}) and was rolled back; its output matched a credential pattern and was withheld. Run that command in your workspace and fix the failure.`);
+    return boundedNote(limits, lines, `Candidate ${candidate.digest.slice(0, 16)} failed its tests in the run worktree (${failed.command}) and was rolled back; its output matched a credential pattern and was withheld. Run that command in your workspace and fix the failure.`);
   }
 
   /** Accept one runtime-authored post: content first, then the journaled post. */
@@ -1048,7 +1065,7 @@ class SwarmService {
     else if (outcome === "passed" && !checks.length) outcome = "not-run";
     else if (outcome === "passed" && !testCommands.length) {
       // The runtime tests the applied candidate with these commands; a pass
-      // without them leaves nothing to run on the parent tree.
+      // without them leaves nothing to run in the run worktree.
       outcome = "not-run";
       checks.push("the verifier declared no valid test commands to run on the applied candidate");
     }
@@ -1125,6 +1142,7 @@ class SwarmService {
     const descriptors = patches.map((patch) => ({ artifactId: patch.artifactId, taskId: patch.taskId, revision: patch.revision, baseFingerprint: patch.baseFingerprint, changedPaths: patch.changedPaths, artifact: patch.payload }));
     const built = await this.candidateBuilder.build({
       runId,
+      root: runRoot(state),
       parentSessionId: state.run.parentSessionId,
       task: state.run.task,
       artifacts: patches.map((patch) => patch.payload),
@@ -1142,7 +1160,7 @@ class SwarmService {
   }
 
   /**
-   * Apply the verified candidate to the parent tree and run the verifier's test
+   * Apply the verified candidate to the run worktree and run the verifier's test
    * commands there. The operator authorized this by starting the editing run;
    * the policy enforcer still decides every changed path and every command
    * first. The verified patch service revalidates the exact candidate against
@@ -1183,8 +1201,9 @@ class SwarmService {
     let testRun = null;
     let receipt;
     try {
-      preview = this.patchService.preview(candidate.capture);
-      const result = await this.patchService.apply(preview, {
+      const patchService = this.patchServiceFor(runRoot(state));
+      preview = patchService.preview(candidate.capture);
+      const result = await patchService.apply(preview, {
         explicit: true,
         verify: async ({ cwd }) => {
           testRun = await this.postApplyTests({ cwd, commands: testCommands, timeoutMs: limits.testCommandTimeoutMs, signal: controller.signal });
@@ -1229,7 +1248,7 @@ class SwarmService {
   }
 
   /**
-   * Applying a candidate writes each changed path to the parent tree and then
+   * Applying a candidate writes each changed path to the run worktree and then
    * runs each test command there, so the policy enforcer decides every path and
    * command exactly as it decides a session's own write and bash tool calls: the
    * project policy file, the approval store and the shared policy mode. Nothing
@@ -1923,7 +1942,7 @@ class SwarmService {
           }
           controller.abort(runtimeError("SWARM_CLOSED", "swarm orchestration closed with the parent session"));
         }
-        // Wait for the rollback, so the parent tree never keeps an untested candidate.
+        // Wait for the rollback, so the run worktree never keeps an untested candidate.
         if (entry.application) {
           entry.application.controller.abort(runtimeError("SWARM_CLOSED", "swarm orchestration closed with the parent session"));
           await entry.application.settled;

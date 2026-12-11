@@ -152,8 +152,8 @@ const SWARM_LIMIT_BOUNDS = Object.freeze({
  * verdict or a failed post-apply test is returned to a producer per task. Both
  * only bound what the runtime does on its own, so an unattended run always ends;
  * operator corrections and re-admissions are not counted against them.
- * `testCommandTimeoutMs` bounds each test command the runtime runs on the
- * parent tree after applying a verified candidate, so a hung command cannot keep
+ * `testCommandTimeoutMs` bounds each test command the runtime runs in the
+ * run worktree after applying a verified candidate, so a hung command cannot keep
  * a run from settling. `providerBackoffMs` is the first wait, doubling up to
  * `PROVIDER_BACKOFF_MAX_MS`, before a run blocked on an unavailable model
  * provider probes it again, and before a member whose model request failed is
@@ -452,7 +452,7 @@ function validateSwarmPlan(input) {
  * The test commands a verifier declared for its verdict: one to sixteen
  * non-empty commands of at most 2000 characters each. Anything else is refused
  * as a whole and yields no commands, because running a trimmed or partial list
- * on the parent tree would not be the check the verifier passed.
+ * in the run worktree would not be the check the verifier passed.
  */
 function normalizeTestCommands(value) {
   if (!Array.isArray(value) || !value.length || value.length > 16) return [];

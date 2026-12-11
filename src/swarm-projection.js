@@ -56,6 +56,7 @@ function runSummary(state, { ownership, digest }) {
       roadmapReconciliation: clone(run.roadmapReconciliation || null),
       terminal: TERMINAL_RUN_STATES.includes(run.state),
       mutation: run.mutation,
+      worktree: run.worktree ? { root: run.worktree.root, branch: run.worktree.branch, baseRevision: run.worktree.baseRevision, uncommittedPaths: run.worktree.uncommittedPaths } : null,
       applied: run.applyReceipt?.applied === true,
       applyReceipt: run.applyReceipt
         ? {

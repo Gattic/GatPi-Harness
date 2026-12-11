@@ -52,7 +52,9 @@ const createBlock = swarmBlock('if (operation === "create")', 'if (operation ===
 assert.ok(createBlock.length > 0, "the default /swarm create handler is present");
 assert.match(createBlock, /swarms\.createEditingRun\(remainder, swarmContextFor\(ctx\)\)/, "the default /swarm run is the editing template, bound to this session's launch context");
 assert.match(createBlock, /\/swarm readonly <task>/, "the usage names the read-only opt-in");
-assert.match(createBlock, /applied to this tree and the verifier's test commands run on it/, "the usage says the verified candidate is applied and tested");
+assert.match(createBlock, /applied to the run worktree and the verifier's test commands run there/, "the usage says the verified candidate is applied and tested in the run worktree");
+assert.match(createBlock, /This checkout is never written/, "the usage says the session checkout is not changed");
+assert.match(createBlock, /worktree\.uncommittedPaths/, "the reply counts the uncommitted paths the run worktree does not include");
 
 const editing = editingRunInput("Ship the feature");
 assert.equal(editing.mutation, "isolated", "the default run is an isolated editing run");

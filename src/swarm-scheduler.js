@@ -258,7 +258,7 @@ function applicationDue(state) {
 
 /**
  * Whether the run can settle now. An editing run settles once its verified
- * candidate was applied to the parent tree and tested there (`succeeded`), or
+ * candidate was applied to the run worktree and tested there (`succeeded`), or
  * once that application failed; a read-only run settles `succeeded` only when
  * every declared task is settled and every expected artifact is registered.
  */

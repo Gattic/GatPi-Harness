@@ -24,7 +24,7 @@ function editingRunInput(task) {
     // a failed verdict returns the verifier's findings to the coder.
     members: [
       { handle: "lead", roleId: "researcher", brief: "Plan the change: inspect the repository and submit a bounded roadmapPlan whose milestones the coder implements and the verifier checks; answer the coder's questions." },
-      { handle: "coder", roleId: "coder", brief: "Implement every milestone of the lead's plan inside the leased isolated Git workspace, changing whichever repository files it needs; never touch the parent tree." },
+      { handle: "coder", roleId: "coder", brief: "Implement every milestone of the lead's plan inside the leased isolated Git workspace, changing whichever repository files it needs; never touch the run worktree." },
       { handle: "verifier", roleId: "patch-reviewer", brief: "Independently build, test and inspect the one integrated candidate against the lead's plan and its exact digest; a failed verdict names what the coder must fix." },
     ],
     tasks: [

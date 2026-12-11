@@ -176,7 +176,12 @@ function assertApplied(projection, repo, subagents, stub) {
   assert.equal(run.terminalReason, "applied-and-tested");
   assert.equal(run.applied, true);
   assert.deepEqual(run.applyReceipt.tests.map((test) => [test.command, test.status]), [[TEST_COMMAND, "passed"]], "the verifier's command ran on the applied candidate and passed");
-  assert.match(fs.readFileSync(path.join(repo, "lib", "version.js"), "utf8"), /1\.0\.0/, "the applied candidate holds the coder's change");
+  assert.ok(run.worktree.root.startsWith(path.join(repo, ".worktrees", "swarm-")), "the run owns a worktree in the session project");
+  assert.match(run.worktree.branch, /^swarm\/release-version-1-0-0-[0-9a-f]{16}$/);
+  assert.match(fs.readFileSync(path.join(run.worktree.root, "lib", "version.js"), "utf8"), /1\.0\.0/, "the run worktree holds the coder's applied change");
+  assert.match(git(run.worktree.root, ["status", "--porcelain"]), /lib\/version\.js/, "the applied change stays uncommitted for review");
+  assert.equal(git(repo, ["status", "--porcelain"]), "", "the session checkout is unchanged");
+  assert.match(fs.readFileSync(path.join(repo, "lib", "version.js"), "utf8"), /0\.1\.0/);
 }
 
 (async () => {

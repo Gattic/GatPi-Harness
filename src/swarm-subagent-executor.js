@@ -83,7 +83,7 @@ function latestOwnPatch(state, task, member) {
 
 /**
  * The candidate verifier's contract, with `verification.testCommands` required.
- * The runtime re-runs those commands on the parent tree after applying the
+ * The runtime re-runs those commands in the run worktree after applying the
  * candidate, so the child and the parent validator both refuse a verdict
  * without them while the child can still correct it.
  */
@@ -138,10 +138,10 @@ function composeAttemptTask({ runId, state, member, task, packet, limits, candid
     `Limits: at most ${limits.maxPostChars} characters per post.`,
   );
   if (state.run.mutation === "isolated" && member.roleId !== "patch-reviewer") {
-    lines.push("Mutation: work only inside your leased isolated Git workspace and leave the parent working tree untouched. Your changed files become one immutable proposed patch; never claim the parent was changed or apply it yourself.");
+    lines.push("Mutation: work only inside your leased isolated Git workspace and leave the run worktree untouched. Your changed files become one immutable proposed patch; never claim the parent was changed or apply it yourself.");
   } else if (state.run.mutation === "isolated") {
-    lines.push("Mutation: the parent working tree is unchanged. You are the independent verifier for one integrated candidate, and your isolated workspace holds exactly that candidate. Build it and run the repository's checks there with bash, but never edit, create or delete repository files: a pass from a workspace that no longer matches the candidate is not accepted. Report an exact passed/failed verdict with the checks you ran; a failed verdict is sent back to the producer, so name exactly what must be fixed.");
-    lines.push("Test commands: list in verification.testCommands the exact shell commands, run from the repository root in order, that build the candidate and run its tests, as you ran them here. Once you pass the candidate, the runtime applies it to the parent working tree and runs these commands there; if one fails, the candidate is rolled back and the failure is sent to the producer. The commands may write only Git-ignored paths such as build directories: a command that changes or creates any other file also rolls the candidate back.");
+    lines.push("Mutation: the run worktree is unchanged. You are the independent verifier for one integrated candidate, and your isolated workspace holds exactly that candidate. Build it and run the repository's checks there with bash, but never edit, create or delete repository files: a pass from a workspace that no longer matches the candidate is not accepted. Report an exact passed/failed verdict with the checks you ran; a failed verdict is sent back to the producer, so name exactly what must be fixed.");
+    lines.push("Test commands: list in verification.testCommands the exact shell commands, run from the repository root in order, that build the candidate and run its tests, as you ran them here. Once you pass the candidate, the runtime applies it to the run worktree and runs these commands there; if one fails, the candidate is rolled back and the failure is sent to the producer. The commands may write only Git-ignored paths such as build directories: a command that changes or creates any other file also rolls the candidate back.");
   } else {
     lines.push("You may not modify the repository in this run: this is a read-only swarm. Register evidence through your typed role submission instead of editing files.");
   }
@@ -299,8 +299,11 @@ class SwarmSubagentExecutor {
       toolPolicy: contract.toolPolicy,
       // A swarm workspace transfers every path Git can carry: the swarm's apply,
       // not the workspace, decides each path through the policy enforcer. A
-      // shared-readonly member has no workspace and works in the parent tree.
+      // shared-readonly member has no workspace and works in the parent tree:
+      // in an editing run, that is the run worktree, which every workspace is
+      // also leased from.
       workspacePathPolicy: contract.workspacePolicy === "isolated-worktree" ? "unrestricted" : "protected",
+      ...(state.run.worktree?.root ? { worktree: state.run.worktree.root } : {}),
       mergePolicy: "none",
       metadata: {
         swarmRunId: runId,
