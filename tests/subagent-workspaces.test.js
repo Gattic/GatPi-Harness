@@ -400,5 +400,29 @@ setInterval(() => {}, 1000);
     assert.deepEqual(capture.changedPaths.map((entry) => entry.path), ["tracked.txt"], "a same-size rewrite in the baseline's second is captured");
   }
 
+  {
+    // A settled swarm run removes each finished workspace's checkout but keeps
+    // its lease, capture and patch; a workspace still leased is left alone.
+    const cwd = repo();
+    const manager = new SubagentWorkspaceManager({ cwd });
+    const finished = manager.acquire({ subagentId: "sub_finished", parentSessionId: "sess", task: "finished change" });
+    fs.writeFileSync(path.join(finished.cwd, "tracked.txt"), "finished change\n");
+    const capture = manager.capture(finished, { status: "succeeded" });
+    const active = manager.acquire({ subagentId: "sub_active", parentSessionId: "sess", task: "still running" });
+    assert.equal(manager.removeTree("sub_active").removed, false, "an active lease keeps its tree");
+    assert.ok(fs.existsSync(active.cwd));
+    assert.equal(manager.removeTree("sub_never_created").removed, false);
+    const removed = manager.removeTree("sub_finished");
+    assert.deepEqual(removed, { removed: true, workspaceDir: finished.workspaceDir });
+    assert.equal(fs.existsSync(finished.cwd), false, "the checkout is gone");
+    assert.equal(fs.readFileSync(capture.patchFile).length, capture.patchBytes, "the patch stays");
+    assert.equal(manager.readCapture(finished.workspaceDir).patchHash, capture.patchHash, "the capture stays");
+    assert.equal(manager.readLease(finished.workspaceDir).state, "tree-removed");
+    assert.equal(manager.removeTree("sub_finished").removed, false, "removing again is a no-op");
+    const worktrees = git(cwd, ["worktree", "list", "--porcelain"]).split("\n").filter((line) => line.startsWith("worktree ")).map((line) => fs.realpathSync(line.slice("worktree ".length)));
+    assert.deepEqual(worktrees, [fs.realpathSync(cwd), fs.realpathSync(active.cwd)], "git keeps no entry for the removed checkout");
+    manager.release(active, { remove: true });
+  }
+
   console.log("subagent workspace tests passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

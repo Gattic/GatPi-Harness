@@ -176,7 +176,14 @@ function makeMutationService(cwd, options = {}) {
     patchService: options.patchService || fakePatchService(),
     postApplyTests: options.postApplyTests || fakePostApplyTests(),
     createWorktree: options.createWorktree || null,
+    workspaces: options.workspaces || null,
   });
+}
+
+/** The workspace manager's tree removal, recording which workspaces a settled run removes. */
+function fakeWorkspaces() {
+  const removed = [];
+  return { removed, removeTree: (subagentId) => { removed.push(subagentId); return { removed: true }; } };
 }
 
 function candidateOf(service, runId) {
@@ -243,7 +250,8 @@ function candidateOf(service, runId) {
   const builder = fakeCandidateBuilder({ root: happyCwd });
   const patches = fakePatchService();
   const tests = fakePostApplyTests();
-  const happy = makeMutationService(happyCwd, { builder, patchService: patches, postApplyTests: tests }).service;
+  const happyWorkspaces = fakeWorkspaces();
+  const happy = makeMutationService(happyCwd, { builder, patchService: patches, postApplyTests: tests, workspaces: happyWorkspaces }).service;
   const created = happy.create(mutationInput(), { defer: true });
   const runId = created.runId;
   assert.equal(created.run.mutation, "isolated");
@@ -278,6 +286,8 @@ function candidateOf(service, runId) {
   assert.equal(receipt.verificationId, verification.verificationId);
   assert.deepEqual(receipt.tests.map((test) => [test.command, test.status]), [["npm run build", "passed"], ["npm test", "passed"]]);
   assert.ok(receipt.tests.every((test) => test.outputTail === null), "a passing command keeps no output");
+  const happyAttempts = happy.projection(runId).attempts.map((attempt) => attempt.subagentId);
+  assert.deepEqual(happyWorkspaces.removed.sort(), [...happyAttempts, `candidate_${runId}`].sort(), "the settled run removes the tree of every member and candidate workspace");
   console.log("mutation happy path passed");
 
   // ---- A run without a worktree cannot build or apply a candidate -------------
@@ -600,7 +610,8 @@ function candidateOf(service, runId) {
     return { status: "interrupted", tests: [{ command: commands[0], status: "interrupted", exitCode: null, timedOut: false, durationMs: 1, outputTail: "", error: "stopped by the run" }] };
   };
   const cancelPatches = fakePatchService();
-  const cancelled = makeMutationService(cancelCwd, { patchService: cancelPatches, postApplyTests: blockingTests }).service;
+  const cancelWorkspaces = fakeWorkspaces();
+  const cancelled = makeMutationService(cancelCwd, { patchService: cancelPatches, postApplyTests: blockingTests, workspaces: cancelWorkspaces }).service;
   const cancelRun = cancelled.create(mutationInput(), { defer: true });
   const cancelDrive = cancelled.drive(cancelRun.runId);
   await started;
@@ -611,6 +622,7 @@ function candidateOf(service, runId) {
   assert.equal(cancelProjection.applied, false);
   assert.equal(cancelProjection.applyReceipt.outcome, "interrupted");
   assert.equal(cancelProjection.applyReceipt.tests[0].status, "interrupted");
+  assert.equal(cancelWorkspaces.removed.length, 3, "a cancelled run removes its workspace trees too");
   console.log("mutation apply controls passed");
 
   // ---- The policy enforcer decides every candidate write and test command ----

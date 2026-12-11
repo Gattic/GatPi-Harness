@@ -146,7 +146,10 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     apply stale and the run's builds never touch its build directories. Uncommitted session
     changes are not in the run worktree; the `/swarm` reply counts them. The applied result stays
     uncommitted on the run branch; committing, merging and removing the worktree are operator
-    actions. A run journaled before runs owned a worktree cannot build or apply a candidate and
+    actions. Once a run settles (including a cancel), the runtime removes the checkout of every
+    member and candidate workspace it leased and keeps each workspace's lease, `capture.json`
+    and patch, so a settled run holds no trees but stays diagnosable; a workspace still leased
+    is left alone, and the run worktree stays. A run journaled before runs owned a worktree cannot build or apply a candidate and
     blocks with `SWARM_RUN_WORKTREE_MISSING`. There is no `mutation` or `apply` subcommand. A readonly run's members cannot
     change files, so the lead submits a bounded `roadmapPlan` and the worker checks it against the
     repository and turns it into file-level change steps (`task_refine`). Neither readonly task

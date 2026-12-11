@@ -73,6 +73,7 @@ class SwarmAdapter {
       resolveAttempt: (args) => this.executor.resolveAttempt(args),
       candidateBuilder: this.candidateBuilder,
       patchServiceFor: this.patchServiceFor,
+      workspaces: subagents.workspaceManager || null,
       postApplyTests: this.postApplyTests,
       providerProbe: ({ runId, model }) => {
         const baseUrl = modelEndpoint(this.contexts.get(runId)?.launchContext, model);

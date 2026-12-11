@@ -202,6 +202,7 @@ class SubagentWorkspaceManager {
     this.maxPatchBytes = maxPatchBytes;
     this.maxChangedPaths = maxChangedPaths;
   }
+  workspaceDir(subagentId) { return path.join(this.rootDir, String(subagentId).replace(/[^A-Za-z0-9_.-]/g, "_")); }
   leaseFile(workspaceDir) { return path.join(workspaceDir, "lease.json"); }
   readLease(workspaceDir) { try { return readPrivateJson(this.leaseFile(workspaceDir)); } catch { return null; } }
   readCapture(workspaceDir) {
@@ -223,7 +224,7 @@ class SubagentWorkspaceManager {
     const taskHash = sha256(String(task || ""));
     const conflict = this.activeLeases().find((lease) => lease.parentRoot === root && lease.parentSessionId === parentSessionId && lease.taskHash === taskHash);
     if (conflict && !(allowParallelWorkspace && Number.isInteger(mergeOrder))) { const error = new Error(`mutable workspace lease already active for this parent task: ${conflict.subagentId}`); error.code = "SUBAGENT_WORKSPACE_LEASE_CONFLICT"; throw error; }
-    const workspaceDir = path.join(this.rootDir, String(subagentId).replace(/[^A-Za-z0-9_.-]/g, "_"));
+    const workspaceDir = this.workspaceDir(subagentId);
     const treeDir = path.join(workspaceDir, "tree");
     if (fs.existsSync(workspaceDir)) { const error = new Error(`workspace already exists: ${workspaceDir}`); error.code = "SUBAGENT_WORKSPACE_EXISTS"; throw error; }
     ensurePrivateDir(workspaceDir);
@@ -428,6 +429,22 @@ class SubagentWorkspaceManager {
     fs.rmSync(lease.workspaceDir, { recursive: true, force: true });
     try { git(lease.parentRoot, ["worktree", "prune"]); } catch {}
     return { removed: true, workspaceDir: lease.workspaceDir };
+  }
+  /**
+   * Remove a finished workspace's checkout but keep its lease, capture and
+   * patch, so a settled swarm run holds no trees and stays diagnosable. A
+   * workspace still leased, or never created, is left alone.
+   */
+  removeTree(subagentId) {
+    const workspaceDir = this.workspaceDir(subagentId);
+    const lease = this.readLease(workspaceDir);
+    if (!lease || lease.state === "active" || lease.state === "tree-removed") return { removed: false, workspaceDir };
+    if (fs.existsSync(lease.cwd)) {
+      try { git(lease.parentRoot, ["worktree", "remove", "--force", lease.cwd]); } catch { fs.rmSync(lease.cwd, { recursive: true, force: true }); }
+    }
+    try { git(lease.parentRoot, ["worktree", "prune"]); } catch {}
+    writePrivateJson(this.leaseFile(workspaceDir), { ...lease, state: "tree-removed", treeRemovedAt: nowIso() });
+    return { removed: true, workspaceDir };
   }
 }
 

@@ -31,6 +31,9 @@
 - `/swarm <task>` and `/swarm readonly <task>` probe each member's model
   endpoint first and refuse to create a run when one is unreachable, naming the
   endpoint and the `PI_ROLE_MODEL_*` variable to change.
+- A settled or cancelled swarm run now removes the checkouts of the member and
+  candidate workspaces it leased, keeping each workspace's lease, capture and
+  patch for diagnosis. Workspaces of earlier runs are not touched.
 - A swarm verifier's failed verdict that finds the plan itself wrong now goes
   back to the lead instead of the coder. Every verifier finding names a
   `scope`, `plan` or `implementation`, which the child and the parent both

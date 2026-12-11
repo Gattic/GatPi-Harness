@@ -150,6 +150,7 @@ class SwarmService {
     postApplyTests = null,
     providerProbe = null,
     createWorktree = createRunWorktree,
+    workspaces = null,
     env = process.env,
   } = {}) {
     this.cwd = cwd;
@@ -173,6 +174,8 @@ class SwarmService {
     // (root) => the verified patch service bound to one run's worktree.
     this.patchServiceFor = patchServiceFor;
     this.createWorktree = createWorktree;
+    // The workspace manager whose member and candidate trees a settled run removes.
+    this.workspaces = workspaces;
     this.postApplyTests = postApplyTests;
     // ({ runId, model }) => Promise<{ reachable, detail }>; without one, a run
     // blocked on its provider is re-admitted once its backoff has passed.
@@ -1587,6 +1590,7 @@ class SwarmService {
       idempotencyKey: `${runId}:settled`,
     });
     journal.writeSnapshot();
+    this.removeWorkspaceTrees(runId, journal);
     this.emit(runId);
     return journal.state();
   }
@@ -1612,8 +1616,31 @@ class SwarmService {
       idempotencyKey: `${runId}:settled:${state.seq}`,
     });
     journal.writeSnapshot();
+    this.removeWorkspaceTrees(runId, journal);
     this.emit(runId);
     return journal.state();
+  }
+
+  /**
+   * A settled run needs none of its workspace checkouts: remove the tree of
+   * every member and candidate workspace it leased, keeping each lease, capture
+   * and patch for diagnosis. The run worktree holds the result and stays. A
+   * removal that fails leaves that tree in place; it never changes the run.
+   */
+  removeWorkspaceTrees(runId, journal) {
+    if (!this.workspaces) return { removed: 0, failed: [] };
+    const subagentIds = new Set(Object.values(journal.state().attempts).map((attempt) => attempt.subagentId).filter(Boolean));
+    for (const event of journal.readEvents().events) if (event.type === "candidate.built" && event.payload.subagentId) subagentIds.add(event.payload.subagentId);
+    const result = { removed: 0, failed: [] };
+    for (const subagentId of subagentIds) {
+      try {
+        if (this.workspaces.removeTree(subagentId).removed) result.removed += 1;
+      } catch (error) {
+        result.failed.push({ subagentId, error: String(error?.message || error).slice(0, 200) });
+      }
+    }
+    this.emit(runId, { kind: "workspaces.removed", ...result });
+    return result;
   }
 
   /** Record new watchdog findings, deduplicated by state and epoch. */

@@ -102,7 +102,7 @@ function swarmConfig(overrides = {}) {
   return { enabled: true, limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) }, ...overrides, limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) } };
 }
 
-function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}, roadmap = null, clock = () => Date.now(), executor = null, candidateBuilder = null, patchService = null, postApplyTests = null, providerProbe = null, createWorktree = null } = {}) {
+function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}, roadmap = null, clock = () => Date.now(), executor = null, candidateBuilder = null, patchService = null, postApplyTests = null, providerProbe = null, createWorktree = null, workspaces = null } = {}) {
   const stub = roadmap || roadmapStub();
   const service = new SwarmService({
     cwd,
@@ -121,6 +121,7 @@ function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}
     // Unless a test creates real run worktrees, an editing run's worktree is
     // the fixture directory itself.
     createWorktree: createWorktree || (() => ({ root: cwd, branch: "swarm/fixture", baseRevision: "0".repeat(40), uncommittedPaths: 0 })),
+    workspaces,
   });
   return { service, executor: service.executor, roadmap: stub };
 }

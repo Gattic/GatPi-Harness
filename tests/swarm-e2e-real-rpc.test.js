@@ -241,6 +241,21 @@ function assertApplied(projection, repo, subagents, stub) {
   assert.match(git(run.worktree.root, ["status", "--porcelain"]), /lib\/version\.js/, "the applied change stays uncommitted for review");
   assert.equal(git(repo, ["status", "--porcelain"]), "", "the session checkout is unchanged");
   assert.match(fs.readFileSync(path.join(repo, "lib", "version.js"), "utf8"), /0\.1\.0/);
+  assertWorkspaceTreesRemoved(repo, run);
+}
+
+/** A settled run leaves no workspace checkout, only each workspace's records. */
+function assertWorkspaceTreesRemoved(repo, run) {
+  const root = path.join(repo, ".pi", "subagents", "workspaces");
+  const workspaces = fs.readdirSync(root);
+  assert.ok(workspaces.length >= 3, "the run leased member and candidate workspaces");
+  for (const name of workspaces) {
+    assert.equal(fs.existsSync(path.join(root, name, "tree")), false, `workspace ${name} keeps no checkout`);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, name, "lease.json"), "utf8")).state, "tree-removed");
+    assert.ok(fs.existsSync(path.join(root, name, "capture.json")) && fs.existsSync(path.join(root, name, "changes.patch")), `workspace ${name} keeps its capture and patch`);
+  }
+  const worktrees = git(repo, ["worktree", "list", "--porcelain"]).split("\n").filter((line) => line.startsWith("worktree ")).map((line) => line.slice("worktree ".length));
+  assert.deepEqual(worktrees, [repo, run.worktree.root], "git lists only the session checkout and the run worktree");
 }
 
 (async () => {
