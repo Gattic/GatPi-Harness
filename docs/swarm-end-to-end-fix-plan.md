@@ -346,11 +346,14 @@ Each fix has a deterministic regression test.
 
 ### D4
 
-The checkouts of the 19 swarm workspaces retained in Play2Train were removed through
-`SubagentWorkspaceManager.removeTree`, together with the 3 from the abandoned M7 run. Their
-lease, capture and patch records stay; they are KB-sized and include the `b7b0…` and `40d9…`
-candidate patches. Git's worktree list shrank by 22 entries. The 7 non-swarm subagent
-workspaces from July to September (5.05 GB) were kept pending the operator's decision.
+All 26 retained Play2Train workspace checkouts (19 from swarm runs, 7 ordinary subagent
+workspaces from July to September) were removed through `SubagentWorkspaceManager.removeTree`,
+together with the 3 from the abandoned M7 run. For the 7 older ones, the checkout's diff
+against its baseline was first confirmed byte-identical to its retained patch. Every
+workspace's lease, capture and patch stay: about 2 MB in total, including the `b7b0…` and
+`40d9…` candidate patches. `.pi/subagents/workspaces` went from 14 GB to 2 MB, and Git's
+worktree list from 66 to 37 entries, with no workspace entry left. The operator's own
+worktrees (`.codex-worktrees/*` and others) were not touched.
 
 ### Observations outside this plan (not fixed)
 
