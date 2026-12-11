@@ -115,6 +115,65 @@ function editingScripts() {
   };
 }
 
+/**
+ * The verifier fails the first candidate with a plan finding: the plan omits
+ * the changelog entry. The lead revises its plan, the coder adds the entry on
+ * top of its previous patch, and the verifier passes the second candidate.
+ * `seen` records what each revised attempt was told.
+ */
+function planVerdictScripts(seen) {
+  const scripts = editingScripts();
+  const text = (messages) => JSON.stringify(messages);
+  return {
+    researcher: ({ turn, attempt, messages }) => {
+      if (attempt === 1) return scripts.researcher({ turn });
+      if (turn > 0) return { text: "Submitted." };
+      seen.leadRevision = text(messages);
+      return submit({
+        summary: "Revised plan: the release also needs a CHANGELOG.md entry for 1.0.0, as the verifier found.",
+        findings: [{ id: "F2", statement: "the release check requires a changelog entry" }],
+        evidence: [{ kind: "inspection", source: "verifier finding", observation: "CHANGELOG.md has no 1.0.0 entry" }],
+        roadmapPlan: { title: "Release 1.0.0 with changelog", milestones: [{ title: "Bump the version", goals: ["lib/version.js exports VERSION 1.0.0", "test/version.test.js asserts 1.0.0", "CHANGELOG.md records 1.0.0"] }] },
+      });
+    },
+    coder: ({ turn, attempt, messages }) => {
+      if (attempt === 1) return scripts.coder({ turn });
+      if (turn === 0) {
+        seen.coderRevision = text(messages);
+        return { tool: "write", args: { path: "CHANGELOG.md", content: "## 1.0.0\n\n- Release 1.0.0.\n" } };
+      }
+      if (turn === 1) {
+        return submit({
+          summary: "Added the CHANGELOG.md entry for 1.0.0 that the revised plan requires, on top of the version bump.",
+          evidence: [{ kind: "edit", source: "CHANGELOG.md", observation: "records 1.0.0" }],
+          artifacts: [],
+          proposedPatch: null,
+          verification: { status: "passed", evidence: [{ kind: "edit", observation: "changelog entry added" }] },
+        });
+      }
+      return { text: "Submitted." };
+    },
+    "patch-reviewer": ({ turn, attempt }) => {
+      if (turn === 0) return { tool: "bash", args: { command: `test -f CHANGELOG.md && ${TEST_COMMAND}` } };
+      if (turn > 1) return { text: "Submitted." };
+      if (attempt === 1) {
+        return submit({
+          summary: "The candidate bumps the version, but the plan omits the changelog entry the release requires.",
+          findings: [{ scope: "plan", severity: "high", statement: "the plan has no goal for the CHANGELOG.md entry that a release requires" }],
+          evidence: [{ kind: "command", command: "test -f CHANGELOG.md", observation: "no CHANGELOG.md" }],
+          verification: { status: "failed", evidence: [{ kind: "command", command: "test -f CHANGELOG.md", observation: "failed" }], testCommands: [TEST_COMMAND] },
+        });
+      }
+      return submit({
+        summary: "The candidate bumps the version, records it in CHANGELOG.md and its test passes.",
+        findings: [],
+        evidence: [{ kind: "command", command: TEST_COMMAND, observation: "1 test passed" }],
+        verification: { status: "passed", evidence: [{ kind: "command", command: TEST_COMMAND, observation: "passed" }], testCommands: [TEST_COMMAND] },
+      });
+    },
+  };
+}
+
 // A child retries an unreachable endpoint once, 50 ms later, so an outage that
 // outlasts it reaches the run quickly.
 const PROVIDER_RETRY = { maxRetries: 1, baseDelayMs: 50, maxDelayMs: 50 };
@@ -214,6 +273,25 @@ function assertApplied(projection, repo, subagents, stub) {
       const roles = new Set(stub.requests.map((request) => request.role));
       assert.deepEqual([...roles].sort(), ["coder", "patch-reviewer", "researcher"], "each member ran through a real child against the model");
       assert.deepEqual(projection.attempts.map((attempt) => attempt.resultStatus), ["succeeded", "succeeded", "succeeded"], `no attempt failed or retried: ${JSON.stringify(failedChildren(subagents))}`);
+    });
+
+    // ---- A plan verdict goes to the lead; the coder implements the revised plan --
+    await scenario("plan verdict", async ({ repo, swarms, subagents, context }) => {
+      const seen = {};
+      stub.scripts = planVerdictScripts(seen);
+      try {
+        const created = await swarms.createEditingRun("Release version 1.0.0", context);
+        const projection = await driveToSettlement(swarms, created.runId, context);
+        assertApplied(projection, repo, subagents, stub);
+        assert.equal(fs.readFileSync(path.join(projection.run.worktree.root, "CHANGELOG.md"), "utf8"), "## 1.0.0\n\n- Release 1.0.0.\n", "the revised plan's change was applied");
+        assert.deepEqual(projection.tasks.map((task) => [task.taskId, task.revision]), [["task_plan", 2], ["task_code", 2], ["task_verify", 2]]);
+        assert.match(seen.leadRevision, /The plan cannot be implemented as written[\s\S]*Finding \(plan, high\): the plan has no goal for the CHANGELOG\.md entry/, "the lead receives the verifier's plan finding");
+        assert.match(seen.leadRevision, /Your previous plan for this task[\s\S]*Plan: Release 1\.0\.0/, "the lead revises its previous plan");
+        assert.match(seen.coderRevision, /@lead revised the plan \(task_plan revision 2\)/, "the coder is told the plan changed");
+        assert.match(seen.coderRevision, /CHANGELOG\.md records 1\.0\.0/, "the coder receives the revised plan");
+      } finally {
+        stub.scripts = editingScripts();
+      }
     });
 
     // ---- A dropped stream is absorbed inside the attempt ------------------------

@@ -45,6 +45,22 @@ function mutationInput(overrides = {}) {
   };
 }
 
+/** An editing run whose lead plans before the coder implements and the reviewer verifies. */
+function plannedMutationInput() {
+  return mutationInput({
+    members: [
+      { handle: "lead", roleId: "researcher", brief: "Plan the change" },
+      { handle: "coder", roleId: "coder", brief: "Implement the plan" },
+      { handle: "reviewer", roleId: "patch-reviewer", brief: "Verify against the plan" },
+    ],
+    tasks: [
+      { taskId: "task_plan", ownerHandle: "lead", scope: "Plan the change", acceptanceCriteria: ["Plan registered"], expectedArtifacts: ["evidence_packet"] },
+      { taskId: "task_code", ownerHandle: "coder", scope: "Implement the plan", acceptanceCriteria: ["Patch captured"], expectedArtifacts: ["proposed_patch"], dependencies: ["task_plan"] },
+      { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify against the plan", acceptanceCriteria: ["Candidate passes checks"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_plan", "task_code"] },
+    ],
+  });
+}
+
 function patchFor(task, { path = "src/owned.js", patchHash = CANDIDATE_PATCH, base = BASE, parentRevision = REV, afterHash = "d".repeat(64) } = {}) {
   return {
     artifactId: `artifact_${task.taskId}_r${task.revision}_patch`,
@@ -288,18 +304,7 @@ function candidateOf(service, runId) {
     if (task.taskId === "task_plan") return { resultStatus: "succeeded", disposition: "completed", artifacts: [{ artifactId: `artifact_${attempt.attemptId}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: "Plan for the module refactor", roadmapPlan } }] };
     return plannedHandler(context);
   };
-  const plannedRun = plannedService.create(mutationInput({
-    members: [
-      { handle: "lead", roleId: "researcher", brief: "Plan the change" },
-      { handle: "coder", roleId: "coder", brief: "Implement the plan" },
-      { handle: "reviewer", roleId: "patch-reviewer", brief: "Verify against the plan" },
-    ],
-    tasks: [
-      { taskId: "task_plan", ownerHandle: "lead", scope: "Plan the change", acceptanceCriteria: ["Plan registered"], expectedArtifacts: ["evidence_packet"] },
-      { taskId: "task_code", ownerHandle: "coder", scope: "Implement the plan", acceptanceCriteria: ["Patch captured"], expectedArtifacts: ["proposed_patch"], dependencies: ["task_plan"] },
-      { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify against the plan", acceptanceCriteria: ["Candidate passes checks"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_plan", "task_code"] },
-    ],
-  }), { defer: true });
+  const plannedRun = plannedService.create(plannedMutationInput(), { defer: true });
   await plannedService.drive(plannedRun.runId);
   assert.equal(plannedService.projection(plannedRun.runId).run.state, "succeeded");
   assert.deepEqual(seenInputs.task_plan, []);
@@ -390,6 +395,62 @@ function candidateOf(service, runId) {
   assert.match(coderInboxes[1][0].body, /Summary: The candidate does not build\.[\s\S]*Finding \(high\): src\/owned\.js calls a helper that no longer exists[\s\S]*Check: build failed/);
   assert.equal(looped.tasks.find((task) => task.taskId === "task_code").correctionRounds, 1);
   console.log("mutation correction loop passed");
+
+  // ---- A plan finding goes to the lead, whose revised plan the coder implements --
+  const planVerdictRun = async (name, { failingVerdicts }) => {
+    const cwd = tmpFixture(`pi-swarm-m5-${name}-`);
+    const builder = fakeCandidateBuilder({ root: cwd });
+    const service = makeMutationService(cwd, { builder }).service;
+    const seen = { task_plan: [], task_code: [], task_verify: [] };
+    service.executor.executeAttempt = (context) => {
+      const { task, packet, attempt } = context;
+      context.onLaunched({ subagentId: `sub_${attempt.attemptId}` });
+      seen[task.taskId].push({ revision: task.revision, inputs: packet.inputs.map((input) => input.roadmapPlan?.title || null), posts: packet.posts.map((post) => ({ kind: post.kind, authorHandle: post.authorHandle, body: post.body })) });
+      const round = seen[task.taskId].length;
+      if (task.taskId === "task_plan") {
+        return { resultStatus: "succeeded", disposition: "completed", artifacts: [{ artifactId: `artifact_${attempt.attemptId}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: `Plan revision ${round}`, roadmapPlan: { title: `Plan v${round}`, milestones: [{ title: "Change", goals: [`Implement plan v${round}`] }] } } }] };
+      }
+      if (task.taskId === "task_code") return { resultStatus: "succeeded", disposition: "completed", artifacts: [patchFor(task)] };
+      if (round <= failingVerdicts) {
+        return {
+          resultStatus: "succeeded",
+          disposition: "completed",
+          artifacts: [{ artifactId: `artifact_${attempt.attemptId}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: "The plan cannot pass the release check.", findings: [{ scope: "plan", severity: "high", statement: "the plan omits the changelog entry the release check requires" }, { scope: "implementation", statement: "src/owned.js lacks a header comment" }] } }],
+          verification: { outcome: "failed", checks: ["release check failed"], testCommands: TEST_COMMANDS },
+        };
+      }
+      return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: ["release check passed"], testCommands: TEST_COMMANDS } };
+    };
+    const run = service.create(plannedMutationInput(), { defer: true });
+    await service.drive(run.runId);
+    return { projection: service.projection(run.runId), seen, builder };
+  };
+
+  const planRound = await planVerdictRun("plan-round", { failingVerdicts: 1 });
+  assert.equal(planRound.projection.run.state, "succeeded");
+  assert.equal(planRound.projection.run.terminalReason, "applied-and-tested");
+  assert.deepEqual(planRound.seen.task_plan.map((entry) => entry.revision), [1, 2], "the plan verdict returns to the lead");
+  const leadCorrection = planRound.seen.task_plan[1].posts;
+  assert.equal(leadCorrection.length, 1);
+  assert.equal(leadCorrection[0].kind, "correction_request");
+  assert.equal(leadCorrection[0].authorHandle, "reviewer");
+  assert.match(leadCorrection[0].body, /The plan cannot be implemented as written[\s\S]*Finding \(plan, high\): the plan omits the changelog entry[\s\S]*Finding \(implementation\): src\/owned\.js lacks a header comment/);
+  assert.deepEqual(planRound.seen.task_code.map((entry) => [entry.revision, entry.inputs]), [[1, ["Plan v1"]], [2, ["Plan v2"]]], "the coder implements the revised plan only once the lead revised it");
+  const coderCorrection = planRound.seen.task_code[1].posts;
+  assert.equal(coderCorrection.length, 1);
+  assert.equal(coderCorrection[0].kind, "correction_request");
+  assert.match(coderCorrection[0].body, /@lead revised the plan \(task_plan revision 2\)[\s\S]*Finding \(implementation\): src\/owned\.js lacks a header comment/, "the coder sees why the plan changed, including the implementation findings");
+  assert.deepEqual(planRound.seen.task_verify.map((entry) => entry.inputs), [["Plan v1"], ["Plan v2"]], "the verifier checks the new candidate against the revised plan");
+  assert.equal(planRound.builder.calls.length, 2, "no candidate is built from the patch of the superseded plan");
+  console.log("mutation plan verdict round passed");
+
+  const planBound = await planVerdictRun("plan-bound", { failingVerdicts: Infinity });
+  assert.equal(planBound.projection.run.state, "failed");
+  assert.equal(planBound.projection.run.terminalReason, "verification-failed", "plan rounds are bounded by maxAutoCorrections");
+  assert.equal(planBound.seen.task_plan.length, 4, "the default three automatic corrections return the plan verdict to the lead");
+  assert.equal(planBound.seen.task_code.length, 4);
+  assert.equal(planBound.seen.task_verify.length, 4);
+  console.log("mutation plan verdict bound passed");
 
   // ---- A pass from a workspace that no longer holds the candidate is not a pass
   const divergedCwd = tmpFixture("pi-swarm-m3-diverged-");

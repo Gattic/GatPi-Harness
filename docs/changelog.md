@@ -31,6 +31,15 @@
 - `/swarm <task>` and `/swarm readonly <task>` probe each member's model
   endpoint first and refuse to create a run when one is unreachable, naming the
   endpoint and the `PI_ROLE_MODEL_*` variable to change.
+- A swarm verifier's failed verdict that finds the plan itself wrong now goes
+  back to the lead instead of the coder. Every verifier finding names a
+  `scope`, `plan` or `implementation`, which the child and the parent both
+  require. A plan finding revises `task_plan` with the verdict; the lead sees
+  its previous plan and submits a revised one, and the coder then implements
+  the revised plan from its previous patch, told why the plan changed. Plan
+  rounds count toward `maxAutoCorrections`, so an infeasible plan ends at
+  `verification-failed` instead of spending every round on coder fixes that
+  cannot pass.
 - An editing `/swarm <task>` run now owns a Git worktree,
   `.worktrees/swarm-<id>` on branch `swarm/<slug>-<id>` from the session
   checkout's HEAD. Its members work from it, and the run applies and tests its

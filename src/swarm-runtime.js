@@ -99,6 +99,11 @@ function runRoot(state) {
   return root;
 }
 
+/** Correction rounds of one task that the runtime or a member requested, not an operator. */
+function automaticCorrectionRounds(state, taskId) {
+  return state.posts.filter((post) => post.kind === "correction_request" && post.taskId === taskId && post.authorKind !== "operator").length;
+}
+
 function boundedNote(limits, lines, withheld) {
   const note = sanitizePostText(lines.join("\n"));
   const bounded = note.length > limits.maxPostChars ? `${note.slice(0, limits.maxPostChars - 1)}…` : note;
@@ -872,47 +877,109 @@ class SwarmService {
     });
   }
 
-  /** Return the verifier's failed verdict on the current candidate to its producers. */
+  /**
+   * Return the verifier's failed verdict on the current candidate. A verdict
+   * with a plan finding goes to the plan's author, whose revised plan the
+   * producers then implement (`reviseStaleProducers`); any other failed verdict
+   * goes to the producers.
+   */
   returnFailedVerdict(runId, verifierAttempt, journal) {
     const state = journal.state();
     if (!state.candidate || state.candidate.invalidatedSeq) return [];
-    const note = this.verdictNote(state, verifierAttempt, state.candidate);
-    return this.returnToProducers(runId, journal, { actor: { kind: "member", id: verifierAttempt.memberId }, note });
+    const actor = { kind: "member", id: verifierAttempt.memberId };
+    const planTaskIds = this.planTaskIds(state);
+    const planFinding = (this.verdictPacket(state, verifierAttempt)?.payload?.findings || []).some((finding) => finding?.scope === "plan");
+    if (planFinding && planTaskIds.length) {
+      const note = this.verdictNote(state, verifierAttempt, state.candidate, "The plan cannot be implemented as written: revise it to resolve every plan finding below. The producers then implement your revised plan.");
+      return this.returnCorrections(runId, journal, { actor, note, taskIds: planTaskIds, boundTaskIds: [...planTaskIds, ...this.candidateProducerTaskIds(state)] });
+    }
+    const note = this.verdictNote(state, verifierAttempt, state.candidate, "Fix every point below; your workspace starts from your previous patch.");
+    return this.returnToProducers(runId, journal, { actor, note });
   }
 
   /**
    * Send a failure of the current candidate back to the producers whose patches
    * it integrates. Each producer task is revised with the note posted to its
    * owner as a correction request, and the owner's next attempt starts from its
-   * own previous patch. The automatic rounds are bounded per task, counting every
-   * correction the runtime or a member requested; past the bound the run settles
-   * on the failure.
+   * own previous patch.
    */
   returnToProducers(runId, journal, { actor, note }) {
+    const taskIds = this.candidateProducerTaskIds(journal.state());
+    return this.returnCorrections(runId, journal, { actor, note, taskIds, boundTaskIds: taskIds });
+  }
+
+  /**
+   * Revise each task with the note posted to its owner as a correction request.
+   * The automatic rounds are bounded per task, counting every correction the
+   * runtime or a member requested; once any bounded task reached the bound the
+   * run settles on the failure instead.
+   */
+  returnCorrections(runId, journal, { actor, note, taskIds, boundTaskIds }) {
     const state = journal.state();
-    const candidate = state.candidate;
-    if (!candidate || candidate.invalidatedSeq) return [];
+    if (!state.candidate || state.candidate.invalidatedSeq || !taskIds.length) return [];
     const limit = Number(state.run.limits?.maxAutoCorrections || 0);
-    const taskIds = [...new Set((candidate.artifactIds || []).map((artifactId) => state.artifacts[artifactId]?.taskId).filter(Boolean))];
-    const automaticRounds = (taskId) => state.posts.filter((post) => post.kind === "correction_request" && post.taskId === taskId && post.authorKind !== "operator").length;
-    if (!taskIds.length || taskIds.some((taskId) => automaticRounds(taskId) >= limit)) return [];
+    if (boundTaskIds.some((taskId) => automaticCorrectionRounds(state, taskId) >= limit)) return [];
     return taskIds.map((taskId) => this.requestCorrection({ runId, taskId, note, actor }).taskId);
   }
 
+  /** The producer tasks whose patches the current candidate integrates. */
+  candidateProducerTaskIds(state) {
+    return [...new Set((state.candidate?.artifactIds || []).map((artifactId) => state.artifacts[artifactId]?.taskId).filter(Boolean))];
+  }
+
+  /** The prerequisites of producer tasks that are not producer tasks: the plan the producers implement. */
+  planTaskIds(state) {
+    const producers = this.mutationTasks(state);
+    const producerIds = new Set(producers.map((task) => task.taskId));
+    return [...new Set(producers.flatMap((task) => task.dependencies || []))].filter((taskId) => state.tasks[taskId] && !producerIds.has(taskId));
+  }
+
+  /**
+   * Revise every settled producer task that settled before one of its
+   * prerequisites was revised: its patch implements a superseded plan. The note
+   * carries the correction that revised the prerequisite. The producer's next
+   * attempt starts from its previous patch and receives the revised plan as
+   * input; no candidate is built from a stale patch meanwhile (`buildCandidate`).
+   */
+  reviseStaleProducers(runId, journal) {
+    const state = journal.state();
+    const revised = [];
+    for (const task of this.mutationTasks(state)) {
+      if (task.status !== "settled") continue;
+      const prerequisite = (task.dependencies || []).map((taskId) => state.tasks[taskId]).find((dependency) => dependency?.status === "settled" && dependency.revisedSeq && dependency.revisedSeq > task.settledSeq);
+      if (!prerequisite) continue;
+      const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
+      const handle = state.members[prerequisite.ownerMemberId]?.handle || prerequisite.ownerMemberId;
+      const correction = state.posts.filter((post) => post.kind === "correction_request" && post.taskId === prerequisite.taskId).at(-1);
+      const reason = correction ? journal.readContent(correction.contentRef)?.body : null;
+      const lines = [`@${handle} revised the plan (${prerequisite.taskId} revision ${prerequisite.revision}). Implement the revised plan, delivered as your input; your workspace starts from your previous patch.`];
+      if (reason) lines.push(`The plan was revised for this correction:\n${reason}`);
+      const note = boundedNote(limits, lines, lines[0]);
+      revised.push(this.requestCorrection({ runId, taskId: task.taskId, note, actor: { kind: "system", id: "swarm-runtime" } }).taskId);
+    }
+    return revised;
+  }
+
+  /** The evidence packet the verifier submitted with its verdict. */
+  verdictPacket(state, verifierAttempt) {
+    return Object.values(state.artifacts).find((artifact) => artifact.producerAttemptId === verifierAttempt.attemptId && artifact.type === "evidence_packet") || null;
+  }
+
   /** The verifier's own summary, findings and checks, bounded to one post. */
-  verdictNote(state, verifierAttempt, candidate) {
+  verdictNote(state, verifierAttempt, candidate, instruction) {
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
     const handle = state.members[verifierAttempt.memberId]?.handle || "verifier";
-    const packet = Object.values(state.artifacts).find((artifact) => artifact.producerAttemptId === verifierAttempt.attemptId && artifact.type === "evidence_packet");
+    const packet = this.verdictPacket(state, verifierAttempt);
     const receipt = state.artifacts[`artifact_${verifierAttempt.attemptId}_verification`];
-    const lines = [`@${handle} failed candidate ${candidate.digest.slice(0, 16)}. Fix every point below; your workspace starts from your previous patch.`];
+    const lines = [`@${handle} failed candidate ${candidate.digest.slice(0, 16)}. ${instruction}`];
     if (packet?.payload?.summary) lines.push(`Summary: ${packet.payload.summary}`);
     for (const finding of packet?.payload?.findings || []) {
       const text = typeof finding === "string" ? finding : finding?.statement || finding?.observation || finding?.detail || JSON.stringify(finding);
-      lines.push(`- Finding${finding?.severity ? ` (${finding.severity})` : ""}: ${text}`);
+      const labels = [finding?.scope, finding?.severity].filter(Boolean).join(", ");
+      lines.push(`- Finding${labels ? ` (${labels})` : ""}: ${text}`);
     }
     for (const check of receipt?.payload?.checks || []) lines.push(`- Check: ${typeof check === "string" ? check : JSON.stringify(check)}`);
-    return boundedNote(limits, lines, `@${handle} failed candidate ${candidate.digest.slice(0, 16)}; its findings matched a credential pattern and were withheld. Re-check your patch against the plan and the repository's checks.`);
+    return boundedNote(limits, lines, `@${handle} failed candidate ${candidate.digest.slice(0, 16)}; its findings matched a credential pattern and were withheld. Re-check the plan and the patch against the run task and the repository's checks.`);
   }
 
   /** The post-apply test that failed in the run worktree, bounded to one post. */
@@ -1133,6 +1200,8 @@ class SwarmService {
     const tasks = this.mutationTasks(state);
     if (!tasks.length) throw runtimeError("SWARM_CANDIDATE_NO_PRODUCERS", "the mutation run declares no producer task");
     if (tasks.some((task) => task.status !== "settled")) return null;
+    // While a plan is being revised, the settled patches implement the old one.
+    if (tasks.some((task) => (task.dependencies || []).some((taskId) => state.tasks[taskId]?.status !== "settled"))) return null;
     const patches = tasks.map((task) => {
       const patch = this.currentPatchFor(state, task);
       if (!patch) throw runtimeError("SWARM_CANDIDATE_PATCH_MISSING", `mutation task ${task.taskId} settled without a current proposed patch`);
@@ -1385,6 +1454,7 @@ class SwarmService {
         if (application.outcome === "blocked") return { terminal: false, blocked: true, reason: "run-blocked", code: "SWARM_APPLY_POLICY_DENIED", state: journal.state() };
         continue;
       }
+      if (state.run.mutation === "isolated" && this.reviseStaleProducers(runId, journal).length) continue;
       if (state.run.mutation === "isolated" && (!state.candidate || state.candidate.invalidatedSeq)) {
         try {
           const candidate = await this.buildCandidate(runId);

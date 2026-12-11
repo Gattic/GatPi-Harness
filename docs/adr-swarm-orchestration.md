@@ -185,10 +185,26 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
       invalidated, and the producer's next attempt starts from its own newest patch for the task
       (seeded into its new workspace, so the next patch is cumulative). The rebuilt candidate is
       verified again. Past the bound the run settles `failed` with `verification-failed`.
+    - A candidate verifier gives every finding a `scope`: `implementation` when the producers'
+      patch must change, `plan` when the plan they implement cannot be implemented as written or
+      would not achieve the run task. Its contract requires the scope (the child's validator and
+      the parent's both enforce it), so a finding without one is refused while the child can
+      still correct it. A failed verdict with a plan finding goes instead to the plan's author:
+      the prerequisites of the producer tasks that are not themselves producer tasks
+      (`task_plan`). That task is revised with the verdict as its `correction_request`, the
+      candidate is invalidated, and the lead's next attempt is shown its previous plan to revise.
+      While the plan is being revised no candidate is built. Once the revised plan settles, every
+      producer task that settled before it is revised by the runtime with a `correction_request`
+      that quotes the plan correction (so the producers also see the implementation findings);
+      the producer continues from its previous patch with the revised plan as input, and the new
+      candidate is verified, applied and tested as usual. A plan round counts once against the
+      plan task and once against each producer task, and is not started once any of them reached
+      `maxAutoCorrections`; the run then settles `failed` with `verification-failed`.
     A run journaled before a bound existed replays with that bound at zero, so its recorded
     outcomes never change. Operator corrections and re-admissions do not count against either
     bound; corrections the runtime returns for failed post-apply tests (decision 15) count
-    against `maxAutoCorrections` with the verifier's.
+    against `maxAutoCorrections` with the verifier's. An operator correction of the plan task
+    likewise revises the producers once the revised plan settles.
 15. **An editing run applies and tests its verified candidate.** The patch-reviewer's verdict
     names, in `verification.testCommands`, 1-16 shell commands that build the candidate and run
     its tests from the repository root, as it ran them in its workspace. A candidate verifier's
