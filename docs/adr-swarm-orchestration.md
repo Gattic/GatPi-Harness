@@ -312,8 +312,17 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 ## Open blockers and unrun gates
 
 - Harness lint passes via `npm run lint` (`scripts/check-lint.mjs`); no ESLint blocker remains.
-- Real-provider execution is intentionally unrun: provider-free fixtures plus an offline real-RPC
-  child exercise the executor without quota or network dependence.
+- The deterministic suite stays provider-free. `tests/swarm-e2e-real-rpc.test.js` runs the
+  editing template through real `pi --mode rpc` children against a scripted model server.
+  The live gate (fix plan M7, 2026-12-11) ran real runs on sparky0 through a real `pi` parent
+  loading this harness: a dead endpoint was refused at preflight; a scratch canary and the
+  Play2Train lighting canary reached `applied-and-tested` in their run worktrees with the
+  session checkout unchanged; and a client-side outage during the coder attempt blocked the
+  run, which the probe resumed. It is a documented operator procedure, not part of
+  `npm run check`.
+- An operator cannot take over a run whose parent process ended: `/swarm recover` and
+  `swarm_orchestrate reconcile` pass no takeover, so the run stays with its dead owner
+  (decision 10).
 - M6 opt-in remote placement remains deferred by design.
 
 ## Verification evidence

@@ -266,7 +266,8 @@ The live steps of M7 are a documented operator procedure. They are not part of
     approval after M7.
   - So do pushing, deleting branches and removing worktrees.
 - Rollback: revert the milestone commit.
-  - M4's journal schema bump keeps replaying old runs, so reverting M4 is safe once no
+  - M4 added an optional `worktree` field to `run.created` instead of bumping the journal
+    schema, so old journals replay with unchanged digests; reverting M4 is safe once no
     M4-era run is open.
   - M2 stops emitting quota blocks but keeps folding recorded ones, so old journals replay
     unchanged. The M2 replay test pins this.
@@ -281,3 +282,85 @@ The live steps of M7 are a documented operator procedure. They are not part of
 - Long post-apply tests (Play2Train `project-boundaries` ≈ 11 min) stay under the 1 h
   per-command bound. A from-scratch worktree build adds configure and compile time to M7
   step 4.
+
+## 8. Results (2026-12-11)
+
+Branch `fix/swarm-end-to-end`, one commit per milestone:
+
+| Milestone | Commit | Outcome |
+|---|---|---|
+| M0 plan | `e090a2b` | baseline green |
+| M1 run templates, real-RPC e2e | `3a63f2a` | e2e oracle; racy-git capture fixed |
+| M3 `**/.pi/*` exclude | `0efcea7` | Play2Train untracked 23 → 0 |
+| M2 outage blocks and resumes | `0ceae06` | preflight, in-attempt retry, block, probe, resume |
+| M4 per-run worktree | `6fa0646` | session checkout never written |
+| M5 plan-level verdicts | `73880a7` | plan finding → lead → coder, bounded |
+| M6 workspace retention | `d1339c1` | settled runs keep no checkouts |
+| M7 live fixes | `7a7d798`, `74753b2`, `6beb91d` | see below |
+
+Deterministic gates: `npm run check` passed 380 test files after M6 and again after the
+live fixes. `npm run check:static` exits 0. The e2e oracle passed every repeated run.
+
+### M7 live gate
+
+All runs used sparky0 (`DeepSeek-V4.1-Flash-1017`) through a real `pi --mode rpc` parent. The
+parent loaded this worktree's harness from a separate `PI_CODING_AGENT_DIR`, and `/swarm` was
+sent as an extension command. The driver and evidence are Git-ignored scratch under
+`.pi/m7-live/` in this worktree.
+
+1. **Preflight refusal: passed.** The dead endpoint was a local port with nothing listening;
+   sparky0 is shared and was not stopped. The run was refused at once, naming each member's
+   endpoint, `ECONNREFUSED` and the `PI_ROLE_MODEL_*` override. No run or worktree was created.
+2. **Scratch canary: passed.** Run `swarm_436398bb713dff79` reached `succeeded /
+   applied-and-tested` in its run worktree, and four verifier test commands passed post-apply.
+   The primary checkout's status was identical before and after, and 0 workspace checkouts
+   remained.
+3. **Outage recovery: passed.** The outage was client-side: the driver stopped a local TCP
+   proxy to sparky0 during the coder attempt. In run `swarm_4184f4b91c284a91`, the coder
+   attempt was classified `provider-unreachable` and not counted. The run blocked with
+   `recovery-provider-unavailable` 80 s later and stayed blocked while the proxy was down.
+   Once it was restored, `swarm-provider-probe` resumed the run, which reached
+   `applied-and-tested`.
+4. **Play2Train canary: passed.** This was the narrowed lighting task: `IblBakePolicy.h`,
+   `NormalizeIblPreset` and `LightingClamps.h`. Run `swarm_0aa61a4f331b7bfb` reached
+   `applied-and-tested` in `.worktrees/swarm-0aa61a4f331b7bfb`, with 10 paths left uncommitted
+   on its `swarm/` branch. The verifier's five post-apply commands all passed: configure, build
+   `GameEngine` and `Play2TrainLightingTests`, the lighting binary, CTest `Play2TrainLighting`
+   and `project-boundaries`, and the Python suite. The primary checkout's status was identical,
+   and 0 files in its `build/` were newer than the start marker.
+
+### Live findings fixed during M7
+
+Each fix has a deterministic regression test.
+
+- `7a7d798`: the `/swarm` reply counted Pi's own untracked `.pi/` session state as
+  uncommitted paths (330 in a clean repository).
+- `74753b2`: a response that ended before its finish reason (`Stream ended without
+  finish_reason`) was classified `provider-error`. The member then failed and was counted,
+  instead of continuing in its attempt and blocking the run. The e2e test gained an `ended
+  stream` scenario.
+- `6beb91d`: a verifier woken by a post before its task was ready yielded
+  `blocked_dependency` and was never scheduled again, so the run stalled with a ready task.
+  That first Play2Train run, `swarm_26a3a8abda47ac3d`, was abandoned. Its worktree and branch
+  remain; its workspace checkouts were removed with D4.
+
+### D4
+
+The checkouts of the 19 swarm workspaces retained in Play2Train were removed through
+`SubagentWorkspaceManager.removeTree`, together with the 3 from the abandoned M7 run. Their
+lease, capture and patch records stay; they are KB-sized and include the `b7b0…` and `40d9…`
+candidate patches. Git's worktree list shrank by 22 entries. The 7 non-swarm subagent
+workspaces from July to September (5.05 GB) were kept pending the operator's decision.
+
+### Observations outside this plan (not fixed)
+
+- Any post wakes its recipient for a task-less attempt, for example the lead's
+  `progress_summary` waking the coder and the verifier. This spends extra model calls, and
+  a verifier in such an attempt must still give a verdict. That verdict is bound to no
+  candidate and is ignored.
+- A launch batch's settlements are journaled together, so a member that finishes early
+  waits for the slowest member in its batch.
+- An invalidation that revises no producer (for example, an operator correction of only the
+  verifier task) rebuilds a candidate with the same digest. That reuses the
+  `candidate.built` idempotency key with a different payload. This was found under mutation
+  testing and not observed live.
