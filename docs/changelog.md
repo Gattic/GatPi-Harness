@@ -31,6 +31,11 @@
 - `/swarm <task>` and `/swarm readonly <task>` probe each member's model
   endpoint first and refuse to create a run when one is unreachable, naming the
   endpoint and the `PI_ROLE_MODEL_*` variable to change.
+- A swarm member that yielded `blocked_dependency` (typically the verifier,
+  woken by a teammate's post before there was a candidate to verify) now
+  resumes with its task once that task's prerequisites settle. Before, it
+  stayed blocked and the run stalled with a ready task and a built candidate;
+  found by the live Play2Train canary.
 - A model response that ends before its finish reason ("Stream ended without
   finish_reason", as when the connection to the provider closes mid-response)
   is now an unreachable provider: the member continues within its attempt and,

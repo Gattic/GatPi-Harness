@@ -84,6 +84,31 @@ assert.equal(handedOff.tasks.task_collect.status, "settled");
 const handoffWave = nextActivations(handedOff, { now: NOW, limits });
 assert.deepEqual(handoffWave.activations.map((entry) => [entry.memberId, entry.inputArtifactIds]), [["member_b", ["artifact_new"]]]);
 
+// A member that yielded blocked_dependency while woken by a post before its
+// task was ready resumes with that task once the prerequisite settles, and is
+// never woken again by posts alone while blocked.
+const yielded = [
+  ev(0, "post.accepted", { postId: "post_1", authorId: "member_a", authorKind: "member", recipientIds: ["member_b"], kind: "progress_summary", bodyChars: 10 }, SYSTEM),
+  ev(0, "attempt.reserved", { attemptId: "attempt_b0", memberId: "member_b", taskId: null, taskRevision: null, leaseEpoch: 1, wakeReason: "posts", deliveredSeqs: [] }, SYSTEM),
+  ev(0, "attempt.launched", { attemptId: "attempt_b0", subagentId: "sub_b0" }, SYSTEM),
+  ev(0, "attempt.settled", { attemptId: "attempt_b0", resultStatus: "succeeded", disposition: "blocked_dependency" }, SYSTEM),
+  ev(0, "post.accepted", { postId: "post_2", authorId: "member_a", authorKind: "member", recipientIds: ["member_b"], kind: "progress_summary", bodyChars: 10 }, SYSTEM),
+];
+const blockedOnCollect = stateFor([collectTask, reviewTask], yielded);
+assert.equal(blockedOnCollect.members.member_b.status, "blocked_dependency");
+const whileBlocked = nextActivations(blockedOnCollect, { now: NOW, limits: { ...limits, maxConcurrentAttempts: 2 } });
+assert.deepEqual(whileBlocked.activations.map((entry) => entry.memberId), ["member_a"], "a member blocked on a dependency is not woken by posts alone");
+assert.ok(whileBlocked.deferred.some((entry) => entry.memberId === "member_b" && entry.reason === "member-blocked_dependency"));
+const collectSettled = stateFor([collectTask, reviewTask], [
+  ...yielded,
+  ev(0, "attempt.reserved", { attemptId: "attempt_a1", memberId: "member_a", taskId: "task_collect", taskRevision: 1, leaseEpoch: 1 }, SYSTEM),
+  ev(0, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a" }, SYSTEM),
+  ev(0, "attempt.settled", { attemptId: "attempt_a1", resultStatus: "succeeded", disposition: "completed" }, SYSTEM),
+]);
+assert.equal(collectSettled.members.member_b.status, "blocked_dependency");
+const resumed = nextActivations(collectSettled, { now: NOW, limits });
+assert.deepEqual(resumed.activations.map((entry) => [entry.memberId, entry.taskId, entry.wakeReason]), [["member_b", "task_review", "task-and-posts"]], "the blocked member resumes with its now-ready task");
+
 // Concurrency admission admits exactly one attempt per step.
 assert.equal(firstWave.activations.length, 1);
 const twoIndependent = stateFor([collectTask, { ...reviewTask, dependencies: [] }]);

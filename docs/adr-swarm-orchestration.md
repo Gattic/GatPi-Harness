@@ -123,7 +123,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     `needs_input`. Its task stays open and the scheduler holds it (`awaiting-reply`) until a post
     arrives; the question wakes the asked member, whose `answer` wakes the asker with its task.
     A question nobody answers cannot stall the run: once nothing else can run, the asker resumes
-    with `wakeReason: "no-reply"`, and whatever it submits then settles its task. A dependent with no registered prerequisite evidence is
+    with `wakeReason: "no-reply"`, and whatever it submits then settles its task. A member woken
+    by a post before its task is ready may yield `blocked_dependency`; posts alone no longer wake
+    it, and the scheduler resumes it with its task once the task's prerequisites have settled. A dependent with no registered prerequisite evidence is
     told so explicitly. The published run view forwards each attempt's `inputArtifactIds`, and
     Fleet flags a dependent attempt that received none (`⚠ no prerequisite evidence`).
 12. **The default `/swarm <task>` run edits files; `/swarm readonly <task>` is the analysis run.**

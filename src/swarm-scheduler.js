@@ -109,7 +109,10 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
   const awaitingReply = [];
   for (const member of Object.values(state.members)) {
     if (TERMINAL_MEMBER_STATES.includes(member.status)) continue;
-    if (!ELIGIBLE_MEMBER_STATES.includes(member.status)) {
+    // A member that yielded on an unsettled dependency (for example, one woken
+    // by a post before its task was ready) resumes once its task is ready.
+    const dependencyResolved = member.status === "blocked_dependency" && Boolean(readyTaskFor(state, member.memberId));
+    if (!ELIGIBLE_MEMBER_STATES.includes(member.status) && !dependencyResolved) {
       result.deferred.push({ memberId: member.memberId, reason: `member-${member.status}` });
       continue;
     }
