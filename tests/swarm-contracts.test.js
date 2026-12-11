@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const {
   resolveSwarmConfig,
+  providerBackoffDelay,
   resolveRunLimits,
   validateSwarmPlan,
   validateMemberSpec,
@@ -31,6 +32,9 @@ assert.throws(() => resolveSwarmConfig({ PI_SWARM_MAX_MEMBERS: "99" }), /PI_SWAR
 assert.throws(() => resolveSwarmConfig({ PI_SWARM_CONCURRENCY: "abc" }), /must be a number/);
 assert.equal(defaults.limits.testCommandTimeoutMs, 60 * 60_000, "each post-apply test command gets an hour by default");
 assert.equal(resolveSwarmConfig({ PI_SWARM_TEST_TIMEOUT_MS: "120000" }).limits.testCommandTimeoutMs, 120_000);
+assert.equal(defaults.limits.providerBackoffMs, 30_000, "a provider outage is probed after 30 s by default");
+assert.equal(resolveSwarmConfig({ PI_SWARM_PROVIDER_BACKOFF_MS: "5000" }).limits.providerBackoffMs, 5000);
+assert.deepEqual([1, 2, 3, 6, 7].map((count) => providerBackoffDelay(defaults.limits, count)), [30_000, 60_000, 120_000, 600_000, 600_000], "the backoff doubles up to 10 minutes");
 assert.throws(() => resolveSwarmConfig({ PI_SWARM_TEST_TIMEOUT_MS: "1000" }), /PI_SWARM_TEST_TIMEOUT_MS must be an integer/);
 
 // The verifier's test commands are taken exactly or not at all.

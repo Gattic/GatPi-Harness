@@ -25,6 +25,18 @@ function clip(value, max) {
 }
 
 /**
+ * The contract a member's child launches with. A member child must be able to
+ * read its inbox and post to the board, so it carries the swarm channel tools
+ * in addition to the role's own tool policy. Swarm members are unbudgeted: no
+ * model-call, tool-call or wall-clock limit closes an attempt before the member
+ * submits or fails; only an operator cancel or closing the parent session
+ * interrupts it.
+ */
+function memberLaunchContract(roleRegistry, roleId) {
+  return validateRoleContract({ ...grantSwarmChannelTools(roleRegistry.resolve(roleId)), budget: null });
+}
+
+/**
  * Prerequisite evidence rendered into the task text. The plan is the handoff a
  * dependent most needs, so it comes before findings; the full packets stay
  * readable through swarm_inbox when this section is clipped.
@@ -187,7 +199,9 @@ class SwarmSubagentExecutor {
         },
       });
     }
-    if (capture && (task?.expectedArtifacts || []).includes("proposed_patch")) {
+    // A child that changed nothing, such as one whose first model request
+    // failed, proposes no patch.
+    if (capture && capture.patchBytes > 0 && (task?.expectedArtifacts || []).includes("proposed_patch")) {
       artifacts.push({
         artifactId: `artifact_${attempt.attemptId}_patch`,
         type: "proposed_patch",
@@ -234,6 +248,7 @@ class SwarmSubagentExecutor {
       disposition: submission?.disposition && ["completed", "needs_input", "blocked_dependency", "blocked_approval", "handoff"].includes(submission.disposition) ? submission.disposition : null,
       reason: result?.reasonCode || firstError?.code || firstError?.message || null,
       detail: firstError?.message ? clip(firstError.message, 600) : null,
+      providerFailure: clone(result?.termination?.providerFailure || firstError?.termination?.providerFailure || null),
       subagentId: created?.id || result?.subagent_id || null,
       receiptId: result?.receiptId || created?.launchDigest || null,
       usage,
@@ -263,12 +278,7 @@ class SwarmSubagentExecutor {
   }
 
   async executeAttempt({ runId, state, member, attempt, task, packet, limits, signal, token, controlDir, onLaunched }) {
-    // A member child must be able to read its inbox and post to the board, so
-    // its launch contract carries the swarm channel tools in addition to the
-    // role's own tool policy. Swarm members are unbudgeted: no model-call,
-    // tool-call or wall-clock limit closes an attempt before the member submits
-    // or fails; only an operator cancel or closing the parent session interrupts it.
-    const memberContract = validateRoleContract({ ...grantSwarmChannelTools(this.roleRegistry.resolve(member.roleId)), budget: null });
+    const memberContract = memberLaunchContract(this.roleRegistry, member.roleId);
     const context = this.contextFor(runId, state);
     const candidate = state.run.mutation === "isolated" && state.candidate && !state.candidate.invalidatedSeq ? state.candidate : null;
     const verifier = Boolean(task && (task.expectedArtifacts || []).includes("verification_receipt") && memberContract.mutationPolicy === "isolated-only");
@@ -365,4 +375,4 @@ class SwarmSubagentExecutor {
   }
 }
 
-module.exports = { SwarmSubagentExecutor, composeAttemptTask, latestOwnPatch, workspaceDivergence, requireTestCommands, MAX_TASK_TEXT };
+module.exports = { SwarmSubagentExecutor, memberLaunchContract, composeAttemptTask, latestOwnPatch, workspaceDivergence, requireTestCommands, MAX_TASK_TEXT };

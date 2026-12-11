@@ -165,7 +165,8 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
       failed (an invalid submission, an empty patch, a crashed child) is re-admitted while its
       consecutive failures stay within the bound, and its task is released rather than failed.
       Each retry is preceded by a `system_notice` post naming the failure code and message, so the
-      member can avoid repeating it. Quota and approval blocks keep their own classification.
+      member can avoid repeating it. An unavailable model provider is not a member failure and is
+      not counted (decision 16).
     - `maxAutoCorrections` (default 3, `PI_SWARM_MAX_AUTO_CORRECTIONS`): a `failed` verdict on the
       current candidate is returned to the producers whose patches it integrates. Each producer
       task is revised through the ordinary correction path with a `correction_request` post
@@ -203,6 +204,36 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     - A policy refusal blocks the run; after `/policy-approve`, `/swarm resume` applies again.
     - A cancel or a closing session stops the tests and waits for the rollback; the application
       is `interrupted` and is retried when the run continues.
+16. **A provider outage blocks the run; it does not fail it.** A failed model request keeps the
+    provider's own message (one line, at most 400 characters, credential patterns removed) and a
+    class (`src/provider-failures.js`): `provider-unreachable` (refused, DNS, timeout, a cut
+    stream, 502/503/504), `provider-limit` (429, rate, quota or usage limits) or `provider-error`
+    (anything else). The board and `/swarm status` (`blockedDetail`) show that message.
+    - Inside an attempt, a role child whose request is unreachable continues the same session
+      after 2 s, doubling, up to five times (`SubagentRunner`), so a blip does not discard the
+      attempt's work. Pi leaves the failed request out of the next request's context. Pi's own
+      auto-retry cannot be switched on per child: its RPC command persists to the operator's
+      global settings. Task RPC children keep stopping at their first failure.
+    - An attempt that still ends `provider-unreachable` or `provider-limit` settles with a
+      `providerUnavailable` mark, which `maxAttemptRetries` does not count, and the runtime
+      appends `run.blocked` with reason `recovery-provider-unavailable:<class>:<model>`, the
+      message and the provider. The member gets no retry notice. While blocked, the runtime waits
+      `providerBackoffMs` (default 30 s, `PI_SWARM_PROVIDER_BACKOFF_MS`), doubling with each
+      consecutive provider failure up to 10 minutes, then probes: an unreachable provider is
+      asked `GET <baseUrl>/models` (any answer below 500 means up), and a limit is simply waited
+      out. A reachable provider appends `run.resumed` with the `swarm-provider-probe` actor, which
+      re-admits the held members. The run has no outage deadline; it stays blocked with a
+      `provider-unavailable` watchdog alert until the provider answers or an operator resumes or
+      cancels it.
+    - A `provider-error` attempt is an ordinary counted failure, retried only after the same
+      backoff (`retryAfter` on the settlement; the scheduler defers the member and the runtime
+      wakes the pump when it ends).
+    - `/swarm <task>` and `/swarm readonly <task>` probe every member's resolved model endpoint
+      before creating the run and refuse with `SWARM_PROVIDER_UNREACHABLE`, naming the member,
+      model, endpoint, probe error and the `PI_ROLE_MODEL_*` variable to change. No run, roadmap
+      or workspace is created.
+    The quota block (`budget.blocked`, member status `blocked_quota`) that nothing could clear is
+    no longer recorded; the reducer still folds it so journals that contain it replay unchanged.
 
 ## Source mapping
 

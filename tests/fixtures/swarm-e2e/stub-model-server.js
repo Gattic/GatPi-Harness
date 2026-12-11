@@ -10,10 +10,10 @@
  * from the sidecar's contract reminder in the system prompt, and the turn is the
  * number of assistant messages already in the request.
  *
- * Faults are switched by the test: `fault("http503")` answers every request with
- * 503, `fault("dropMidStream")` cuts the stream after the first chunk, and
- * `stop()` closes the port so connections are refused. `start()` reopens the
- * same port.
+ * Faults are switched by the test: `fault("http503")` answers requests with
+ * 503, `fault("dropMidStream")` cuts the stream after the first chunk, either
+ * optionally only for one role, and `stop()` closes the port so connections are
+ * refused. `start()` reopens the same port.
  */
 
 const http = require("node:http");
@@ -41,21 +41,24 @@ class StubModelServer {
     this.scripts = scripts;
     this.faultMode = null;
     this.faultRemaining = Infinity;
+    this.faultRole = null;
     this.requests = [];
     this.port = null;
     this.server = null;
     this.sockets = new Set();
   }
 
-  /** Answer the next `count` requests with `mode` (all requests when omitted). */
-  fault(mode, count = Infinity) {
+  /** Answer the next `count` requests (of `role`, when given) with `mode`. */
+  fault(mode, count = Infinity, { role = null } = {}) {
     this.faultMode = mode;
     this.faultRemaining = count;
+    this.faultRole = role;
   }
 
   clearFault() {
     this.faultMode = null;
     this.faultRemaining = Infinity;
+    this.faultRole = null;
   }
 
   get baseUrl() {
@@ -106,7 +109,7 @@ class StubModelServer {
       const lastToolResult = last?.role === "tool" ? String(typeof last.content === "string" ? last.content : JSON.stringify(last.content)).slice(0, 2000) : null;
       const record = { role, turn, fault: null, lastToolResult, at: Date.now() };
       this.requests.push(record);
-      if (this.faultMode && this.faultRemaining > 0) {
+      if (this.faultMode && this.faultRemaining > 0 && (!this.faultRole || this.faultRole === role)) {
         this.faultRemaining -= 1;
         record.fault = this.faultMode;
         if (this.faultMode === "http503") {

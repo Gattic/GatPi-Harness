@@ -102,7 +102,7 @@ function swarmConfig(overrides = {}) {
   return { enabled: true, limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) }, ...overrides, limits: { ...DEFAULT_SWARM_LIMITS, ...(overrides.limits || {}) } };
 }
 
-function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}, roadmap = null, clock = () => Date.now(), executor = null, candidateBuilder = null, patchService = null, postApplyTests = null } = {}) {
+function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}, roadmap = null, clock = () => Date.now(), executor = null, candidateBuilder = null, patchService = null, postApplyTests = null, providerProbe = null } = {}) {
   const stub = roadmap || roadmapStub();
   const service = new SwarmService({
     cwd,
@@ -116,6 +116,7 @@ function makeService(cwd, { handler = null, roles = READ_ONLY_ROLES, config = {}
     candidateBuilder,
     patchService,
     postApplyTests,
+    providerProbe,
   });
   return { service, executor: service.executor, roadmap: stub };
 }

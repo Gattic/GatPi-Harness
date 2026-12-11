@@ -19,6 +19,7 @@ const {
   SWARM_SCHEMA_VERSION,
   SWARM_PROJECTION_VERSION,
   DEFAULT_SWARM_LIMITS,
+  providerBackoffDelay,
   IDLE_MEMBER_STATES,
   DISPOSITIONS,
   resolveSwarmConfig,
@@ -131,6 +132,7 @@ class SwarmService {
     candidateBuilder = null,
     patchService = null,
     postApplyTests = null,
+    providerProbe = null,
     env = process.env,
   } = {}) {
     this.cwd = cwd;
@@ -153,6 +155,9 @@ class SwarmService {
     this.candidateBuilder = candidateBuilder;
     this.patchService = patchService;
     this.postApplyTests = postApplyTests;
+    // ({ runId, model }) => Promise<{ reachable, detail }>; without one, a run
+    // blocked on its provider is re-admitted once its backoff has passed.
+    this.providerProbe = providerProbe;
     this.runs = new Map();
     this.listeners = new Set();
     this.closed = false;
@@ -193,7 +198,7 @@ class SwarmService {
   entry(runId) {
     let entry = this.runs.get(runId);
     if (!entry) {
-      entry = { runId, journal: this.journalFactory(runId), pumping: null, controllers: new Map(), watchdogTimer: null, lastWatchdog: null };
+      entry = { runId, journal: this.journalFactory(runId), pumping: null, controllers: new Map(), watchdogTimer: null, lastWatchdog: null, wakeTimer: null, providerTimer: null, providerFailures: 0 };
       this.runs.set(runId, entry);
     }
     return entry;
@@ -742,8 +747,7 @@ class SwarmService {
     }
     const yieldDisposition = settlement?.yieldRecord?.disposition || (DISPOSITIONS.includes(raw.disposition) ? raw.disposition : null);
     const disposition = yieldDisposition || (resultStatus === "succeeded" ? "completed" : null);
-    const quotaCodes = new Set(["SUBAGENT_QUEUE_TIMEOUT", "SUBAGENT_QUEUE_SATURATED", "SUBAGENT_PREFLIGHT_BLOCKED", "PROVIDER_QUOTA_EXCEEDED", "PROVIDER_RATE_LIMITED", "ROLE_ROLLOUT_DENIED"]);
-    const blockedKind = error && quotaCodes.has(String(error.code || "")) ? "quota" : null;
+    const providerFailure = resultStatus === "failed" && raw.providerFailure?.failureClass ? { failureClass: raw.providerFailure.failureClass, model: raw.providerFailure.model || null } : null;
     return {
       attemptId: settlement?.attemptId || null,
       memberId: settlement?.memberId || null,
@@ -751,7 +755,7 @@ class SwarmService {
       disposition,
       reason: error?.code || raw.reason || (yieldDisposition ? `yield-${yieldDisposition}` : null),
       detail: error?.message || raw.detail || null,
-      blockedKind,
+      providerFailure,
       subagentId: raw.subagentId || null,
       receiptId: raw.receiptId || null,
       continuityMode: raw.continuityMode || null,
@@ -770,16 +774,15 @@ class SwarmService {
     const attempt = normalized.attemptId ? state.attempts[normalized.attemptId] : null;
     if (!attempt) return null;
     if (!["reserved", "launched"].includes(attempt.status)) return null;
-    // An admission block is recorded before the attempt outcome so the reducer
-    // classifies the member as retryable rather than terminally failed.
-    if (normalized.blockedKind) {
-      journal.append({
-        type: "budget.blocked",
-        actor: { kind: "system", id: "swarm-runtime" },
-        payload: { memberId: attempt.memberId, kind: normalized.blockedKind, reason: normalized.reason || "quota", dedupeKey: `quota:${attempt.memberId}:${normalized.reason || "quota"}` },
-        idempotencyKey: `${runId}:quota:${attempt.attemptId}`,
-      });
-    }
+    // An unreachable or limited provider blocks the run rather than failing the
+    // member; any other failed model request is retried after a backoff.
+    const entry = this.entry(runId);
+    const failureClass = normalized.providerFailure?.failureClass || null;
+    const providerUnavailable = failureClass === "provider-unreachable" || failureClass === "provider-limit" ? normalized.providerFailure : null;
+    if (normalized.resultStatus === "succeeded") entry.providerFailures = 0;
+    const retryAfter = failureClass === "provider-error"
+      ? new Date(this.clock() + providerBackoffDelay(state.run.limits, consecutiveFailures(state, attempt.memberId) + 1)).toISOString()
+      : null;
     journal.append({
       type: "attempt.settled",
       actor: { kind: "system", id: "swarm-runtime" },
@@ -792,9 +795,22 @@ class SwarmService {
         receiptId: normalized.receiptId,
         continuityMode: normalized.continuityMode,
         usage: normalized.usage,
+        ...(providerUnavailable ? { providerUnavailable } : {}),
+        ...(retryAfter ? { retryAfter } : {}),
       },
       idempotencyKey: `${runId}:settled:${attempt.attemptId}`,
     });
+    if (providerUnavailable && !isTerminalRunState(journal.state().run.state) && journal.state().run.state !== "cancelling") {
+      // The `recovery` prefix lets the probe's resume, or an operator's,
+      // re-admit the members this block holds.
+      journal.append({
+        type: "run.blocked",
+        actor: { kind: "system", id: "swarm-runtime" },
+        payload: { reason: `recovery-provider-unavailable:${providerUnavailable.failureClass}:${providerUnavailable.model || "unknown-model"}`, code: normalized.reason, detail: String(normalized.detail || "").slice(0, 600), provider: providerUnavailable },
+        idempotencyKey: `${runId}:blocked:provider:${attempt.attemptId}`,
+      });
+      entry.providerFailures += 1;
+    }
     for (const artifact of normalized.artifacts) this.registerArtifact(runId, { ...artifact, producerAttemptId: attempt.attemptId, taskId: artifact.taskId || attempt.taskId }, journal);
     // A member that asked a question has not reached a verdict yet.
     if (normalized.verification && normalized.disposition !== "needs_input") {
@@ -821,6 +837,9 @@ class SwarmService {
    */
   noticeRetry(runId, attempt, normalized, journal) {
     if (normalized.resultStatus !== "failed") return null;
+    // A blocked provider is not the member's failure; it resumes the same task.
+    const failureClass = normalized.providerFailure?.failureClass;
+    if (failureClass === "provider-unreachable" || failureClass === "provider-limit") return null;
     const state = journal.state();
     const member = state.members[attempt.memberId];
     if (member?.status !== "runnable") return null;
@@ -1329,6 +1348,11 @@ class SwarmService {
         const settledState = await this.settleCancellation(runId, state);
         return { terminal: true, state: settledState, launched, reason: "cancelled" };
       }
+      if (state.run.state === "blocked" && state.run.blockedProvider) {
+        this.recordWatchdog(runId);
+        this.scheduleProviderProbe(runId);
+        return { terminal: false, blocked: true, reason: "run-blocked", code: "SWARM_PROVIDER_UNAVAILABLE", state: journal.state() };
+      }
       // Settlement is decided before any further activation: once every task is
       // settled and every declared artifact verified, waking members to read
       // remaining posts would spend inference without changing the outcome.
@@ -1378,12 +1402,72 @@ class SwarmService {
         this.emit(runId);
         continue;
       }
+      if (plan.reason === "retry-backoff") {
+        this.scheduleWake(runId, plan.wakeAt);
+        return { terminal: false, quiescent: true, reason: plan.reason, wakeAt: plan.wakeAt, state: journal.state() };
+      }
       if (plan.quiescent) {
         this.recordWatchdog(runId, plan);
         return { terminal: false, quiescent: true, reason: plan.reason, state: journal.state() };
       }
       return { terminal: false, reason: plan.reason, state: journal.state() };
     }
+  }
+
+  /** Pump again at `wakeAt` (epoch ms), when a member's retry backoff ends. */
+  scheduleWake(runId, wakeAt) {
+    if (this.closed) return;
+    const entry = this.entry(runId);
+    if (entry.wakeTimer) clearTimeout(entry.wakeTimer);
+    entry.wakeTimer = setTimeout(() => {
+      entry.wakeTimer = null;
+      this.schedulePump(runId);
+    }, Math.max(0, wakeAt - this.clock()));
+    entry.wakeTimer.unref?.();
+  }
+
+  /**
+   * While the run is blocked on its model provider, wait a backoff that doubles
+   * with each consecutive provider failure, then probe it. A reachable provider
+   * resumes the run; an unreachable one waits again. The run has no outage
+   * deadline: it stays visibly blocked until the provider answers or an
+   * operator resumes or cancels it.
+   */
+  scheduleProviderProbe(runId) {
+    if (this.closed) return;
+    const entry = this.entry(runId);
+    if (entry.providerTimer) return;
+    const state = entry.journal.state();
+    const delay = providerBackoffDelay(state.run.limits, Math.max(1, entry.providerFailures));
+    entry.providerTimer = setTimeout(() => {
+      entry.providerTimer = null;
+      this.probeProvider(runId).catch((error) => this.recordPumpFailure(runId, error));
+    }, delay);
+    entry.providerTimer.unref?.();
+  }
+
+  async probeProvider(runId) {
+    if (this.closed) return null;
+    const entry = this.entry(runId);
+    const blocked = entry.journal.state();
+    const provider = blocked.run.state === "blocked" ? blocked.run.blockedProvider : null;
+    if (!provider) return null;
+    // A limit is not visible to a probe; waiting out the backoff is the remedy.
+    const probe = provider.failureClass === "provider-unreachable" && this.providerProbe
+      ? await this.providerProbe({ runId, model: provider.model })
+      : { reachable: true };
+    const state = entry.journal.state();
+    if (this.closed || state.run.state !== "blocked" || state.run.blockedProvider?.blockedSeq !== provider.blockedSeq) return null;
+    if (!probe?.reachable) {
+      entry.providerFailures += 1;
+      this.scheduleProviderProbe(runId);
+      return probe;
+    }
+    entry.journal.append({ type: "run.resumed", actor: { kind: "system", id: "swarm-provider-probe" }, payload: { reason: `provider-available:${provider.model || "unknown-model"}` }, idempotencyKey: `${runId}:resume:${state.seq}` });
+    entry.journal.writeSnapshot();
+    this.emit(runId, { kind: "run.resumed" });
+    this.schedulePump(runId);
+    return probe;
   }
 
   async settleCancellation(runId, state) {
@@ -1828,6 +1912,8 @@ class SwarmService {
     for (const [runId, entry] of this.runs) {
       runs += 1;
       if (entry.watchdogTimer) clearTimeout(entry.watchdogTimer);
+      if (entry.wakeTimer) clearTimeout(entry.wakeTimer);
+      if (entry.providerTimer) clearTimeout(entry.providerTimer);
       if (cancelActive) {
         for (const [attemptId, controller] of entry.controllers) {
           try {

@@ -52,6 +52,7 @@ function runSummary(state, { ownership, digest }) {
       terminalReason: run.terminalReason,
       unverified: clone(run.unverified || []),
       blockedReason: run.blockedReason || null,
+      blockedDetail: clip(run.blockedDetail, 600),
       roadmapReconciliation: clone(run.roadmapReconciliation || null),
       terminal: TERMINAL_RUN_STATES.includes(run.state),
       mutation: run.mutation,

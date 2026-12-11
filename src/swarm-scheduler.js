@@ -117,6 +117,12 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
       result.deferred.push({ memberId: member.memberId, reason: "member-active" });
       continue;
     }
+    const retryAt = retryBackoffUntil(state, member.memberId);
+    if (retryAt !== null && retryAt > now) {
+      result.deferred.push({ memberId: member.memberId, reason: "retry-backoff" });
+      result.wakeAt = Math.min(result.wakeAt ?? Infinity, retryAt);
+      continue;
+    }
     const task = readyTaskFor(state, member.memberId);
     const packet = deliveryPacket(state, member.memberId, limits);
     if (!task && !packet.posts.length) {
@@ -157,7 +163,9 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
   if (!result.activations.length && !active.length) {
     const blockers = dependencyBlockers(state);
     result.quiescent = true;
-    if (blockers.length) {
+    if (result.wakeAt) {
+      result.reason = "retry-backoff";
+    } else if (blockers.length) {
       result.blockedTasks = blockers;
       result.reason = "dependency-deadlock";
     } else if (Object.values(state.tasks).some((task) => task.status === "failed")) {
@@ -169,6 +177,21 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
     }
   }
   return result;
+}
+
+/**
+ * When a member whose last attempt failed may be retried, in epoch ms, or null
+ * when it may run now. Only a failed model request carries a retry time.
+ */
+function retryBackoffUntil(state, memberId) {
+  let latest = null;
+  for (const attempt of Object.values(state.attempts)) {
+    if (attempt.memberId !== memberId || attempt.status !== "settled") continue;
+    if (!latest || attempt.settledSeq > latest.settledSeq) latest = attempt;
+  }
+  if (!latest?.retryAfter || latest.resultStatus !== "failed") return null;
+  const at = Date.parse(latest.retryAfter);
+  return Number.isFinite(at) ? at : null;
 }
 
 /**
@@ -297,6 +320,12 @@ function waitingMembers(state) {
 function watchdogFindings(state) {
   const findings = [];
   if (state.run.state !== "running" && state.run.state !== "blocked") return findings;
+  // While the provider is unavailable, idle members and unsettled dependencies
+  // are its consequence, not a deadlock.
+  if (state.run.state === "blocked" && state.run.blockedProvider) {
+    const provider = state.run.blockedProvider;
+    return [{ code: "provider-unavailable", dedupeKey: `provider:${provider.blockedSeq}`, detail: { failureClass: provider.failureClass, model: provider.model, message: state.run.blockedDetail || null } }];
+  }
   const active = activeAttempts(state);
   const waiting = waitingMembers(state);
   const blockers = dependencyBlockers(state);

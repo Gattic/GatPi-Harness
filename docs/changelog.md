@@ -1,6 +1,6 @@
 # Changelog
 
-## swarm-end-to-end - 2026-12-12
+## swarm-end-to-end - 2026-12-11
 
 - `tests/swarm-e2e-real-rpc.test.js` drives the `/swarm <task>` editing run
   through the real adapter, subagent service, `pi --mode rpc` children and
@@ -18,6 +18,22 @@
   harness's `info/exclude` block is now `**/.pi/*`, migrated in place from the
   earlier `.pi/` or `.pi/*` line; a tool writing nested state mid-run no longer
   makes the apply fail with `SUBAGENT_PATCH_STALE_PARENT`.
+- A model provider outage no longer fails a swarm run. A failed model request
+  now keeps the provider's message instead of "Pi RPC terminal assistant
+  reported an error", classified as unreachable, limit or error. A role child
+  rides out an unreachable endpoint for about a minute inside its attempt. An
+  attempt that still fails on an unreachable or limited provider blocks the
+  run (`recovery-provider-unavailable:<class>:<model>`) without counting
+  against `maxAttemptRetries`; the run probes the provider with backoff
+  (`PI_SWARM_PROVIDER_BACKOFF_MS`, default 30 s, up to 10 minutes) and resumes
+  itself once it answers. Other model errors are retried after the same
+  backoff. The quota block that nothing could clear is gone.
+- `/swarm <task>` and `/swarm readonly <task>` probe each member's model
+  endpoint first and refuse to create a run when one is unreachable, naming the
+  endpoint and the `PI_ROLE_MODEL_*` variable to change.
+- A coder whose attempt failed before it changed anything no longer crashes the
+  run's pump with `SWARM_PATCH_SIZE_INVALID`: an empty workspace proposes no
+  patch.
 
 ## swarm-verifier-submission-and-posts - 2026-12-11
 

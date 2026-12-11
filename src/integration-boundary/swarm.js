@@ -18,6 +18,7 @@ const { SwarmCandidateBuilder } = require("../swarm-candidate");
 const { SubagentPatchService } = require("../subagent-patches");
 const { runPostApplyTests } = require("../swarm-post-apply-tests");
 const { editingRunInput, readOnlyRunInput } = require("../swarm-run-templates");
+const { modelEndpoint, probeEndpoint, unreachableMembers } = require("../swarm-provider-probe");
 
 const MUTATING_CONTROL_OPERATIONS = Object.freeze(["pause", "resume", "cancel"]);
 
@@ -72,6 +73,10 @@ class SwarmAdapter {
       candidateBuilder: this.candidateBuilder,
       patchService: this.patchService,
       postApplyTests: this.postApplyTests,
+      providerProbe: ({ runId, model }) => {
+        const baseUrl = modelEndpoint(this.contexts.get(runId)?.launchContext, model);
+        return baseUrl ? probeEndpoint(baseUrl) : Promise.resolve({ reachable: true, detail: "no configured endpoint to probe" });
+      },
     });
   }
 
@@ -105,15 +110,32 @@ class SwarmAdapter {
   }
 
   /** The default `/swarm <task>` run: a lead plans, a coder implements, a patch reviewer verifies. */
-  createEditingRun(task, context = {}) {
+  async createEditingRun(task, context = {}) {
     if (!this.enabled) return noopResult("swarms.createEditingRun");
-    return this.create({ ...editingRunInput(task), parentSessionId: context.parentSessionId, parentBranchId: context.parentBranchId }, context);
+    return this.createAfterProviderPreflight(editingRunInput(task), context);
   }
 
   /** The `/swarm readonly <task>` analysis run: a lead plans, a worker checks the plan. */
-  createReadOnlyRun(task, context = {}) {
+  async createReadOnlyRun(task, context = {}) {
     if (!this.enabled) return noopResult("swarms.createReadOnlyRun");
-    return this.create({ ...readOnlyRunInput(task), parentSessionId: context.parentSessionId, parentBranchId: context.parentBranchId }, context);
+    return this.createAfterProviderPreflight(readOnlyRunInput(task), context);
+  }
+
+  /**
+   * Create the run only when every member's model provider answers. A dead
+   * endpoint is refused before any run, roadmap or workspace exists, naming the
+   * endpoint and the variable that moves the role elsewhere.
+   */
+  async createAfterProviderPreflight(input, context) {
+    const unreachable = await unreachableMembers(input.members, { roleRegistry: this.dependencies.roleRegistry, launchContext: context.launchContext || {} });
+    if (unreachable.length) {
+      const lines = unreachable.map((entry) => `@${entry.handle} (${entry.roleId}) runs on ${entry.model} at ${entry.baseUrl}: ${entry.detail}; start that provider or set ${entry.envName}.`);
+      const error = new Error(`Swarm run not created: a member's model provider is unreachable.\n${lines.join("\n")}`);
+      error.code = "SWARM_PROVIDER_UNREACHABLE";
+      error.unreachable = unreachable;
+      throw error;
+    }
+    return this.create({ ...input, parentSessionId: context.parentSessionId, parentBranchId: context.parentBranchId }, context);
   }
 
   drive(runId, options = {}, context = {}) {

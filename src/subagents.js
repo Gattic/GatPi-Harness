@@ -23,6 +23,7 @@ const {
   errorFromValidation,
   terminalAssistantMessage,
 } = require("./subagent-result-validator");
+const { classifyProviderFailure } = require("./provider-failures");
 const { DEFAULT_ROLE_CONTRACTS, DEFAULT_DELEGATE_MODEL, validateRoleContract, resolveRequiredTools, selectRoleInferenceProfile, scaleBudgetForThinking, SUBAGENT_EFFORT_LEVELS, THINKING_LEVELS, ACTUAL_CHILD_TOOLS, splitModelPattern, normalizeModelPattern, observedModelPattern, roleModelsMatch } = require("./role-contracts");
 const { ROLE_RESULT_SCHEMA_VERSION, ROLE_CONTRACT_VERSION, RESULT_STATUSES, createRoleResultEnvelope, validateRoleResultEnvelope } = require("./role-result-schemas");
 const { SubagentWorkspaceManager, assertPathPolicy, resolveProjectWorktree } = require("./subagent-workspaces");
@@ -42,6 +43,12 @@ const {
 } = require("./resource-guard");
 
 const SUBAGENT_STATUSES = Object.freeze(["created", "queued", "running", "succeeded", "failed", "cancelled", "timed_out"]);
+// A role child whose model endpoint drops or refuses a request continues the
+// same session after a backoff (2 s doubling, about a minute in total), so a
+// short outage does not discard the attempt's work. Pi's own auto-retry cannot
+// be switched on per child: its RPC command persists to the operator's global
+// settings. A launch context may override the schedule through rpc.providerRetry.
+const PROVIDER_RETRY = Object.freeze({ maxRetries: 5, baseDelayMs: 2000, maxDelayMs: 60_000 });
 const FINAL_STATUSES = new Set(["succeeded", "failed", "cancelled", "timed_out"]);
 const RUNNING_STATUSES = new Set(["queued", "running"]);
 // Longest single waitSubagent window a caller can request. runSubagent is not
@@ -415,6 +422,22 @@ function resolveRoleModel(selectedModel, { availableModels, inheritedModel } = {
   if (inheritedResult) return inheritedResult;
   return { model: selected.model, modelPolicySource: null, clampedThinkingLevels: null };
 }
+// A budgeted child may be pinned to another model through the launch context's
+// rpc settings; an unbudgeted one always inherits the parent session's.
+function launchInheritance(roleContract, context = {}) {
+  const rpc = context.rpc || {};
+  const inheritsParent = roleContract?.budget === null;
+  return {
+    inheritedModel: inheritsParent ? modelPatternFromContext(context) : rpc.model || modelPatternFromContext(context),
+    inheritedThinkingLevel: inheritsParent ? thinkingLevelFromContext(context) : rpc.thinkingLevel || thinkingLevelFromContext(context),
+  };
+}
+/** The inference profile a role child launches with and the configured model it resolves to. */
+function roleLaunchModel(roleContract, context = {}, effort = null) {
+  const { inheritedModel, inheritedThinkingLevel } = launchInheritance(roleContract, context);
+  const inferenceProfile = selectRoleInferenceProfile(roleContract.modelPolicy, { inheritedModel, inheritedThinkingLevel, launchEffort: effort, roleId: roleContract.roleId });
+  return { inferenceProfile, resolvedModel: resolveRoleModel(inferenceProfile.selectedModel, { availableModels: context.availableModels || context.rpc?.availableModels, inheritedModel }) };
+}
 // Pi clamps a requested thinking level to the levels the model supports (for
 // example xhigh -> high when the model declares no xhigh mapping), and the
 // sidecar requires the child's effective level to equal the expected one. The
@@ -600,18 +623,19 @@ class SubagentRunner {
     // tool is silently absent from the child.
     if ((roleContract?.toolPolicy?.allowedTools || []).some((name) => String(name).startsWith("mcp__"))) args.push("-e", "builtin:mcp");
     args.push("--no-skills", "--no-prompt-templates");
-    const inheritedModel = roleContract?.budget === null ? modelPatternFromContext(context) : rpc.model || modelPatternFromContext(context);
-    const inheritedThinkingLevel = roleContract?.budget === null ? thinkingLevelFromContext(context) : rpc.thinkingLevel || thinkingLevelFromContext(context);
-    const inferenceProfile = roleContract
-      ? selectRoleInferenceProfile(roleContract.modelPolicy, { inheritedModel, inheritedThinkingLevel, launchEffort: record.effort || null, roleId: roleContract.roleId })
-      : {
-          selectedModel: rpc.model || record.modelPreference || DEFAULT_DELEGATE_MODEL,
-          fallbackModel: inheritedModel,
-          selectedThinkingLevel: record.effort || rpc.thinkingLevel || inheritedThinkingLevel,
-          modelPolicySource: rpc.model || record.modelPreference ? "preferred" : "default",
-          thinkingPolicySource: record.effort ? "launch" : "inherit",
-        };
-    const resolvedModel = resolveRoleModel(inferenceProfile.selectedModel, { availableModels: context.availableModels || rpc.availableModels, inheritedModel });
+    const { inheritedModel, inheritedThinkingLevel } = launchInheritance(roleContract, context);
+    const { inferenceProfile, resolvedModel } = roleContract
+      ? roleLaunchModel(roleContract, context, record.effort || null)
+      : (() => {
+          const profile = {
+            selectedModel: rpc.model || record.modelPreference || DEFAULT_DELEGATE_MODEL,
+            fallbackModel: inheritedModel,
+            selectedThinkingLevel: record.effort || rpc.thinkingLevel || inheritedThinkingLevel,
+            modelPolicySource: rpc.model || record.modelPreference ? "preferred" : "default",
+            thinkingPolicySource: record.effort ? "launch" : "inherit",
+          };
+          return { inferenceProfile: profile, resolvedModel: resolveRoleModel(profile.selectedModel, { availableModels: context.availableModels || rpc.availableModels, inheritedModel }) };
+        })();
     const requestedThinkingLevel = inferenceProfile.selectedThinkingLevel || null;
     const selectedThinkingLevel = (requestedThinkingLevel && resolvedModel.clampedThinkingLevels?.[requestedThinkingLevel]) || requestedThinkingLevel;
     if (resolvedModel.model) args.push("--model", resolvedModel.model);
@@ -727,6 +751,11 @@ class SubagentRunner {
     let snapshotRequested = false;
     let settled = false;
     let lengthContinuations = 0;
+    // Task RPC children stop at their first failure; role children ride out a
+    // dropped or refused model request.
+    const providerRetry = taskRpc ? null : { ...PROVIDER_RETRY, ...(context.rpc?.providerRetry || {}) };
+    let providerRetries = 0;
+    let providerRetryTimer = null;
     let timeoutTimer;
     let abortHandler;
     let rssMonitor;
@@ -752,6 +781,7 @@ class SubagentRunner {
     };
     const cleanup = () => {
       if (timeoutTimer) clearTimeout(timeoutTimer);
+      if (providerRetryTimer) clearTimeout(providerRetryTimer);
       rssMonitor?.stop();
       if (abortHandler && context.signal) context.signal.removeEventListener?.("abort", abortHandler);
     };
@@ -939,6 +969,7 @@ class SubagentRunner {
             messages = event.data.messages; messagesDone = true; maybeResolve(); continue;
           }
           if (event.type === "response" && String(event.id || "").startsWith(`subagent_continue_${record.id}`) && event.success === false) { fail(protocolFailure(event.error || "Pi RPC continuation was rejected")); return; }
+          if (event.type === "response" && String(event.id || "").startsWith(`subagent_retry_${record.id}`) && event.success === false) { fail(protocolFailure(event.error || "Pi RPC provider retry was rejected")); return; }
           if (event.type === "agent_end") {
             if (settled || event.willRetry === true) continue;
             const eventMessages = Array.isArray(event.messages) ? event.messages : [];
@@ -950,6 +981,23 @@ class SubagentRunner {
             if (canContinue) {
               lengthContinuations += 1;
               send({ id: `subagent_continue_${record.id}_${lengthContinuations}`, type: "follow_up", message: "Continue from the previous response and finish with a concise final result within the remaining budget." });
+              continue;
+            }
+            // Pi leaves the failed request out of the next request's context, so
+            // the continuation resumes from the last completed turn.
+            const canRetryProvider = providerRetry
+              && terminal?.stopReason === "error"
+              && classifyProviderFailure(terminal.errorMessage) === "provider-unreachable"
+              && providerRetries < providerRetry.maxRetries
+              && (!Number.isFinite(budget.maxModelCalls) || eventDiagnostics.modelCalls < budget.maxModelCalls);
+            if (canRetryProvider) {
+              providerRetries += 1;
+              const retry = providerRetries;
+              providerRetryTimer = setTimeout(() => {
+                providerRetryTimer = null;
+                if (!settled) send({ id: `subagent_retry_${record.id}_${retry}`, type: "prompt", streamingBehavior: "followUp", message: "The previous model request failed because the model endpoint was unreachable. Continue the task from where you stopped." });
+              }, Math.min(providerRetry.baseDelayMs * 2 ** (retry - 1), providerRetry.maxDelayMs));
+              providerRetryTimer.unref?.();
               continue;
             }
             if (agentEnd) continue;
@@ -1816,5 +1864,6 @@ module.exports = {
   subagentBranchSnapshotState,
   toolAllowlistFromPolicy,
   resolveRoleModel,
+  roleLaunchModel,
   withRpcConcurrency,
 };

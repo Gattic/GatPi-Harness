@@ -115,24 +115,28 @@ function editingScripts() {
   };
 }
 
-function launchContext(repo) {
+// A child retries an unreachable endpoint once, 50 ms later, so an outage that
+// outlasts it reaches the run quickly.
+const PROVIDER_RETRY = { maxRetries: 1, baseDelayMs: 50, maxDelayMs: 50 };
+
+function launchContext(repo, baseUrl) {
   const clamped = Object.fromEntries(THINKING_LEVELS.map((level) => [level, "off"]));
   return {
     executionMode: "tool-rpc",
     cwd: repo,
     model: { provider: "stub", id: "stub-model" },
     thinkingLevel: "off",
-    availableModels: [{ provider: "stub", id: "stub-model", clampedThinkingLevels: clamped }],
-    rpc: { command: PI_COMMAND },
+    availableModels: [{ provider: "stub", id: "stub-model", baseUrl, clampedThinkingLevels: clamped }],
+    rpc: { command: PI_COMMAND, providerRetry: PROVIDER_RETRY },
   };
 }
 
-function harness(repo) {
+function harness(repo, baseUrl) {
   const branchManager = new SessionBranchManager({ cwd: repo, store: new SnapshotStore(path.join(repo, ".pi", "session-branches")) });
   const parent = branchManager.createBranch({ type: "verification", name: "swarm-e2e-parent", states: { contextState: { sessionId: "sess_swarm_e2e" } } });
   const subagents = new SubagentService({ cwd: repo, branchManager, config: { maxConcurrentPerParent: 4 }, runner: new SubagentRunner() });
-  const swarms = new SwarmAdapter({ enabled: true, cwd: repo, config: { enabled: true }, subagents, roleRegistry: new AgentRoleRegistry(), shell: currentShell() });
-  const context = { parentSessionId: "sess_swarm_e2e", parentBranchId: parent.id, launchContext: launchContext(repo) };
+  const swarms = new SwarmAdapter({ enabled: true, cwd: repo, config: { enabled: true, limits: { providerBackoffMs: 200 } }, subagents, roleRegistry: new AgentRoleRegistry(), shell: currentShell() });
+  const context = { parentSessionId: "sess_swarm_e2e", parentBranchId: parent.id, launchContext: launchContext(repo, baseUrl) };
   return { swarms, subagents, context };
 }
 
@@ -157,29 +161,115 @@ async function driveToSettlement(swarms, runId, context, timeoutMs = 240_000) {
   }
 }
 
+async function waitFor(predicate, what, timeoutMs = 60_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** Assert the run applied and tested the coder's change. */
+function assertApplied(projection, repo, subagents, stub) {
+  const run = projection.run;
+  assert.equal(run.state, "succeeded", `the editing run settles succeeded: ${JSON.stringify({ terminalReason: run.terminalReason, blockedReason: run.blockedReason, failed: failedChildren(subagents), toolResults: stub.requests.filter((request) => request.lastToolResult).map((request) => [request.role, request.turn, request.lastToolResult]) })}`);
+  assert.equal(run.terminalReason, "applied-and-tested");
+  assert.equal(run.applied, true);
+  assert.deepEqual(run.applyReceipt.tests.map((test) => [test.command, test.status]), [[TEST_COMMAND, "passed"]], "the verifier's command ran on the applied candidate and passed");
+  assert.match(fs.readFileSync(path.join(repo, "lib", "version.js"), "utf8"), /1\.0\.0/, "the applied candidate holds the coder's change");
+}
+
 (async () => {
   const agentDir = tmpFixture("pi-swarm-e2e-agent-");
   process.env.PI_CODING_AGENT_DIR = agentDir;
   const stub = await new StubModelServer({ scripts: editingScripts() }).start();
   fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify(stubModelsConfig(stub.baseUrl)));
+  // As in the operator's settings, Pi's own retry is off: what absorbs a fault
+  // below is the harness's own handling.
+  fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify({ retry: { enabled: false } }));
+  const scenario = async (name, body) => {
+    stub.requests.length = 0;
+    stub.clearFault();
+    const repo = scratchRepository();
+    const parts = harness(repo, stub.baseUrl);
+    const startedAt = Date.now();
+    try {
+      await body({ repo, ...parts });
+    } finally {
+      await parts.swarms.close();
+    }
+    console.log(`${name}: ${Date.now() - startedAt} ms`);
+  };
   try {
     // ---- Happy path: plan -> patch -> verified candidate -> applied and tested --
-    const repo = scratchRepository();
-    const { swarms, subagents, context } = harness(repo);
-    const startedAt = Date.now();
-    const created = swarms.createEditingRun("Release version 1.0.0", context);
-    const projection = await driveToSettlement(swarms, created.runId, context);
-    const run = projection.run;
-    assert.equal(run.state, "succeeded", `the editing run settles succeeded: ${JSON.stringify({ terminalReason: run.terminalReason, failed: failedChildren(subagents), toolResults: stub.requests.filter((request) => request.lastToolResult).map((request) => [request.role, request.turn, request.lastToolResult]) })}`);
-    assert.equal(run.terminalReason, "applied-and-tested");
-    assert.equal(run.applied, true);
-    assert.deepEqual(run.applyReceipt.tests.map((test) => [test.command, test.status]), [[TEST_COMMAND, "passed"]], "the verifier's command ran on the applied candidate and passed");
-    assert.match(fs.readFileSync(path.join(repo, "lib", "version.js"), "utf8"), /1\.0\.0/, "the applied candidate holds the coder's change");
-    const roles = new Set(stub.requests.map((request) => request.role));
-    assert.deepEqual([...roles].sort(), ["coder", "patch-reviewer", "researcher"], "each member ran through a real child against the model");
-    assert.deepEqual(projection.attempts.map((attempt) => attempt.resultStatus), ["succeeded", "succeeded", "succeeded"], `no attempt failed or retried: ${JSON.stringify(failedChildren(subagents))}`);
-    console.log(`happy path settled in ${Date.now() - startedAt} ms`);
-    await swarms.close();
+    await scenario("happy path", async ({ repo, swarms, subagents, context }) => {
+      const created = await swarms.createEditingRun("Release version 1.0.0", context);
+      const projection = await driveToSettlement(swarms, created.runId, context);
+      assertApplied(projection, repo, subagents, stub);
+      const roles = new Set(stub.requests.map((request) => request.role));
+      assert.deepEqual([...roles].sort(), ["coder", "patch-reviewer", "researcher"], "each member ran through a real child against the model");
+      assert.deepEqual(projection.attempts.map((attempt) => attempt.resultStatus), ["succeeded", "succeeded", "succeeded"], `no attempt failed or retried: ${JSON.stringify(failedChildren(subagents))}`);
+    });
+
+    // ---- A dropped stream is absorbed inside the attempt ------------------------
+    await scenario("dropped stream", async ({ repo, swarms, subagents, context }) => {
+      stub.fault("dropMidStream", 1, { role: "coder" });
+      const created = await swarms.createEditingRun("Release version 1.0.0", context);
+      const projection = await driveToSettlement(swarms, created.runId, context);
+      assertApplied(projection, repo, subagents, stub);
+      assert.ok(stub.requests.some((request) => request.role === "coder" && request.fault === "dropMidStream"), "the coder's stream was cut");
+      assert.deepEqual(projection.attempts.map((attempt) => attempt.resultStatus), ["succeeded", "succeeded", "succeeded"], "the child continued its session: no attempt failed");
+    });
+
+    // ---- An outage that outlasts the child's retry blocks the run, which resumes --
+    await scenario("provider outage", async ({ repo, swarms, subagents, context }) => {
+      const created = await swarms.createEditingRun("Release version 1.0.0", context);
+      await stub.stop();
+      await waitFor(() => swarms.projection(created.runId).run.state === "blocked", "the run to block on the provider");
+      const blocked = swarms.projection(created.runId);
+      assert.equal(blocked.run.blockedReason, "recovery-provider-unavailable:provider-unreachable:stub/stub-model");
+      assert.match(blocked.run.blockedDetail, /ECONNREFUSED/, "the status names the provider's own error");
+      assert.ok(blocked.alerts.some((alert) => alert.code === "provider-unavailable"));
+      // Let at least one probe fail before the provider returns.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      assert.equal(swarms.projection(created.runId).run.state, "blocked", "the run stays blocked while the provider is down");
+      await stub.start();
+      const projection = await driveToSettlement(swarms, created.runId, context);
+      assertApplied(projection, repo, subagents, stub);
+      assert.equal(projection.attempts.filter((attempt) => attempt.resultStatus === "failed").length, 1, "only the attempt that met the outage failed");
+    });
+
+    // ---- A 503 from one member's requests blocks and resumes the same way -------
+    await scenario("http 503", async ({ repo, swarms, subagents, context }) => {
+      // The child's first request and its one retry both get 503.
+      stub.fault("http503", 2, { role: "coder" });
+      const created = await swarms.createEditingRun("Release version 1.0.0", context);
+      const projection = await driveToSettlement(swarms, created.runId, context);
+      assertApplied(projection, repo, subagents, stub);
+      const failed = projection.attempts.filter((attempt) => attempt.resultStatus === "failed");
+      assert.equal(failed.length, 1, "the coder's attempt that met the 503s failed and was not counted as a member failure");
+      const events = swarms.service.journal(created.runId).readEvents().events;
+      assert.ok(events.some((event) => event.type === "run.blocked" && /provider-unreachable:stub\/stub-model/.test(event.payload.reason)), "a 503 is an unreachable provider");
+      assert.ok(events.some((event) => event.type === "run.resumed" && event.actor.id === "swarm-provider-probe"), "the probe resumed the run");
+    });
+
+    // ---- Preflight: a dead endpoint creates no run ------------------------------
+    await scenario("preflight refusal", async ({ swarms, context }) => {
+      await stub.stop();
+      try {
+        await assert.rejects(() => swarms.createEditingRun("Release version 1.0.0", context), (error) => {
+          assert.equal(error.code, "SWARM_PROVIDER_UNREACHABLE");
+          assert.ok(error.message.includes(`@coder (coder) runs on stub/stub-model at ${stub.baseUrl}: `), "the refusal names the member, its model and endpoint");
+          assert.deepEqual(error.unreachable.map((entry) => entry.handle), ["lead", "coder", "verifier"]);
+          assert.ok(error.unreachable.every((entry) => entry.detail), "each refusal carries the probe's error");
+          assert.match(error.message, /PI_ROLE_MODEL_CODER/, "the refusal names the variable that moves the role");
+          return true;
+        });
+        assert.deepEqual(swarms.list(), [], "no run was created");
+      } finally {
+        await stub.start();
+      }
+    });
   } finally {
     await stub.stop();
   }

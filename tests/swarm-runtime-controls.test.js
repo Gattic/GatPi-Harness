@@ -247,24 +247,88 @@ function deliverPacket(service, runId, { memberId, attemptId, taskId }, controlD
   assert.equal(lateResult.reason, "succeeded");
   assert.equal(late.executor.calls.length, 2, "a month-old run launches its members");
 
-  // ---- Provider quota is a blocked member, not a failed run -------------------
-  const quotaCwd = tmpFixture("pi-swarm-quota-");
-  const quota = makeService(quotaCwd, {
-    handler: () => {
-      const error = new Error("provider quota exhausted");
-      error.code = "PROVIDER_QUOTA_EXCEEDED";
-      throw error;
+  // ---- An unreachable provider blocks the run; a probe resumes it -------------
+  // Every attempt fails on the provider until the probe reports it reachable.
+  // More such failures than maxAttemptRetries neither fail the member nor post
+  // a retry notice: the outage is the run's, not the member's.
+  const outageCwd = tmpFixture("pi-swarm-provider-outage-");
+  let providerUp = false;
+  const probes = [];
+  const unreachable = { resultStatus: "failed", reason: "SUBAGENT_PROVIDER_UNREACHABLE", detail: "model request to stub/stub-model failed (provider-unreachable): Connection error.: connect ECONNREFUSED 127.0.0.1:9", providerFailure: { failureClass: "provider-unreachable", model: "stub/stub-model" } };
+  const outage = makeService(outageCwd, {
+    config: { limits: { providerBackoffMs: 100, maxAttemptRetries: 1 } },
+    handler: (context) => (providerUp ? evidenceHandler(context) : unreachable),
+    providerProbe: async ({ model }) => {
+      probes.push(model);
+      // The provider comes back after the third probe.
+      if (probes.length === 3) providerUp = true;
+      return { reachable: probes.length >= 3, detail: probes.length >= 3 ? "HTTP 401" : "ECONNREFUSED" };
     },
   });
-  const quotaRun = quota.service.create({ ...baseInput(), defer: true });
-  const quotaResult = await quota.service.drive(quotaRun.runId);
-  assert.equal(quotaResult.terminal, false);
-  assert.equal(quotaResult.quiescent, true);
-  const quotaState = quota.service.projection(quotaRun.runId);
-  assert.equal(quotaState.run.state, "running", "a quota block does not settle the run");
-  assert.ok(quotaState.alerts.some((alert) => alert.code === "quota"));
-  assert.ok(quotaState.members.some((member) => member.status === "blocked_quota"));
-  assert.equal(quota.executor.calls.length, 1);
+  const outageRun = outage.service.create({ ...baseInput(), defer: true });
+  const blockedResult = await outage.service.drive(outageRun.runId);
+  assert.equal(blockedResult.terminal, false);
+  assert.equal(blockedResult.code, "SWARM_PROVIDER_UNAVAILABLE");
+  const blockedView = outage.service.projection(outageRun.runId);
+  assert.equal(blockedView.run.state, "blocked", "an unreachable provider blocks the run instead of failing the member");
+  assert.equal(blockedView.run.blockedReason, "recovery-provider-unavailable:provider-unreachable:stub/stub-model");
+  assert.match(blockedView.run.blockedDetail, /ECONNREFUSED 127\.0\.0\.1:9/, "the status shows the provider's own message");
+  assert.ok(blockedView.alerts.some((alert) => alert.code === "provider-unavailable"), "the block raises a watchdog alert");
+  assert.ok(!blockedView.alerts.some((alert) => alert.code === "dependency-deadlock"), "the members the block holds are not reported as a deadlock");
+  const outageSettled = await (async () => {
+    for (let waited = 0; waited < 10_000; waited += 50) {
+      const view = outage.service.projection(outageRun.runId);
+      if (view.run.terminal) return view;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error("the provider outage run did not settle");
+  })();
+  assert.equal(outageSettled.run.state, "succeeded", "the run resumes on its own once the provider answers and then settles");
+  assert.deepEqual(probes, ["stub/stub-model", "stub/stub-model", "stub/stub-model"], "the probe targets the blocked model until it answers");
+  assert.equal(outage.executor.calls.filter((call) => call.memberHandle === "scout").length, 2, "the member is retried once after the provider returns");
+  const outageDetail = outage.service.detail(outageRun.runId, { includeBodies: true });
+  assert.ok(!outageDetail.posts.some((post) => post.kind === "system_notice"), "a provider outage posts no retry notice to the member");
+  const resumes = outage.service.journal(outageRun.runId).readEvents().events.filter((event) => event.type === "run.resumed");
+  assert.deepEqual(resumes.map((event) => [event.actor.kind, event.actor.id, event.payload.reason]), [["system", "swarm-provider-probe", "provider-available:stub/stub-model"]]);
+
+  // ---- A provider limit waits out its backoff without probing ----------------
+  const limitCwd = tmpFixture("pi-swarm-provider-limit-");
+  let limited = 3;
+  const limitProbes = [];
+  const limit = makeService(limitCwd, {
+    config: { limits: { providerBackoffMs: 100, maxAttemptRetries: 1 } },
+    handler: (context) => (context.member.handle === "scout" && limited-- > 0
+      ? { resultStatus: "failed", reason: "SUBAGENT_PROVIDER_LIMIT", detail: "429 Too Many Requests", providerFailure: { failureClass: "provider-limit", model: "stub/stub-model" } }
+      : evidenceHandler(context)),
+    providerProbe: async () => { limitProbes.push(true); return { reachable: true }; },
+  });
+  const limitRun = limit.service.create({ ...baseInput(), defer: true });
+  await limit.service.drive(limitRun.runId);
+  for (let waited = 0; waited < 10_000 && !limit.service.projection(limitRun.runId).run.terminal; waited += 50) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(limit.service.projection(limitRun.runId).run.state, "succeeded", "three limit blocks past maxAttemptRetries still end in success");
+  assert.equal(limitProbes.length, 0, "a limit is not probed; the run re-admits its members after the backoff");
+
+  // ---- Any other provider error is a counted failure, retried after a backoff --
+  const errorCwd = tmpFixture("pi-swarm-provider-error-");
+  let errorNow = Date.parse("2026-12-11T00:00:00.000Z");
+  const providerError = makeService(errorCwd, {
+    clock: () => errorNow,
+    config: { limits: { providerBackoffMs: 60_000, maxAttemptRetries: 1 } },
+    handler: () => ({ resultStatus: "failed", reason: "SUBAGENT_PROVIDER_ERROR", detail: "model request failed (provider-error): RingFailed", providerFailure: { failureClass: "provider-error", model: "stub/stub-model" } }),
+  });
+  const errorRun = providerError.service.create({ ...baseInput(), defer: true });
+  const firstError = await providerError.service.drive(errorRun.runId);
+  assert.equal(firstError.reason, "retry-backoff", "a failed model request waits before its retry");
+  assert.equal(firstError.wakeAt, errorNow + 60_000);
+  assert.equal(providerError.executor.calls.length, 1);
+  const waiting = await providerError.service.drive(errorRun.runId);
+  assert.equal(waiting.reason, "retry-backoff");
+  assert.equal(providerError.executor.calls.length, 1, "the member is not relaunched before its backoff ends");
+  errorNow += 60_000;
+  const secondError = await providerError.service.drive(errorRun.runId);
+  assert.equal(secondError.terminal, true, "the retry is counted: the member fails past maxAttemptRetries");
+  assert.equal(providerError.service.projection(errorRun.runId).run.state, "failed");
+  assert.equal(providerError.executor.calls.length, 2);
 
   // ---- Recovery: ambiguous attempts block, then an explicit resume continues --
   const recoveryCwd = tmpFixture("pi-swarm-recovery-");
@@ -342,7 +406,7 @@ function deliverPacket(service, runId, { memberId, attemptId, taskId }, controlD
   const resumedControl = stale.resume({ runId: staleId, expectedSeq: paused.seq, expectedState: "paused", confirmation: staleId });
   assert.equal(resumedControl.run.state, "running");
 
-  await Promise.all([posts.close(), ingest.close(), correction.close(), cancel.service.close(), late.service.close(), quota.service.close(), recovery.service.close(), mutation.close(), terminal.service.close(), control.close(), stale.close()]);
+  await Promise.all([posts.close(), ingest.close(), correction.close(), cancel.service.close(), late.service.close(), outage.service.close(), limit.service.close(), providerError.service.close(), recovery.service.close(), mutation.close(), terminal.service.close(), control.close(), stale.close()]);
   console.log("swarm-runtime control tests passed");
 })().catch((error) => {
   console.error(error);

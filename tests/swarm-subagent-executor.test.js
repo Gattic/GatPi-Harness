@@ -170,6 +170,10 @@ function attemptContext(overrides = {}) {
   assert.equal(SwarmSubagentExecutor.mapResult({ status: "failed", diagnostics: { errors: [{ message: "uncoded failure" }] } }, { attempt: { attemptId: "a" }, task: null, created: null }).reason, "uncoded failure");
   assert.equal(SwarmSubagentExecutor.mapResult({ status: "timed_out" }, { attempt: { attemptId: "a" }, task: null, created: null }).resultStatus, "timed_out");
   assert.equal(SwarmSubagentExecutor.mapResult({ status: "cancelled" }, { attempt: { attemptId: "a" }, task: null, created: null }).resultStatus, "cancelled");
+  // A coder whose first model request failed captured an empty workspace: it
+  // proposes no patch, so the runtime has no zero-byte patch to refuse.
+  const unchanged = SwarmSubagentExecutor.mapResult({ status: "failed" }, { attempt: { attemptId: "a" }, task: { taskId: "task_code", expectedArtifacts: ["proposed_patch"] }, created: null, capture: { patchBytes: 0, patchHash: "0".repeat(64), changedPaths: [], parentStatusFingerprint: {} } });
+  assert.deepEqual(unchanged.artifacts, []);
 
   // Recovery: only a terminal record with a stored result is settled.
   const recoveryExecutor = new SwarmSubagentExecutor({ subagents: fake, roleRegistry: roleRegistry(), parentSessionId: "sess_swarm" });
