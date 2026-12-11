@@ -460,6 +460,7 @@ module.exports = {
   forbiddenPathReason,
   pathForbidden,
   repositoryRoot,
+  ensurePiIgnored,
   resolveProjectWorktree,
   repositoryFingerprint,
   repositoryStorageEstimate,

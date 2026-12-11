@@ -144,7 +144,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     candidate is built from it, and the run applies and tests the candidate in it (decision 15).
     The session checkout is never written, so edits made there during a long run cannot make the
     apply stale and the run's builds never touch its build directories. Uncommitted session
-    changes are not in the run worktree; the `/swarm` reply counts them. The applied result stays
+    changes are not in the run worktree; the `/swarm` reply counts them. Pi's runtime state is
+    made ignored (`**/.pi/*`, decision 6) before the worktree is created, so the count names only
+    the operator's changes. The applied result stays
     uncommitted on the run branch; committing, merging and removing the worktree are operator
     actions. Once a run settles (including a cancel), the runtime removes the checkout of every
     member and candidate workspace it leased and keeps each workspace's lease, `capture.json`

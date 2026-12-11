@@ -43,17 +43,22 @@ function repo() {
 (async () => {
   const cwd = repo();
   fs.writeFileSync(path.join(cwd, "tracked.txt"), "dirty session\n");
-  const sessionBefore = repositoryFingerprint(cwd);
+  // Pi's own session state, written under the .pi/ of the directory a tool ran
+  // in before any workspace made it ignored.
+  fs.mkdirSync(path.join(cwd, "tools", ".pi", "traces"), { recursive: true });
+  fs.writeFileSync(path.join(cwd, "tools", ".pi", "traces", "session.jsonl"), "{}\n");
+  const statusBefore = git(cwd, ["status", "--porcelain", "--untracked-files=all"]);
+  assert.match(statusBefore, /\?\? tools\/\.pi\/traces\/session\.jsonl/);
 
   // ---- The run worktree --------------------------------------------------------
   const worktree = createRunWorktree({ cwd, runId: "swarm_0123456789abcdef", task: "Owned change: add owned.txt!" });
   assert.equal(worktree.root, path.join(cwd, ".worktrees", "swarm-0123456789abcdef"));
   assert.equal(worktree.branch, "swarm/owned-change-add-owned-txt-0123456789abcdef");
   assert.equal(worktree.baseRevision, git(cwd, ["rev-parse", "HEAD"]));
-  assert.equal(worktree.uncommittedPaths, 1, "the reply can name the session's uncommitted change the worktree does not include");
+  assert.equal(worktree.uncommittedPaths, 1, "the reply names the session's own uncommitted change, not Pi's runtime state");
   assert.equal(git(cwd, ["check-ignore", ".worktrees/swarm-0123456789abcdef"]), ".worktrees/swarm-0123456789abcdef", "the worktree container is ignored");
   assert.match(fs.readFileSync(git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]), "utf8"), /^\.worktrees\/$/m);
-  assert.deepEqual(repositoryFingerprint(cwd), sessionBefore, "creating the run worktree leaves the session checkout's status unchanged");
+  assert.equal(git(cwd, ["status", "--porcelain", "--untracked-files=all"]), statusBefore.split("\n").filter((line) => !line.includes(".pi/")).join("\n"), "creating the run worktree changes nothing in the session checkout but ignoring Pi's runtime state");
   assert.equal(fs.readFileSync(path.join(worktree.root, "tracked.txt"), "utf8"), "base\n", "the run worktree starts from HEAD, not the session's uncommitted change");
   assert.equal(git(worktree.root, ["rev-parse", "--abbrev-ref", "HEAD"]), worktree.branch);
 

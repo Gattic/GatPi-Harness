@@ -15,7 +15,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const { repositoryRoot } = require("./subagent-workspaces");
+const { repositoryRoot, ensurePiIgnored } = require("./subagent-workspaces");
 
 const WORKTREE_CONTAINER = ".worktrees";
 
@@ -63,11 +63,14 @@ function ensureContainerIgnored(projectDir, name) {
 /**
  * Create the run's worktree from the session checkout's HEAD. Returns its root,
  * branch and base revision, and how many uncommitted paths of the session
- * checkout it does not include.
+ * checkout it does not include. Pi's own runtime state is ignored first, so the
+ * count names only the operator's changes.
  */
 function createRunWorktree({ cwd, runId, task }) {
   const projectDir = fs.realpathSync(cwd);
-  if (!repositoryRoot(projectDir)) throw worktreeError("SWARM_WORKTREE_GIT_REQUIRED", `an editing swarm run requires a Git repository: ${projectDir}`);
+  const repository = repositoryRoot(projectDir);
+  if (!repository) throw worktreeError("SWARM_WORKTREE_GIT_REQUIRED", `an editing swarm run requires a Git repository: ${projectDir}`);
+  ensurePiIgnored(repository);
   const id = String(runId).replace(/^swarm_/, "");
   const name = `swarm-${id}`;
   ensureContainerIgnored(projectDir, name);
