@@ -18,6 +18,11 @@ const SENSITIVE_BASENAME = /^(?:\.env(?:\..*)?|.*(?:credential|credentials|secre
 // apply puts each changed path to the policy enforcer as a session's own write.
 const PATH_POLICIES = new Set(["protected", "unrestricted"]);
 const PI_EXCLUDE_HEADER = "# Pi role runtime private state";
+// Pi tools write runtime state under the .pi/ of whichever directory they run
+// in, so the exclusion covers every level; a leading **/ also matches the root.
+const PI_EXCLUDE_BLOCK = `${PI_EXCLUDE_HEADER}\n**/.pi/*\n`;
+// The block an earlier harness wrote: the header and its .pi exclusion lines.
+const PI_EXCLUDE_EXISTING = new RegExp(`(^|\\n)${PI_EXCLUDE_HEADER}\\n(?:(?:\\*\\*/)?\\.pi/\\*?(?:\\n|$))+`);
 
 function sha256(value) { return crypto.createHash("sha256").update(value).digest("hex"); }
 function nowIso() { return new Date().toISOString(); }
@@ -124,9 +129,10 @@ function ensurePiIgnored(root) {
   const file = path.isAbsolute(infoExclude) ? infoExclude : path.join(root, infoExclude);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  const migrated = current.replace(new RegExp(`(^|\\n)${PI_EXCLUDE_HEADER}\\n\\.pi/(?=\\n|$)`), (_match, start) => `${start}${PI_EXCLUDE_HEADER}\n.pi/*`);
-  if (migrated !== current) fs.writeFileSync(file, migrated);
-  else if (!/(^|\n)\.pi\/\*?(?:\n|$)/.test(current)) fs.appendFileSync(file, `${current && !current.endsWith("\n") ? "\n" : ""}${PI_EXCLUDE_HEADER}\n.pi/*\n`);
+  const next = PI_EXCLUDE_EXISTING.test(current)
+    ? current.replace(PI_EXCLUDE_EXISTING, (_match, start) => `${start}${PI_EXCLUDE_BLOCK}`)
+    : `${current}${current && !current.endsWith("\n") ? "\n" : ""}${PI_EXCLUDE_BLOCK}`;
+  if (next !== current) fs.writeFileSync(file, next);
 }
 function repositoryFingerprint(cwd, { maxFiles = 20000, pathPolicy = "protected" } = {}) {
   const root = repositoryRoot(cwd);

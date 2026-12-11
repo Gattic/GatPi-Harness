@@ -120,14 +120,16 @@ function hash(file) { return crypto.createHash("sha256").update(fs.readFileSync(
     const exclude = git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
     fs.appendFileSync(exclude, "# Pi role runtime private state\n.pi/\n");
     fs.writeFileSync(path.join(cwd, ".env"), "SYNTHETIC_SECRET=parent\n");
+    fs.writeFileSync(path.join(cwd, ".pi", "extensions", "draft.ts"), "parent draft\n");
     const manager = new SubagentWorkspaceManager({ cwd });
     assert.throws(() => manager.acquire({ subagentId: "sub_bad_policy", parentSessionId: "sess", task: "bad policy", pathPolicy: "anything" }), (error) => error.code === "SUBAGENT_WORKSPACE_PATH_POLICY_INVALID");
     const lease = manager.acquire({ subagentId: "sub_unrestricted", parentSessionId: "sess", task: "unrestricted edits", pathPolicy: "unrestricted" });
-    assert.match(fs.readFileSync(exclude, "utf8"), /# Pi role runtime private state\n\.pi\/\*\n/, "the harness's own .pi/ exclusion becomes .pi/*");
+    assert.match(fs.readFileSync(exclude, "utf8"), /# Pi role runtime private state\n\*\*\/\.pi\/\*\n/, "the harness's own .pi/ exclusion becomes **/.pi/*");
     assert.doesNotMatch(fs.readFileSync(exclude, "utf8"), /^\.pi\/$/m);
     assert.equal(lease.pathPolicy, "unrestricted");
     assert.equal(fs.readFileSync(path.join(lease.cwd, ".env"), "utf8"), "SYNTHETIC_SECRET=parent\n", "secret-named untracked parent files are seeded");
-    assert.deepEqual(lease.inheritedChangedPaths, [".env"]);
+    assert.equal(fs.readFileSync(path.join(lease.cwd, ".pi", "extensions", "draft.ts"), "utf8"), "parent draft\n", "untracked .pi/ source the repository re-includes is seeded");
+    assert.deepEqual(lease.inheritedChangedPaths, [".env", ".pi/extensions/draft.ts"]);
     fs.writeFileSync(path.join(lease.cwd, ".pi", "extensions", "tool.ts"), "child\n");
     fs.writeFileSync(path.join(lease.cwd, ".pi", "extensions", "new.ts"), "new extension\n");
     fs.mkdirSync(path.join(lease.cwd, ".pi", "codegraph"));
@@ -346,6 +348,31 @@ setInterval(() => {}, 1000);
     assert.equal(result.status, "failed", "a fabricated inherited-baseline disposition fails closed");
     assert.equal(result.termination.code, "baseline_satisfaction_invalid");
     assert(result.diagnostics.errors.some((error) => error.code === "SUBAGENT_BASELINE_SATISFACTION_INVALID"));
+  }
+
+  {
+    // Pi tools write runtime state under the .pi/ of the directory they run in.
+    // Nested state is neither seeded into a workspace nor part of the parent
+    // fingerprint, so a tool writing it mid-run cannot make the parent stale.
+    const cwd = repo();
+    const exclude = git(cwd, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
+    fs.writeFileSync(exclude, "# operator rule\n*.log\n# Pi role runtime private state\n.pi/*\n# trailing operator rule\n*.tmp\n");
+    fs.mkdirSync(path.join(cwd, "pkg", ".pi", "ast-refactor"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, "pkg", ".pi", "ast-refactor", "latest.json"), "{}\n");
+    const manager = new SubagentWorkspaceManager({ cwd });
+    const lease = manager.acquire({ subagentId: "sub_nested_pi", parentSessionId: "sess", task: "nested pi state" });
+    const migrated = fs.readFileSync(exclude, "utf8");
+    assert.equal(migrated, "# operator rule\n*.log\n# Pi role runtime private state\n**/.pi/*\n# trailing operator rule\n*.tmp\n", "the earlier block migrates in place and every other line is kept");
+    assert.equal(fs.existsSync(path.join(lease.cwd, "pkg", ".pi")), false, "nested Pi state is not seeded");
+    assert.deepEqual(lease.inheritedChangedPaths, []);
+    const before = repositoryFingerprint(cwd);
+    fs.writeFileSync(path.join(cwd, "pkg", ".pi", "ast-refactor", "latest.json"), "{\"changed\":true}\n");
+    fs.mkdirSync(path.join(cwd, "other", ".pi"), { recursive: true });
+    fs.writeFileSync(path.join(cwd, "other", ".pi", "state.json"), "{}\n");
+    assert.deepEqual(repositoryFingerprint(cwd), before, "writing nested Pi state leaves the parent fingerprint unchanged");
+    manager.release(lease, { remove: true });
+    manager.release(manager.acquire({ subagentId: "sub_nested_pi_again", parentSessionId: "sess", task: "nested pi state again" }), { remove: true });
+    assert.equal(fs.readFileSync(exclude, "utf8"), migrated, "the exclusion is written once");
   }
 
   {

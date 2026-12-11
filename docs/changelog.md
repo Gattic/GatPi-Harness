@@ -1,5 +1,24 @@
 # Changelog
 
+## swarm-end-to-end - 2026-12-12
+
+- `tests/swarm-e2e-real-rpc.test.js` drives the `/swarm <task>` editing run
+  through the real adapter, subagent service, `pi --mode rpc` children and
+  role sidecar against a scripted OpenAI-compatible stub model
+  (`tests/fixtures/swarm-e2e/stub-model-server.js`), and asserts the
+  candidate is applied and tested. The run shapes live in
+  `src/swarm-run-templates.js`; `/swarm` creates runs only from them.
+- A workspace capture no longer misses an edit. It copied the workspace index
+  to a file with a fresh time, which defeats Git's racy-clean check, so a
+  same-size rewrite in the second the baseline was checked out was staged as
+  unchanged and the member failed with `SUBAGENT_EMPTY_PATCH`. The copy keeps
+  the index's time.
+- Nested Pi runtime state (`src/.pi/ast-refactor/...`, for example) is no
+  longer seeded into workspaces or hashed into the parent fingerprint. The
+  harness's `info/exclude` block is now `**/.pi/*`, migrated in place from the
+  earlier `.pi/` or `.pi/*` line; a tool writing nested state mid-run no longer
+  makes the apply fail with `SUBAGENT_PATCH_STALE_PARENT`.
+
 ## swarm-verifier-submission-and-posts - 2026-12-11
 
 - A swarm candidate verifier can submit its verdict again. The role sidecar

@@ -61,9 +61,12 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    is unrestricted, the subagent service's is protected, and either refuses a capture taken under
    the other policy. Git's own path rules still apply: Git never stages or applies a `.git` path,
    and a workspace's `.git` is a file, so no workspace patch can change Git metadata. Pi runtime
-   state stays out because the harness ignores the children of `.pi/` (`.pi/*`) in the shared
-   `info/exclude`, which still lets a repository's `.gitignore` re-include tracked `.pi/` source
-   such as a new extension file. The parent stays
+   state stays out because the harness ignores the children of every `.pi/` directory
+   (`**/.pi/*`) in the shared `info/exclude`. Pi tools write state under the `.pi/` of whichever
+   directory they run in, so nested state is neither seeded nor part of the parent fingerprint, and
+   a tool writing it mid-run cannot make the parent stale. Ignoring the children rather than `.pi/`
+   itself still lets a repository's `.gitignore` re-include tracked `.pi/` source such as a new
+   extension file. The parent stays
    unchanged until the candidate passed independent verification; the run then applies and tests
    it itself (decision 15). The application first puts every changed path to the policy enforcer
    as a write to the parent and every test command as a `bash` call, with the same project
@@ -259,7 +262,9 @@ secret-named edits reach apply and negative controls), `tests/swarm-candidate.te
 workspace composite build over a dirty baseline with rollback, carrying `.pi/` and secret-named
 paths that a protected transfer refuses) and `tests/swarm-adapter.test.js` pass.
 `tests/subagent-workspaces.test.js` and `tests/subagent-patch-transfer.test.js` cover the path
-policies: protected exclusion, unrestricted seeding and capture, the `.pi/*` exclude migration,
+policies: protected exclusion, unrestricted seeding and capture, nested `.pi/` state kept out of
+seeding and the fingerprint, the in-place `**/.pi/*` exclude migration, a same-second same-size
+edit still captured,
 seed and transfer policy mismatches, and the subagent service leasing the requested policy.
 Dependency handoff is covered by `tests/swarm-scheduler.test.js` (newest current prerequisite
 packet selected), `tests/swarm-runtime.test.js` (a prerequisite that posts nothing still hands its
