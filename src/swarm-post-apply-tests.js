@@ -3,7 +3,7 @@
 /**
  * Post-apply tests for a swarm candidate.
  *
- * Once the parent tree holds a verified candidate, the verifier's declared test
+ * Once the run worktree holds a verified candidate, the verifier's declared test
  * commands run there in Pi's shell, one after another, until one does not pass.
  * Each command is bounded by a timeout and stops with the run's abort signal;
  * the whole process group is stopped, so a build's compiler children do not

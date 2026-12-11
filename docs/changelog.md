@@ -1,5 +1,72 @@
 # Changelog
 
+## swarm-end-to-end - 2026-12-11
+
+- `tests/swarm-e2e-real-rpc.test.js` drives the `/swarm <task>` editing run
+  through the real adapter, subagent service, `pi --mode rpc` children and
+  role sidecar against a scripted OpenAI-compatible stub model
+  (`tests/fixtures/swarm-e2e/stub-model-server.js`), and asserts the
+  candidate is applied and tested. The run shapes live in
+  `src/swarm-run-templates.js`; `/swarm` creates runs only from them.
+- A workspace capture no longer misses an edit. It copied the workspace index
+  to a file with a fresh time, which defeats Git's racy-clean check, so a
+  same-size rewrite in the second the baseline was checked out was staged as
+  unchanged and the member failed with `SUBAGENT_EMPTY_PATCH`. The copy keeps
+  the index's time.
+- Nested Pi runtime state (`src/.pi/ast-refactor/...`, for example) is no
+  longer seeded into workspaces or hashed into the parent fingerprint. The
+  harness's `info/exclude` block is now `**/.pi/*`, migrated in place from the
+  earlier `.pi/` or `.pi/*` line; a tool writing nested state mid-run no longer
+  makes the apply fail with `SUBAGENT_PATCH_STALE_PARENT`.
+- A model provider outage no longer fails a swarm run. A failed model request
+  now keeps the provider's message instead of "Pi RPC terminal assistant
+  reported an error", classified as unreachable, limit or error. A role child
+  rides out an unreachable endpoint for about a minute inside its attempt. An
+  attempt that still fails on an unreachable or limited provider blocks the
+  run (`recovery-provider-unavailable:<class>:<model>`) without counting
+  against `maxAttemptRetries`; the run probes the provider with backoff
+  (`PI_SWARM_PROVIDER_BACKOFF_MS`, default 30 s, up to 10 minutes) and resumes
+  itself once it answers. Other model errors are retried after the same
+  backoff. The quota block that nothing could clear is gone.
+- `/swarm <task>` and `/swarm readonly <task>` probe each member's model
+  endpoint first and refuse to create a run when one is unreachable, naming the
+  endpoint and the `PI_ROLE_MODEL_*` variable to change.
+- A swarm member that yielded `blocked_dependency` (typically the verifier,
+  woken by a teammate's post before there was a candidate to verify) now
+  resumes with its task once that task's prerequisites settle. Before, it
+  stayed blocked and the run stalled with a ready task and a built candidate;
+  found by the live Play2Train canary.
+- A model response that ends before its finish reason ("Stream ended without
+  finish_reason", as when the connection to the provider closes mid-response)
+  is now an unreachable provider: the member continues within its attempt and,
+  if the provider stays down, the run blocks and resumes instead of counting a
+  member failure. Found by the live outage canary.
+- A settled or cancelled swarm run now removes the checkouts of the member and
+  candidate workspaces it leased, keeping each workspace's lease, capture and
+  patch for diagnosis. Workspaces of earlier runs are not touched.
+- A swarm verifier's failed verdict that finds the plan itself wrong now goes
+  back to the lead instead of the coder. Every verifier finding names a
+  `scope`, `plan` or `implementation`, which the child and the parent both
+  require. A plan finding revises `task_plan` with the verdict; the lead sees
+  its previous plan and submits a revised one, and the coder then implements
+  the revised plan from its previous patch, told why the plan changed. Plan
+  rounds count toward `maxAutoCorrections`, so an infeasible plan ends at
+  `verification-failed` instead of spending every round on coder fixes that
+  cannot pass.
+- An editing `/swarm <task>` run now owns a Git worktree,
+  `.worktrees/swarm-<id>` on branch `swarm/<slug>-<id>` from the session
+  checkout's HEAD. Its members work from it, and the run applies and tests its
+  verified candidate there; the session checkout is never written, so editing
+  it during a run no longer makes the apply stale, and the run's builds no
+  longer use its `build/`. The result stays uncommitted on the run branch for
+  review. The `/swarm` reply names the worktree, the branch and how many
+  uncommitted session paths it does not include. Applying to the session
+  checkout is gone: an editing run created before this change blocks with
+  `SWARM_RUN_WORKTREE_MISSING`.
+- A coder whose attempt failed before it changed anything no longer crashes the
+  run's pump with `SWARM_PATCH_SIZE_INVALID`: an empty workspace proposes no
+  patch.
+
 ## swarm-verifier-submission-and-posts - 2026-12-11
 
 - A swarm candidate verifier can submit its verdict again. The role sidecar

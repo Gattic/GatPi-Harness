@@ -17,6 +17,8 @@ const { SwarmSubagentExecutor } = require("../swarm-subagent-executor");
 const { SwarmCandidateBuilder } = require("../swarm-candidate");
 const { SubagentPatchService } = require("../subagent-patches");
 const { runPostApplyTests } = require("../swarm-post-apply-tests");
+const { editingRunInput, readOnlyRunInput } = require("../swarm-run-templates");
+const { modelEndpoint, probeEndpoint, unreachableMembers } = require("../swarm-provider-probe");
 
 const MUTATING_CONTROL_OPERATIONS = Object.freeze(["pause", "resume", "cancel"]);
 
@@ -39,10 +41,11 @@ class SwarmAdapter {
     if (!this.enabled) return;
     if (!subagents || typeof subagents.createSubagent !== "function") throw new Error("SwarmAdapter requires the subagent service");
     if (!roleRegistry || typeof roleRegistry.resolve !== "function") throw new Error("SwarmAdapter requires the role registry");
-    this.candidateBuilder = new SwarmCandidateBuilder({ cwd, workspaces: subagents.workspaceManager || null });
-    // Swarm workspaces are unrestricted; a run puts every changed path to the policy enforcer before applying it.
-    try { this.patchService = new SubagentPatchService({ cwd, pathPolicy: "unrestricted" }); }
-    catch { this.patchService = null; }
+    this.candidateBuilder = subagents.workspaceManager ? new SwarmCandidateBuilder({ rootDir: subagents.workspaceManager.rootDir }) : null;
+    // Each editing run applies in its own worktree. Swarm workspaces are
+    // unrestricted; a run puts every changed path to the policy enforcer before
+    // applying it.
+    this.patchServiceFor = (root) => new SubagentPatchService({ cwd: root, pathPolicy: "unrestricted" });
     // The applied candidate's tests run in Pi's shell; without one no editing run is admitted.
     this.postApplyTests = shell ? (options) => runPostApplyTests({ ...options, shell }) : null;
     this.dependencies = { cwd, config, subagents, roleRegistry, publish, journalFactory };
@@ -69,8 +72,13 @@ class SwarmAdapter {
       journalFactory,
       resolveAttempt: (args) => this.executor.resolveAttempt(args),
       candidateBuilder: this.candidateBuilder,
-      patchService: this.patchService,
+      patchServiceFor: this.patchServiceFor,
+      workspaces: subagents.workspaceManager || null,
       postApplyTests: this.postApplyTests,
+      providerProbe: ({ runId, model }) => {
+        const baseUrl = modelEndpoint(this.contexts.get(runId)?.launchContext, model);
+        return baseUrl ? probeEndpoint(baseUrl) : Promise.resolve({ reachable: true, detail: "no configured endpoint to probe" });
+      },
     });
   }
 
@@ -101,6 +109,35 @@ class SwarmAdapter {
       launchContext: context.launchContext,
     });
     return projection;
+  }
+
+  /** The default `/swarm <task>` run: a lead plans, a coder implements, a patch reviewer verifies. */
+  async createEditingRun(task, context = {}) {
+    if (!this.enabled) return noopResult("swarms.createEditingRun");
+    return this.createAfterProviderPreflight(editingRunInput(task), context);
+  }
+
+  /** The `/swarm readonly <task>` analysis run: a lead plans, a worker checks the plan. */
+  async createReadOnlyRun(task, context = {}) {
+    if (!this.enabled) return noopResult("swarms.createReadOnlyRun");
+    return this.createAfterProviderPreflight(readOnlyRunInput(task), context);
+  }
+
+  /**
+   * Create the run only when every member's model provider answers. A dead
+   * endpoint is refused before any run, roadmap or workspace exists, naming the
+   * endpoint and the variable that moves the role elsewhere.
+   */
+  async createAfterProviderPreflight(input, context) {
+    const unreachable = await unreachableMembers(input.members, { roleRegistry: this.dependencies.roleRegistry, launchContext: context.launchContext || {} });
+    if (unreachable.length) {
+      const lines = unreachable.map((entry) => `@${entry.handle} (${entry.roleId}) runs on ${entry.model} at ${entry.baseUrl}: ${entry.detail}; start that provider or set ${entry.envName}.`);
+      const error = new Error(`Swarm run not created: a member's model provider is unreachable.\n${lines.join("\n")}`);
+      error.code = "SWARM_PROVIDER_UNREACHABLE";
+      error.unreachable = unreachable;
+      throw error;
+    }
+    return this.create({ ...input, parentSessionId: context.parentSessionId, parentBranchId: context.parentBranchId }, context);
   }
 
   drive(runId, options = {}, context = {}) {

@@ -1,6 +1,7 @@
 "use strict";
 
 const { validateRoleResultEnvelope } = require("./role-result-schemas");
+const { classifyProviderFailure, providerFailureMessage } = require("./provider-failures");
 
 const DEFAULT_MAX_RESULT_CHARS = 12000;
 
@@ -169,6 +170,19 @@ function validationFailure(code, stopReason, message, diagnostics, extra = {}) {
   return { ok: false, termination: { code, stopReason: stopReason || null, message }, diagnostics, finalResponse: "", submittedResult: null, ...extra };
 }
 
+/**
+ * A failed model request keeps the provider's own message and its class, so the
+ * caller can tell an unreachable endpoint from a limit or a model error.
+ */
+function providerFailure(terminal, diagnostics) {
+  const failureClass = classifyProviderFailure(terminal?.errorMessage);
+  const model = terminal?.provider && terminal?.model ? `${terminal.provider}/${terminal.model}` : null;
+  const message = providerFailureMessage(terminal?.errorMessage) || "no error message";
+  const failure = validationFailure("provider_error", "error", `model request${model ? ` to ${model}` : ""} failed (${failureClass}): ${message}`, diagnostics);
+  failure.termination.providerFailure = { failureClass, model };
+  return failure;
+}
+
 function validateRpcCompletion({ agentEnd, messages = [], budget: budgetInput = {}, maxResultChars, roleContract = null, requireRoleResultV2 = false, subagentId } = {}) {
   const budget = budgetInput === null ? normalizeBudget(null) : normalizeBudget({ ...budgetInput, ...(maxResultChars == null ? {} : { maxResultChars }) });
   const diagnostics = messageDiagnostics(Array.isArray(messages) ? messages : []);
@@ -184,7 +198,7 @@ function validateRpcCompletion({ agentEnd, messages = [], budget: budgetInput = 
   if (violation) return validationFailure(violation.terminationCode, stopReason, `subagent ${violation.terminationCode} limit exceeded (${violation.actual} > ${violation.limit})`, withLegacyDiagnosticAliases({ ...diagnostics, ...violation }), { violation });
   if (!agentEnd || typeof agentEnd !== "object") return validationFailure("rpc_protocol", stopReason, "Pi RPC completion event was missing", diagnostics);
   if (!terminal && !structured) return validationFailure("empty_result", null, "Pi RPC run produced no terminal assistant result", diagnostics);
-  if (stopReason === "error") return validationFailure("provider_error", stopReason, "Pi RPC terminal assistant reported an error", diagnostics);
+  if (stopReason === "error") return providerFailure(terminal, diagnostics);
   if (stopReason === "aborted") return validationFailure("aborted", stopReason, "Pi RPC terminal assistant was aborted", diagnostics);
   if (stopReason === "length") return validationFailure("output_limit", stopReason, "Pi RPC terminal assistant reached its output limit", diagnostics);
   // An unmatched call means work may still be running and cannot count as
@@ -262,10 +276,15 @@ function createRpcBudgetTracker(budgetInput = {}) {
   };
 }
 
+const PROVIDER_FAILURE_CODES = Object.freeze({
+  "provider-unreachable": "SUBAGENT_PROVIDER_UNREACHABLE",
+  "provider-limit": "SUBAGENT_PROVIDER_LIMIT",
+  "provider-error": "SUBAGENT_PROVIDER_ERROR",
+});
+
 function errorFromValidation(validation) {
   const error = new Error(validation?.termination?.message || "invalid subagent RPC result");
   const codeMap = {
-    provider_error: "SUBAGENT_PROVIDER_ERROR",
     aborted: "SUBAGENT_ABORTED",
     output_limit: "SUBAGENT_OUTPUT_LIMIT",
     empty_result: "SUBAGENT_EMPTY_RESULT",
@@ -276,7 +295,7 @@ function errorFromValidation(validation) {
     budget_tool_calls: "SUBAGENT_BUDGET_TOOL_CALLS",
     budget_output: "SUBAGENT_BUDGET_OUTPUT",
   };
-  error.code = validation?.violation?.code || codeMap[validation?.termination?.code] || "SUBAGENT_INVALID_RESULT";
+  error.code = validation?.violation?.code || PROVIDER_FAILURE_CODES[validation?.termination?.providerFailure?.failureClass] || codeMap[validation?.termination?.code] || "SUBAGENT_INVALID_RESULT";
   if (validation?.termination?.code === "aborted") error.name = "AbortError";
   error.termination = validation?.termination;
   error.subagentDiagnostics = validation?.diagnostics;

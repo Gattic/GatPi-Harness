@@ -105,6 +105,7 @@ function applyRunCreated(state, event) {
   state.run.mutation = payload.mutation || "read-only";
   state.run.parentSessionId = payload.parentSessionId || null;
   state.run.parentBranchId = payload.parentBranchId || null;
+  if (payload.worktree) state.run.worktree = clone(payload.worktree);
 }
 
 function applyMemberRegistered(state, event) {
@@ -322,6 +323,9 @@ function consecutiveFailures(state, memberId) {
     .sort((left, right) => right.settledSeq - left.settledSeq);
   let count = 0;
   for (const attempt of settled) {
+    // An unavailable model provider blocks the whole run instead; it says
+    // nothing about the member's work, so it neither counts nor resets.
+    if (attempt.providerUnavailable) continue;
     if (attempt.resultStatus !== "failed" || ["needs_input", "blocked_approval"].includes(attempt.disposition)) break;
     count += 1;
   }
@@ -369,6 +373,8 @@ function applyAttemptSettled(state, event) {
   attempt.usage = clone(payload.usage || null);
   attempt.subagentId = payload.subagentId || attempt.subagentId;
   attempt.receiptId = payload.receiptId || attempt.receiptId;
+  if (payload.providerUnavailable) attempt.providerUnavailable = clone(payload.providerUnavailable);
+  if (payload.retryAfter) attempt.retryAfter = payload.retryAfter;
   const member = memberOf(state, attempt.memberId);
   if (member && member.attemptId === attempt.attemptId) {
     member.attemptId = null;
@@ -652,6 +658,8 @@ function applyEvent(state, event) {
       if (runState !== "paused" && runState !== "blocked") return anomaly(state, event, "resume-not-applicable", runState);
       state.run.state = state.run.planApproved ? "running" : "planning";
       delete state.run.blockedReason;
+      delete state.run.blockedDetail;
+      delete state.run.blockedProvider;
       for (const member of Object.values(state.members)) {
         if (member.status === "paused") member.status = state.run.planApproved ? "runnable" : "registered";
         // An explicit resume clears a recovery ambiguity block, but a real
@@ -667,6 +675,9 @@ function applyEvent(state, event) {
       if (TERMINAL_RUN_STATES.includes(runState)) return anomaly(state, event, "block-not-applicable", runState);
       state.run.state = "blocked";
       state.run.blockedReason = event.payload.reason || "blocked";
+      state.run.blockedDetail = event.payload.detail || null;
+      if (event.payload.provider) state.run.blockedProvider = { ...clone(event.payload.provider), blockedSeq: event.seq };
+      else delete state.run.blockedProvider;
       for (const member of Object.values(state.members)) {
         if (member.status === "runnable") {
           member.status = "blocked_approval";

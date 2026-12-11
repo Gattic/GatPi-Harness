@@ -45,6 +45,22 @@ function mutationInput(overrides = {}) {
   };
 }
 
+/** An editing run whose lead plans before the coder implements and the reviewer verifies. */
+function plannedMutationInput() {
+  return mutationInput({
+    members: [
+      { handle: "lead", roleId: "researcher", brief: "Plan the change" },
+      { handle: "coder", roleId: "coder", brief: "Implement the plan" },
+      { handle: "reviewer", roleId: "patch-reviewer", brief: "Verify against the plan" },
+    ],
+    tasks: [
+      { taskId: "task_plan", ownerHandle: "lead", scope: "Plan the change", acceptanceCriteria: ["Plan registered"], expectedArtifacts: ["evidence_packet"] },
+      { taskId: "task_code", ownerHandle: "coder", scope: "Implement the plan", acceptanceCriteria: ["Patch captured"], expectedArtifacts: ["proposed_patch"], dependencies: ["task_plan"] },
+      { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify against the plan", acceptanceCriteria: ["Candidate passes checks"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_plan", "task_code"] },
+    ],
+  });
+}
+
 function patchFor(task, { path = "src/owned.js", patchHash = CANDIDATE_PATCH, base = BASE, parentRevision = REV, afterHash = "d".repeat(64) } = {}) {
   return {
     artifactId: `artifact_${task.taskId}_r${task.revision}_patch`,
@@ -72,8 +88,8 @@ function fakeCandidateBuilder({ fail = null, root = "/repo" } = {}) {
   const calls = [];
   return {
     calls,
-    async build({ runId, artifacts }) {
-      calls.push({ runId, artifacts });
+    async build({ runId, root: runRoot, artifacts }) {
+      calls.push({ runId, root: runRoot, artifacts });
       if (fail) throw fail;
       const changedPaths = artifacts.flatMap((artifact) => artifact.changedPaths).map((entry) => ({ path: entry.path, beforeHash: entry.beforeHash, afterHash: entry.afterHash }));
       const first = artifacts[0];
@@ -159,7 +175,15 @@ function makeMutationService(cwd, options = {}) {
     candidateBuilder: options.builder || fakeCandidateBuilder({ root: cwd }),
     patchService: options.patchService || fakePatchService(),
     postApplyTests: options.postApplyTests || fakePostApplyTests(),
+    createWorktree: options.createWorktree || null,
+    workspaces: options.workspaces || null,
   });
+}
+
+/** The workspace manager's tree removal, recording which workspaces a settled run removes. */
+function fakeWorkspaces() {
+  const removed = [];
+  return { removed, removeTree: (subagentId) => { removed.push(subagentId); return { removed: true }; } };
 }
 
 function candidateOf(service, runId) {
@@ -226,11 +250,13 @@ function candidateOf(service, runId) {
   const builder = fakeCandidateBuilder({ root: happyCwd });
   const patches = fakePatchService();
   const tests = fakePostApplyTests();
-  const happy = makeMutationService(happyCwd, { builder, patchService: patches, postApplyTests: tests }).service;
+  const happyWorkspaces = fakeWorkspaces();
+  const happy = makeMutationService(happyCwd, { builder, patchService: patches, postApplyTests: tests, workspaces: happyWorkspaces }).service;
   const created = happy.create(mutationInput(), { defer: true });
   const runId = created.runId;
   assert.equal(created.run.mutation, "isolated");
   assert.equal(created.run.planApproved, true);
+  assert.deepEqual(created.run.worktree, { root: happyCwd, branch: "swarm/fixture", baseRevision: "0".repeat(40), uncommittedPaths: 0 }, "the run records the worktree it owns");
   const driven = await happy.drive(runId);
   assert.equal(driven.terminal, true);
   const projection = happy.projection(runId);
@@ -241,6 +267,7 @@ function candidateOf(service, runId) {
   assert.equal(projection.run.candidate.verified, true);
   assert.equal(builder.calls.length, 1, "one composite candidate is built");
   assert.equal(builder.calls[0].artifacts.length, 1);
+  assert.equal(builder.calls[0].root, happyCwd, "the candidate is built from the run worktree");
   assert.equal(patches.applies.length, 1, "the candidate is applied once");
   assert.equal(patches.applies[0].explicit, true);
   assert.equal(patches.applies[0].preview.patchHash, CANDIDATE_PATCH, "the exact verified candidate is applied");
@@ -259,7 +286,20 @@ function candidateOf(service, runId) {
   assert.equal(receipt.verificationId, verification.verificationId);
   assert.deepEqual(receipt.tests.map((test) => [test.command, test.status]), [["npm run build", "passed"], ["npm test", "passed"]]);
   assert.ok(receipt.tests.every((test) => test.outputTail === null), "a passing command keeps no output");
+  const happyAttempts = happy.projection(runId).attempts.map((attempt) => attempt.subagentId);
+  assert.deepEqual(happyWorkspaces.removed.sort(), [...happyAttempts, `candidate_${runId}`].sort(), "the settled run removes the tree of every member and candidate workspace");
   console.log("mutation happy path passed");
+
+  // ---- A run without a worktree cannot build or apply a candidate -------------
+  // Editing runs journaled before runs owned a worktree applied to the session
+  // checkout; that path is gone, so such a run blocks instead.
+  const legacyCwd = tmpFixture("pi-swarm-m3-legacy-");
+  const legacy = makeMutationService(legacyCwd, { createWorktree: () => null }).service;
+  const legacyRun = legacy.create(mutationInput(), { defer: true });
+  assert.equal(legacyRun.run.worktree, null);
+  const legacyResult = await legacy.drive(legacyRun.runId);
+  assert.equal(legacyResult.code, "SWARM_RUN_WORKTREE_MISSING");
+  assert.equal(legacy.projection(legacyRun.runId).run.state, "blocked");
 
   // ---- Planned run: the lead's plan is the coder's and verifier's input --------
   const plannedCwd = tmpFixture("pi-swarm-m3-planned-");
@@ -274,18 +314,7 @@ function candidateOf(service, runId) {
     if (task.taskId === "task_plan") return { resultStatus: "succeeded", disposition: "completed", artifacts: [{ artifactId: `artifact_${attempt.attemptId}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: "Plan for the module refactor", roadmapPlan } }] };
     return plannedHandler(context);
   };
-  const plannedRun = plannedService.create(mutationInput({
-    members: [
-      { handle: "lead", roleId: "researcher", brief: "Plan the change" },
-      { handle: "coder", roleId: "coder", brief: "Implement the plan" },
-      { handle: "reviewer", roleId: "patch-reviewer", brief: "Verify against the plan" },
-    ],
-    tasks: [
-      { taskId: "task_plan", ownerHandle: "lead", scope: "Plan the change", acceptanceCriteria: ["Plan registered"], expectedArtifacts: ["evidence_packet"] },
-      { taskId: "task_code", ownerHandle: "coder", scope: "Implement the plan", acceptanceCriteria: ["Patch captured"], expectedArtifacts: ["proposed_patch"], dependencies: ["task_plan"] },
-      { taskId: "task_verify", ownerHandle: "reviewer", scope: "Verify against the plan", acceptanceCriteria: ["Candidate passes checks"], expectedArtifacts: ["verification_receipt"], dependencies: ["task_plan", "task_code"] },
-    ],
-  }), { defer: true });
+  const plannedRun = plannedService.create(plannedMutationInput(), { defer: true });
   await plannedService.drive(plannedRun.runId);
   assert.equal(plannedService.projection(plannedRun.runId).run.state, "succeeded");
   assert.deepEqual(seenInputs.task_plan, []);
@@ -376,6 +405,62 @@ function candidateOf(service, runId) {
   assert.match(coderInboxes[1][0].body, /Summary: The candidate does not build\.[\s\S]*Finding \(high\): src\/owned\.js calls a helper that no longer exists[\s\S]*Check: build failed/);
   assert.equal(looped.tasks.find((task) => task.taskId === "task_code").correctionRounds, 1);
   console.log("mutation correction loop passed");
+
+  // ---- A plan finding goes to the lead, whose revised plan the coder implements --
+  const planVerdictRun = async (name, { failingVerdicts }) => {
+    const cwd = tmpFixture(`pi-swarm-m5-${name}-`);
+    const builder = fakeCandidateBuilder({ root: cwd });
+    const service = makeMutationService(cwd, { builder }).service;
+    const seen = { task_plan: [], task_code: [], task_verify: [] };
+    service.executor.executeAttempt = (context) => {
+      const { task, packet, attempt } = context;
+      context.onLaunched({ subagentId: `sub_${attempt.attemptId}` });
+      seen[task.taskId].push({ revision: task.revision, inputs: packet.inputs.map((input) => input.roadmapPlan?.title || null), posts: packet.posts.map((post) => ({ kind: post.kind, authorHandle: post.authorHandle, body: post.body })) });
+      const round = seen[task.taskId].length;
+      if (task.taskId === "task_plan") {
+        return { resultStatus: "succeeded", disposition: "completed", artifacts: [{ artifactId: `artifact_${attempt.attemptId}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: `Plan revision ${round}`, roadmapPlan: { title: `Plan v${round}`, milestones: [{ title: "Change", goals: [`Implement plan v${round}`] }] } } }] };
+      }
+      if (task.taskId === "task_code") return { resultStatus: "succeeded", disposition: "completed", artifacts: [patchFor(task)] };
+      if (round <= failingVerdicts) {
+        return {
+          resultStatus: "succeeded",
+          disposition: "completed",
+          artifacts: [{ artifactId: `artifact_${attempt.attemptId}`, type: "evidence_packet", taskId: task.taskId, artifact: { summary: "The plan cannot pass the release check.", findings: [{ scope: "plan", severity: "high", statement: "the plan omits the changelog entry the release check requires" }, { scope: "implementation", statement: "src/owned.js lacks a header comment" }] } }],
+          verification: { outcome: "failed", checks: ["release check failed"], testCommands: TEST_COMMANDS },
+        };
+      }
+      return { resultStatus: "succeeded", disposition: "completed", verification: { outcome: "passed", checks: ["release check passed"], testCommands: TEST_COMMANDS } };
+    };
+    const run = service.create(plannedMutationInput(), { defer: true });
+    await service.drive(run.runId);
+    return { projection: service.projection(run.runId), seen, builder };
+  };
+
+  const planRound = await planVerdictRun("plan-round", { failingVerdicts: 1 });
+  assert.equal(planRound.projection.run.state, "succeeded");
+  assert.equal(planRound.projection.run.terminalReason, "applied-and-tested");
+  assert.deepEqual(planRound.seen.task_plan.map((entry) => entry.revision), [1, 2], "the plan verdict returns to the lead");
+  const leadCorrection = planRound.seen.task_plan[1].posts;
+  assert.equal(leadCorrection.length, 1);
+  assert.equal(leadCorrection[0].kind, "correction_request");
+  assert.equal(leadCorrection[0].authorHandle, "reviewer");
+  assert.match(leadCorrection[0].body, /The plan cannot be implemented as written[\s\S]*Finding \(plan, high\): the plan omits the changelog entry[\s\S]*Finding \(implementation\): src\/owned\.js lacks a header comment/);
+  assert.deepEqual(planRound.seen.task_code.map((entry) => [entry.revision, entry.inputs]), [[1, ["Plan v1"]], [2, ["Plan v2"]]], "the coder implements the revised plan only once the lead revised it");
+  const coderCorrection = planRound.seen.task_code[1].posts;
+  assert.equal(coderCorrection.length, 1);
+  assert.equal(coderCorrection[0].kind, "correction_request");
+  assert.match(coderCorrection[0].body, /@lead revised the plan \(task_plan revision 2\)[\s\S]*Finding \(implementation\): src\/owned\.js lacks a header comment/, "the coder sees why the plan changed, including the implementation findings");
+  assert.deepEqual(planRound.seen.task_verify.map((entry) => entry.inputs), [["Plan v1"], ["Plan v2"]], "the verifier checks the new candidate against the revised plan");
+  assert.equal(planRound.builder.calls.length, 2, "no candidate is built from the patch of the superseded plan");
+  console.log("mutation plan verdict round passed");
+
+  const planBound = await planVerdictRun("plan-bound", { failingVerdicts: Infinity });
+  assert.equal(planBound.projection.run.state, "failed");
+  assert.equal(planBound.projection.run.terminalReason, "verification-failed", "plan rounds are bounded by maxAutoCorrections");
+  assert.equal(planBound.seen.task_plan.length, 4, "the default three automatic corrections return the plan verdict to the lead");
+  assert.equal(planBound.seen.task_code.length, 4);
+  assert.equal(planBound.seen.task_verify.length, 4);
+  console.log("mutation plan verdict bound passed");
 
   // ---- A pass from a workspace that no longer holds the candidate is not a pass
   const divergedCwd = tmpFixture("pi-swarm-m3-diverged-");
@@ -492,7 +577,7 @@ function candidateOf(service, runId) {
   assert.equal(testLoopInboxes.length, 2);
   assert.equal(testLoopInboxes[1].length, 1);
   assert.equal(testLoopInboxes[1][0].kind, "correction_request");
-  assert.match(testLoopInboxes[1][0].body, /applied to the parent working tree, but its tests failed there, so it was rolled back[\s\S]*1 earlier test command\(s\) passed[\s\S]*Failed: npm test \(exit code 1\)[\s\S]*FAIL test\/owned\.test\.js: expected 2, got 3/);
+  assert.match(testLoopInboxes[1][0].body, /applied to the run worktree, but its tests failed there, so it was rolled back[\s\S]*1 earlier test command\(s\) passed[\s\S]*Failed: npm test \(exit code 1\)[\s\S]*FAIL test\/owned\.test\.js: expected 2, got 3/);
   assert.equal(testLooped.tasks.find((task) => task.taskId === "task_code").correctionRounds, 1);
   const testLoopApplications = testLoop.journal(testLoopRun.runId).state().applications;
   assert.deepEqual(testLoopApplications.map((application) => application.outcome), ["tests-failed", "applied"]);
@@ -525,7 +610,8 @@ function candidateOf(service, runId) {
     return { status: "interrupted", tests: [{ command: commands[0], status: "interrupted", exitCode: null, timedOut: false, durationMs: 1, outputTail: "", error: "stopped by the run" }] };
   };
   const cancelPatches = fakePatchService();
-  const cancelled = makeMutationService(cancelCwd, { patchService: cancelPatches, postApplyTests: blockingTests }).service;
+  const cancelWorkspaces = fakeWorkspaces();
+  const cancelled = makeMutationService(cancelCwd, { patchService: cancelPatches, postApplyTests: blockingTests, workspaces: cancelWorkspaces }).service;
   const cancelRun = cancelled.create(mutationInput(), { defer: true });
   const cancelDrive = cancelled.drive(cancelRun.runId);
   await started;
@@ -536,6 +622,7 @@ function candidateOf(service, runId) {
   assert.equal(cancelProjection.applied, false);
   assert.equal(cancelProjection.applyReceipt.outcome, "interrupted");
   assert.equal(cancelProjection.applyReceipt.tests[0].status, "interrupted");
+  assert.equal(cancelWorkspaces.removed.length, 3, "a cancelled run removes its workspace trees too");
   console.log("mutation apply controls passed");
 
   // ---- The policy enforcer decides every candidate write and test command ----

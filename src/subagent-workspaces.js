@@ -18,6 +18,11 @@ const SENSITIVE_BASENAME = /^(?:\.env(?:\..*)?|.*(?:credential|credentials|secre
 // apply puts each changed path to the policy enforcer as a session's own write.
 const PATH_POLICIES = new Set(["protected", "unrestricted"]);
 const PI_EXCLUDE_HEADER = "# Pi role runtime private state";
+// Pi tools write runtime state under the .pi/ of whichever directory they run
+// in, so the exclusion covers every level; a leading **/ also matches the root.
+const PI_EXCLUDE_BLOCK = `${PI_EXCLUDE_HEADER}\n**/.pi/*\n`;
+// The block an earlier harness wrote: the header and its .pi exclusion lines.
+const PI_EXCLUDE_EXISTING = new RegExp(`(^|\\n)${PI_EXCLUDE_HEADER}\\n(?:(?:\\*\\*/)?\\.pi/\\*?(?:\\n|$))+`);
 
 function sha256(value) { return crypto.createHash("sha256").update(value).digest("hex"); }
 function nowIso() { return new Date().toISOString(); }
@@ -124,9 +129,10 @@ function ensurePiIgnored(root) {
   const file = path.isAbsolute(infoExclude) ? infoExclude : path.join(root, infoExclude);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  const migrated = current.replace(new RegExp(`(^|\\n)${PI_EXCLUDE_HEADER}\\n\\.pi/(?=\\n|$)`), (_match, start) => `${start}${PI_EXCLUDE_HEADER}\n.pi/*`);
-  if (migrated !== current) fs.writeFileSync(file, migrated);
-  else if (!/(^|\n)\.pi\/\*?(?:\n|$)/.test(current)) fs.appendFileSync(file, `${current && !current.endsWith("\n") ? "\n" : ""}${PI_EXCLUDE_HEADER}\n.pi/*\n`);
+  const next = PI_EXCLUDE_EXISTING.test(current)
+    ? current.replace(PI_EXCLUDE_EXISTING, (_match, start) => `${start}${PI_EXCLUDE_BLOCK}`)
+    : `${current}${current && !current.endsWith("\n") ? "\n" : ""}${PI_EXCLUDE_BLOCK}`;
+  if (next !== current) fs.writeFileSync(file, next);
 }
 function repositoryFingerprint(cwd, { maxFiles = 20000, pathPolicy = "protected" } = {}) {
   const root = repositoryRoot(cwd);
@@ -196,6 +202,7 @@ class SubagentWorkspaceManager {
     this.maxPatchBytes = maxPatchBytes;
     this.maxChangedPaths = maxChangedPaths;
   }
+  workspaceDir(subagentId) { return path.join(this.rootDir, String(subagentId).replace(/[^A-Za-z0-9_.-]/g, "_")); }
   leaseFile(workspaceDir) { return path.join(workspaceDir, "lease.json"); }
   readLease(workspaceDir) { try { return readPrivateJson(this.leaseFile(workspaceDir)); } catch { return null; } }
   readCapture(workspaceDir) {
@@ -217,7 +224,7 @@ class SubagentWorkspaceManager {
     const taskHash = sha256(String(task || ""));
     const conflict = this.activeLeases().find((lease) => lease.parentRoot === root && lease.parentSessionId === parentSessionId && lease.taskHash === taskHash);
     if (conflict && !(allowParallelWorkspace && Number.isInteger(mergeOrder))) { const error = new Error(`mutable workspace lease already active for this parent task: ${conflict.subagentId}`); error.code = "SUBAGENT_WORKSPACE_LEASE_CONFLICT"; throw error; }
-    const workspaceDir = path.join(this.rootDir, String(subagentId).replace(/[^A-Za-z0-9_.-]/g, "_"));
+    const workspaceDir = this.workspaceDir(subagentId);
     const treeDir = path.join(workspaceDir, "tree");
     if (fs.existsSync(workspaceDir)) { const error = new Error(`workspace already exists: ${workspaceDir}`); error.code = "SUBAGENT_WORKSPACE_EXISTS"; throw error; }
     ensurePrivateDir(workspaceDir);
@@ -335,7 +342,12 @@ class SubagentWorkspaceManager {
     const indexPath = String(git(lease.cwd, ["rev-parse", "--git-path", "index"])).trim();
     const realIndex = path.isAbsolute(indexPath) ? indexPath : path.join(lease.cwd, indexPath);
     const captureIndex = path.join(lease.workspaceDir, `capture-${Date.now()}.index`);
+    const realIndexStat = fs.statSync(realIndex);
     writePrivateBuffer(captureIndex, fs.readFileSync(realIndex));
+    // Git rechecks the content of an entry modified no earlier than its index
+    // file (racy-clean detection). The copy keeps the original index time, so a
+    // same-size rewrite in the second the baseline was checked out is still seen.
+    fs.utimesSync(captureIndex, realIndexStat.atime, realIndexStat.mtime);
     const env = { GIT_INDEX_FILE: captureIndex };
     git(lease.cwd, ["add", "-A", "--"], { env });
     // A changed path the workspace never transfers stays out of the patch
@@ -418,6 +430,22 @@ class SubagentWorkspaceManager {
     try { git(lease.parentRoot, ["worktree", "prune"]); } catch {}
     return { removed: true, workspaceDir: lease.workspaceDir };
   }
+  /**
+   * Remove a finished workspace's checkout but keep its lease, capture and
+   * patch, so a settled swarm run holds no trees and stays diagnosable. A
+   * workspace still leased, or never created, is left alone.
+   */
+  removeTree(subagentId) {
+    const workspaceDir = this.workspaceDir(subagentId);
+    const lease = this.readLease(workspaceDir);
+    if (!lease || lease.state === "active" || lease.state === "tree-removed") return { removed: false, workspaceDir };
+    if (fs.existsSync(lease.cwd)) {
+      try { git(lease.parentRoot, ["worktree", "remove", "--force", lease.cwd]); } catch { fs.rmSync(lease.cwd, { recursive: true, force: true }); }
+    }
+    try { git(lease.parentRoot, ["worktree", "prune"]); } catch {}
+    writePrivateJson(this.leaseFile(workspaceDir), { ...lease, state: "tree-removed", treeRemovedAt: nowIso() });
+    return { removed: true, workspaceDir };
+  }
 }
 
 module.exports = {
@@ -432,6 +460,7 @@ module.exports = {
   forbiddenPathReason,
   pathForbidden,
   repositoryRoot,
+  ensurePiIgnored,
   resolveProjectWorktree,
   repositoryFingerprint,
   repositoryStorageEstimate,

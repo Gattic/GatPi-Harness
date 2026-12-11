@@ -179,6 +179,27 @@ assert.ok(invalidated.anomalies.some((entry) => entry.code === "verification-alr
 // Budget blocks move a member out of eligibility and surface an alert.
 const quota = reduceSwarmEvents([...baseEvents(), ev(15, "budget.blocked", { memberId: "member_b", kind: "quota", reason: "provider-quota", dedupeKey: "quota:b" }, { actor: SYSTEM })], RUN);
 assert.equal(quota.members.member_b.status, "blocked_quota");
+
+// A failed attempt on an unavailable provider is not counted against the
+// member: the run blocks with the provider, and a resume re-admits the member.
+// The same failure without the provider mark fails it (no retries in RUN).
+const providerSettled = (extra) => ev(12, "attempt.settled", { attemptId: "attempt_a1", resultStatus: "failed", disposition: null, reason: "SUBAGENT_PROVIDER_UNREACHABLE", subagentId: "sub_a", receiptId: "rcpt_a", ...extra }, { actor: SYSTEM });
+const providerPrefix = [...baseEvents().slice(0, 10), ev(11, "attempt.launched", { attemptId: "attempt_a1", subagentId: "sub_a", receiptId: "rcpt_a", continuityMode: "context-packet" }, { actor: SYSTEM })];
+const provider = { failureClass: "provider-unreachable", model: "stub/stub-model" };
+const providerBlocked = reduceSwarmEvents([
+  ...providerPrefix,
+  providerSettled({ providerUnavailable: provider }),
+  ev(13, "run.blocked", { reason: "recovery-provider-unavailable:provider-unreachable:stub/stub-model", code: "SUBAGENT_PROVIDER_UNREACHABLE", detail: "Connection error.", provider }, { actor: SYSTEM }),
+], RUN);
+assert.equal(providerBlocked.run.state, "blocked");
+assert.equal(providerBlocked.members.member_a.status, "blocked_approval", "the member waits with the run instead of failing");
+assert.equal(providerBlocked.tasks.task_collect.status, "assigned", "its task stays open");
+assert.deepEqual(providerBlocked.run.blockedProvider, { ...provider, blockedSeq: 13 });
+assert.equal(providerBlocked.run.blockedDetail, "Connection error.");
+const providerResumed = reduceSwarmEvents([...providerPrefix, providerSettled({ providerUnavailable: provider }), ev(13, "run.blocked", { reason: "recovery-provider-unavailable:provider-unreachable:stub/stub-model", provider }, { actor: SYSTEM }), ev(14, "run.resumed", { reason: "provider-available:stub/stub-model" }, { actor: { kind: "system", id: "swarm-provider-probe" } })], RUN);
+assert.equal(providerResumed.members.member_a.status, "runnable", "the resume re-admits the member");
+assert.equal(providerResumed.run.blockedProvider, undefined);
+assert.equal(reduceSwarmEvents([...providerPrefix, providerSettled({})], RUN).members.member_a.status, "failed", "an unmarked failure still counts");
 assert.equal(quota.alerts.length, 1);
 assert.equal(quota.alerts[0].dedupeKey, "quota:b");
 

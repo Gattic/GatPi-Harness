@@ -15,8 +15,21 @@ const SYNTHESIS_ITEMS_MAX = 32;
 const RESULT_STATUSES = Object.freeze(["succeeded", "failed", "cancelled", "timed_out"]);
 const VERIFICATION_STATUSES = Object.freeze(["unchecked", "passed", "failed"]);
 // The exact shell commands, run from the repository root, that build and test
-// the verified change; a swarm runs them again on the parent tree after applying it.
+// the verified change; a swarm runs them again in its worktree after applying it.
 const VERIFICATION_TEST_COMMANDS_SCHEMA = Object.freeze({ type: "array", maxItems: 16, items: { type: "string", minLength: 1, maxLength: 2000 } });
+// A swarm candidate verifier says where each finding must be fixed: in the
+// plan the producers implement, or in the producers' patch.
+const CANDIDATE_FINDING_SCOPES = Object.freeze(["plan", "implementation"]);
+const CANDIDATE_FINDING_SCHEMA = Object.freeze({
+  type: "object",
+  required: ["scope", "statement"],
+  properties: {
+    scope: { enum: CANDIDATE_FINDING_SCOPES },
+    statement: { type: "string", minLength: 1, maxLength: 2000 },
+    severity: { type: "string", maxLength: 40 },
+    path: { type: "string", maxLength: 500 },
+  },
+});
 
 const ROADMAP_PLAN_SCHEMA = Object.freeze({
   type: "object",
@@ -464,6 +477,8 @@ module.exports = {
   ROLE_CONTRACT_VERSION,
   RESULT_STATUSES,
   VERIFICATION_STATUSES,
+  CANDIDATE_FINDING_SCOPES,
+  CANDIDATE_FINDING_SCHEMA,
   ROADMAP_GOAL_MAX_LENGTH,
   EVIDENCE_TEXT_MAX_LENGTH,
   EVIDENCE_ID_MAX_LENGTH,

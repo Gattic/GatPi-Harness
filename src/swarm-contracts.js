@@ -143,6 +143,7 @@ const SWARM_LIMIT_BOUNDS = Object.freeze({
   maxAttemptRetries: { min: 0, max: 10 },
   maxAutoCorrections: { min: 0, max: 10 },
   testCommandTimeoutMs: { min: 60_000, max: 6 * 60 * 60_000 },
+  providerBackoffMs: { min: 100, max: 10 * 60_000 },
 });
 
 /**
@@ -151,9 +152,12 @@ const SWARM_LIMIT_BOUNDS = Object.freeze({
  * verdict or a failed post-apply test is returned to a producer per task. Both
  * only bound what the runtime does on its own, so an unattended run always ends;
  * operator corrections and re-admissions are not counted against them.
- * `testCommandTimeoutMs` bounds each test command the runtime runs on the
- * parent tree after applying a verified candidate, so a hung command cannot keep
- * a run from settling.
+ * `testCommandTimeoutMs` bounds each test command the runtime runs in the
+ * run worktree after applying a verified candidate, so a hung command cannot keep
+ * a run from settling. `providerBackoffMs` is the first wait, doubling up to
+ * `PROVIDER_BACKOFF_MAX_MS`, before a run blocked on an unavailable model
+ * provider probes it again, and before a member whose model request failed is
+ * retried.
  */
 const DEFAULT_SWARM_LIMITS = Object.freeze({
   maxMembers: 4,
@@ -165,7 +169,15 @@ const DEFAULT_SWARM_LIMITS = Object.freeze({
   maxAttemptRetries: 2,
   maxAutoCorrections: 3,
   testCommandTimeoutMs: 60 * 60_000,
+  providerBackoffMs: 30_000,
 });
+const PROVIDER_BACKOFF_MAX_MS = 10 * 60_000;
+
+/** The wait before the `count`-th consecutive provider retry or probe. */
+function providerBackoffDelay(limits, count) {
+  const initial = Number(limits?.providerBackoffMs || DEFAULT_SWARM_LIMITS.providerBackoffMs);
+  return Math.min(initial * 2 ** Math.max(0, count - 1), PROVIDER_BACKOFF_MAX_MS);
+}
 
 const HANDLE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const ID_PATTERN = /^[a-z][a-z0-9_]{0,79}$/;
@@ -234,6 +246,7 @@ function resolveSwarmConfig(env = process.env) {
     maxAttemptRetries: read("PI_SWARM_MAX_ATTEMPT_RETRIES", DEFAULT_SWARM_LIMITS.maxAttemptRetries, SWARM_LIMIT_BOUNDS.maxAttemptRetries),
     maxAutoCorrections: read("PI_SWARM_MAX_AUTO_CORRECTIONS", DEFAULT_SWARM_LIMITS.maxAutoCorrections, SWARM_LIMIT_BOUNDS.maxAutoCorrections),
     testCommandTimeoutMs: read("PI_SWARM_TEST_TIMEOUT_MS", DEFAULT_SWARM_LIMITS.testCommandTimeoutMs, SWARM_LIMIT_BOUNDS.testCommandTimeoutMs),
+    providerBackoffMs: read("PI_SWARM_PROVIDER_BACKOFF_MS", DEFAULT_SWARM_LIMITS.providerBackoffMs, SWARM_LIMIT_BOUNDS.providerBackoffMs),
   };
   return Object.freeze({
     schemaVersion: SWARM_SCHEMA_VERSION,
@@ -439,7 +452,7 @@ function validateSwarmPlan(input) {
  * The test commands a verifier declared for its verdict: one to sixteen
  * non-empty commands of at most 2000 characters each. Anything else is refused
  * as a whole and yields no commands, because running a trimmed or partial list
- * on the parent tree would not be the check the verifier passed.
+ * in the run worktree would not be the check the verifier passed.
  */
 function normalizeTestCommands(value) {
   if (!Array.isArray(value) || !value.length || value.length > 16) return [];
@@ -487,6 +500,7 @@ module.exports = {
   SWARM_CONTRACT_VERSION,
   SWARM_LIMIT_BOUNDS,
   DEFAULT_SWARM_LIMITS,
+  providerBackoffDelay,
   RUN_STATES,
   TERMINAL_RUN_STATES,
   MEMBER_STATES,

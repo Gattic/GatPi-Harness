@@ -19,7 +19,7 @@ const { EvidenceStore, createEvidencePacket } = require("../src/evidence-binder.
 const { currentMemorySourceEvidence } = require("../src/memory-effectiveness-source.js");
 const { ROLE_OUTPUT_SCHEMAS, validateJsonSchema } = require("../src/role-result-schemas.js");
 const { DEFAULT_ROLE_CONTRACTS } = require("../src/role-contracts.js");
-const { requireTestCommands } = require("../src/swarm-subagent-executor.js");
+const { candidateVerifierContract } = require("../src/swarm-subagent-executor.js");
 const { HermesAdvisoryAdapter } = require("../src/integration-boundary.js");
 
 const piPackageRoot = requirePiPackageRoot("extension-load tests");
@@ -790,9 +790,10 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           process.env.PI_ROLE_CONTRACT_B64 = Buffer.from(JSON.stringify(malformedContract)).toString("base64url");
           assert.throws(() => fn(stubPi({ commands: [], tools: [] })), /both allows and denies: write/);
 
-          // A swarm candidate verifier's contract requires verification.testCommands;
-          // the child must carry them into the envelope its validator checks.
-          const candidateVerifier = requireTestCommands(DEFAULT_ROLE_CONTRACTS.find((role) => role.roleId === "patch-reviewer"));
+          // A swarm candidate verifier's contract requires verification.testCommands
+          // and a scope on every finding; the child must carry both into the
+          // envelope its validator checks.
+          const candidateVerifier = candidateVerifierContract(DEFAULT_ROLE_CONTRACTS.find((role) => role.roleId === "patch-reviewer"));
           process.env.PI_ROLE_CONTRACT_B64 = Buffer.from(JSON.stringify(candidateVerifier)).toString("base64url");
           const verifierState = { commands: [], tools: [], toolDefs: [], hooks: [], activeTools: [] };
           fn(stubPi(verifierState));
@@ -805,8 +806,12 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
             verification: { status: "passed", evidence: ["npm test passed"], testCommands: ["npm run build", "npm test"] },
           };
           await assert.rejects(() => verifierSubmit.execute("verdict-without-commands", { ...verdict, verification: { status: "passed", evidence: ["npm test passed"] } }, undefined, undefined, submitContext), /\$\.verification\.testCommands missing required property/, "a verdict without test commands is refused while the child can still correct it");
-          const submittedVerdict = await verifierSubmit.execute("verdict", { ...verdict, schemaVersion: 1 }, undefined, undefined, submitContext);
+          await assert.rejects(() => verifierSubmit.execute("finding-without-scope", { ...verdict, findings: [{ statement: "the plan omits the changelog" }] }, undefined, undefined, submitContext), /\$\.findings\[0\]\.scope missing required property/, "a finding without a scope is refused while the child can still correct it");
+          const planFinding = { scope: "plan", severity: "high", statement: "the plan omits the changelog entry the release check requires", path: "CHANGELOG.md" };
+          const submittedVerdict = await verifierSubmit.execute("verdict", { ...verdict, findings: [planFinding], schemaVersion: 1 }, undefined, undefined, submitContext);
           assert.deepEqual(submittedVerdict.details.result.verification.testCommands, ["npm run build", "npm test"], "the submitted envelope carries the verifier's test commands");
+          assert.deepEqual(submittedVerdict.details.result.findings, [planFinding], "the submitted envelope carries each finding's scope");
+          assert.match(JSON.stringify(verifierSubmit.parameters), /"scope":\{"enum":\["plan","implementation"\]\}/, "the model-visible schema names the finding scopes");
           assert.equal(submittedVerdict.details.result.schemaVersion, 2, "a submitted schemaVersion never replaces the sidecar's envelope identity");
         } finally {
           if (oldEnabled === undefined) delete process.env.PI_ROLE_SIDECAR; else process.env.PI_ROLE_SIDECAR = oldEnabled;

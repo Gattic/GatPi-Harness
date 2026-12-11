@@ -55,18 +55,21 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    same path. Every swarm workspace (producer, candidate and verifier) uses the `unrestricted`
    path policy, so `.pi/` source and secret-named files are seeded, captured and applied like any
    other path, and the member's role sidecar lets its file tools reach `.pi/` inside that isolated
-   checkout (never `.git`). A shared-readonly member has no workspace and works in the parent
-   tree, so it stays `protected`. Ordinary subagent workspaces and transfers stay `protected`
+   checkout (never `.git`). A shared-readonly member has no workspace and works in the run's
+   worktree (decision 12), so it stays `protected`. Ordinary subagent workspaces and transfers stay `protected`
    and still leave those paths out. The transfer's path policy belongs to its caller: the swarm adapter's patch service
    is unrestricted, the subagent service's is protected, and either refuses a capture taken under
    the other policy. Git's own path rules still apply: Git never stages or applies a `.git` path,
    and a workspace's `.git` is a file, so no workspace patch can change Git metadata. Pi runtime
-   state stays out because the harness ignores the children of `.pi/` (`.pi/*`) in the shared
-   `info/exclude`, which still lets a repository's `.gitignore` re-include tracked `.pi/` source
-   such as a new extension file. The parent stays
+   state stays out because the harness ignores the children of every `.pi/` directory
+   (`**/.pi/*`) in the shared `info/exclude`. Pi tools write state under the `.pi/` of whichever
+   directory they run in, so nested state is neither seeded nor part of the parent fingerprint, and
+   a tool writing it mid-run cannot make the parent stale. Ignoring the children rather than `.pi/`
+   itself still lets a repository's `.gitignore` re-include tracked `.pi/` source such as a new
+   extension file. The run worktree stays
    unchanged until the candidate passed independent verification; the run then applies and tests
-   it itself (decision 15). The application first puts every changed path to the policy enforcer
-   as a write to the parent and every test command as a `bash` call, with the same project
+   it there itself (decision 15). The application first puts every changed path to the policy
+   enforcer as a write to the run worktree and every test command as a `bash` call, with the same project
    policy, approval store and shared mode as a session's own tool calls; any refusal applies
    nothing, blocks the run and names the `/policy-approve` keys. The application then uses the
    existing verified patch service and its rollback. Auto-routing stays default `off`; creating
@@ -120,7 +123,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     `needs_input`. Its task stays open and the scheduler holds it (`awaiting-reply`) until a post
     arrives; the question wakes the asked member, whose `answer` wakes the asker with its task.
     A question nobody answers cannot stall the run: once nothing else can run, the asker resumes
-    with `wakeReason: "no-reply"`, and whatever it submits then settles its task. A dependent with no registered prerequisite evidence is
+    with `wakeReason: "no-reply"`, and whatever it submits then settles its task. A member woken
+    by a post before its task is ready may yield `blocked_dependency`; posts alone no longer wake
+    it, and the scheduler resumes it with its task once the task's prerequisites have settled. A dependent with no registered prerequisite evidence is
     told so explicitly. The published run view forwards each attempt's `inputArtifactIds`, and
     Fleet flags a dependent attempt that received none (`⚠ no prerequisite evidence`).
 12. **The default `/swarm <task>` run edits files; `/swarm readonly <task>` is the analysis run.**
@@ -133,15 +138,31 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
     candidate workspace but never edit: its verdict is bound to that workspace still holding
     exactly the candidate, and a pass from a workspace whose content diverged (changed, added or
     reverted paths, or an unreadable capture) is recorded as `not-run` with the diverged paths.
-    The parent changes only when the run applies its verified candidate and tests it there
-    (decision 15). There is no `mutation` or `apply` subcommand. A readonly run's members cannot
+    An editing run owns a Git worktree, `<project>/.worktrees/swarm-<id>` on branch
+    `swarm/<slug>-<id>`, created from the session checkout's HEAD when the run is created
+    (`src/swarm-worktree.js`); `.worktrees/` is made ignored through Git's local exclude file when
+    no rule covers it. `run.created` journals its root, branch and base revision. Every member
+    works from it: workspaces are leased from it, shared-readonly members run in it, the
+    candidate is built from it, and the run applies and tests the candidate in it (decision 15).
+    The session checkout is never written, so edits made there during a long run cannot make the
+    apply stale and the run's builds never touch its build directories. Uncommitted session
+    changes are not in the run worktree; the `/swarm` reply counts them. Pi's runtime state is
+    made ignored (`**/.pi/*`, decision 6) before the worktree is created, so the count names only
+    the operator's changes. The applied result stays
+    uncommitted on the run branch; committing, merging and removing the worktree are operator
+    actions. Once a run settles (including a cancel), the runtime removes the checkout of every
+    member and candidate workspace it leased and keeps each workspace's lease, `capture.json`
+    and patch, so a settled run holds no trees but stays diagnosable; a workspace still leased
+    is left alone, and the run worktree stays. A run journaled before runs owned a worktree cannot build or apply a candidate and
+    blocks with `SWARM_RUN_WORKTREE_MISSING`. There is no `mutation` or `apply` subcommand. A readonly run's members cannot
     change files, so the lead submits a bounded `roadmapPlan` and the worker checks it against the
     repository and turns it into file-level change steps (`task_refine`). Neither readonly task
     asks for execution or a board post the runtime does not require; the operator is pointed at
     `/swarm <task>` to implement changes. Artifact bodies, including the plan, are readable
     through `/swarm artifacts` and `swarm_orchestrate artifacts` with `includeBodies`. The
     published run view carries the candidate digest and whether it was applied; `/swarm candidate`
-    shows the application receipt with each test command's result.
+    shows the run worktree, its branch and the application receipt with each test command's
+    result.
 13. **Swarm members and runs are unbudgeted.** A member attempt launches with a `budget: null`
     launch contract and requests no budget, so no model-call, tool-call, wall-clock or queue-wait
     limit, and no role-sidecar submission phase, ends it before it submits or fails. The executor
@@ -162,7 +183,8 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
       failed (an invalid submission, an empty patch, a crashed child) is re-admitted while its
       consecutive failures stay within the bound, and its task is released rather than failed.
       Each retry is preceded by a `system_notice` post naming the failure code and message, so the
-      member can avoid repeating it. Quota and approval blocks keep their own classification.
+      member can avoid repeating it. An unavailable model provider is not a member failure and is
+      not counted (decision 16).
     - `maxAutoCorrections` (default 3, `PI_SWARM_MAX_AUTO_CORRECTIONS`): a `failed` verdict on the
       current candidate is returned to the producers whose patches it integrates. Each producer
       task is revised through the ordinary correction path with a `correction_request` post
@@ -170,36 +192,83 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
       invalidated, and the producer's next attempt starts from its own newest patch for the task
       (seeded into its new workspace, so the next patch is cumulative). The rebuilt candidate is
       verified again. Past the bound the run settles `failed` with `verification-failed`.
+    - A candidate verifier gives every finding a `scope`: `implementation` when the producers'
+      patch must change, `plan` when the plan they implement cannot be implemented as written or
+      would not achieve the run task. Its contract requires the scope (the child's validator and
+      the parent's both enforce it), so a finding without one is refused while the child can
+      still correct it. A failed verdict with a plan finding goes instead to the plan's author:
+      the prerequisites of the producer tasks that are not themselves producer tasks
+      (`task_plan`). That task is revised with the verdict as its `correction_request`, the
+      candidate is invalidated, and the lead's next attempt is shown its previous plan to revise.
+      While the plan is being revised no candidate is built. Once the revised plan settles, every
+      producer task that settled before it is revised by the runtime with a `correction_request`
+      that quotes the plan correction (so the producers also see the implementation findings);
+      the producer continues from its previous patch with the revised plan as input, and the new
+      candidate is verified, applied and tested as usual. A plan round counts once against the
+      plan task and once against each producer task, and is not started once any of them reached
+      `maxAutoCorrections`; the run then settles `failed` with `verification-failed`.
     A run journaled before a bound existed replays with that bound at zero, so its recorded
     outcomes never change. Operator corrections and re-admissions do not count against either
     bound; corrections the runtime returns for failed post-apply tests (decision 15) count
-    against `maxAutoCorrections` with the verifier's.
+    against `maxAutoCorrections` with the verifier's. An operator correction of the plan task
+    likewise revises the producers once the revised plan settles.
 15. **An editing run applies and tests its verified candidate.** The patch-reviewer's verdict
     names, in `verification.testCommands`, 1-16 shell commands that build the candidate and run
     its tests from the repository root, as it ran them in its workspace. A candidate verifier's
     contract requires them, so the child's own validator refuses a verdict without them while it
     can still resubmit; the runtime records a pass without valid commands as `not-run`. Once
-    every task settled and the current candidate passed, the pump applies it: the policy
-    enforcer decides the writes and commands (decision 6), then `SubagentPatchService.apply`
-    revalidates the exact candidate against the parent fingerprint, applies it and runs the
-    commands as its post-apply check, in order, in the session's shell
+    every task settled and the current candidate passed, the pump applies it to the run worktree
+    (decision 12): the policy enforcer decides the writes and commands (decision 6), then a
+    `SubagentPatchService` bound to the run worktree revalidates the exact candidate against the
+    worktree's fingerprint, applies it and runs the commands there as its post-apply check, in
+    order, in the session's shell
     (`src/swarm-post-apply-tests.js`). Each command is bounded by `testCommandTimeoutMs`
     (default 1 hour, `PI_SWARM_TEST_TIMEOUT_MS`), and its whole process group is stopped on the
-    deadline or a cancel. The parent keeps the candidate only if every command passed and the
-    tree still matches the applied candidate afterwards, so the commands may write only
+    deadline or a cancel. The run worktree keeps the candidate only if every command passed and
+    the tree still matches the applied candidate afterwards, so the commands may write only
     Git-ignored paths such as build directories. Every outcome is journaled as
     `application.recorded` with bounded per-command receipts:
     - All commands pass: the run settles `succeeded` with `applied-and-tested`.
-    - A command fails or times out: the patch service rolls the parent back, and the failing
+    - A command fails or times out: the patch service rolls the run worktree back, and the failing
       command and its output tail go to the producers as a `correction_request`, exactly like a
       failed verdict; the rebuilt candidate is verified, applied and tested again. Past
       `maxAutoCorrections` the run settles `failed` with `post-apply-tests-failed`.
-    - The parent changed since the candidate was captured, a command could not start, or the
+    - The run worktree changed since the candidate was captured, a command could not start, or the
       rollback conflicts: the run settles `failed` with `apply-failed` and the receipt names the
       cause and any recovery record.
     - A policy refusal blocks the run; after `/policy-approve`, `/swarm resume` applies again.
     - A cancel or a closing session stops the tests and waits for the rollback; the application
       is `interrupted` and is retried when the run continues.
+16. **A provider outage blocks the run; it does not fail it.** A failed model request keeps the
+    provider's own message (one line, at most 400 characters, credential patterns removed) and a
+    class (`src/provider-failures.js`): `provider-unreachable` (refused, DNS, timeout, a cut
+    stream, including a response the connection ended before its finish reason, 502/503/504), `provider-limit` (429, rate, quota or usage limits) or `provider-error`
+    (anything else). The board and `/swarm status` (`blockedDetail`) show that message.
+    - Inside an attempt, a role child whose request is unreachable continues the same session
+      after 2 s, doubling, up to five times (`SubagentRunner`), so a blip does not discard the
+      attempt's work. Pi leaves the failed request out of the next request's context. Pi's own
+      auto-retry cannot be switched on per child: its RPC command persists to the operator's
+      global settings. Task RPC children keep stopping at their first failure.
+    - An attempt that still ends `provider-unreachable` or `provider-limit` settles with a
+      `providerUnavailable` mark, which `maxAttemptRetries` does not count, and the runtime
+      appends `run.blocked` with reason `recovery-provider-unavailable:<class>:<model>`, the
+      message and the provider. The member gets no retry notice. While blocked, the runtime waits
+      `providerBackoffMs` (default 30 s, `PI_SWARM_PROVIDER_BACKOFF_MS`), doubling with each
+      consecutive provider failure up to 10 minutes, then probes: an unreachable provider is
+      asked `GET <baseUrl>/models` (any answer below 500 means up), and a limit is simply waited
+      out. A reachable provider appends `run.resumed` with the `swarm-provider-probe` actor, which
+      re-admits the held members. The run has no outage deadline; it stays blocked with a
+      `provider-unavailable` watchdog alert until the provider answers or an operator resumes or
+      cancels it.
+    - A `provider-error` attempt is an ordinary counted failure, retried only after the same
+      backoff (`retryAfter` on the settlement; the scheduler defers the member and the runtime
+      wakes the pump when it ends).
+    - `/swarm <task>` and `/swarm readonly <task>` probe every member's resolved model endpoint
+      before creating the run and refuse with `SWARM_PROVIDER_UNREACHABLE`, naming the member,
+      model, endpoint, probe error and the `PI_ROLE_MODEL_*` variable to change. No run, roadmap
+      or workspace is created.
+    The quota block (`budget.blocked`, member status `blocked_quota`) that nothing could clear is
+    no longer recorded; the reducer still folds it so journals that contain it replay unchanged.
 
 ## Source mapping
 
@@ -243,8 +312,17 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 ## Open blockers and unrun gates
 
 - Harness lint passes via `npm run lint` (`scripts/check-lint.mjs`); no ESLint blocker remains.
-- Real-provider execution is intentionally unrun: provider-free fixtures plus an offline real-RPC
-  child exercise the executor without quota or network dependence.
+- The deterministic suite stays provider-free. `tests/swarm-e2e-real-rpc.test.js` runs the
+  editing template through real `pi --mode rpc` children against a scripted model server.
+  The live gate (fix plan M7, 2026-12-11) ran real runs on sparky0 through a real `pi` parent
+  loading this harness: a dead endpoint was refused at preflight; a scratch canary and the
+  Play2Train lighting canary reached `applied-and-tested` in their run worktrees with the
+  session checkout unchanged; and a client-side outage during the coder attempt blocked the
+  run, which the probe resumed. It is a documented operator procedure, not part of
+  `npm run check`.
+- An operator cannot take over a run whose parent process ended: `/swarm recover` and
+  `swarm_orchestrate reconcile` pass no takeover, so the run stays with its dead owner
+  (decision 10).
 - M6 opt-in remote placement remains deferred by design.
 
 ## Verification evidence
@@ -259,7 +337,9 @@ secret-named edits reach apply and negative controls), `tests/swarm-candidate.te
 workspace composite build over a dirty baseline with rollback, carrying `.pi/` and secret-named
 paths that a protected transfer refuses) and `tests/swarm-adapter.test.js` pass.
 `tests/subagent-workspaces.test.js` and `tests/subagent-patch-transfer.test.js` cover the path
-policies: protected exclusion, unrestricted seeding and capture, the `.pi/*` exclude migration,
+policies: protected exclusion, unrestricted seeding and capture, nested `.pi/` state kept out of
+seeding and the fingerprint, the in-place `**/.pi/*` exclude migration, a same-second same-size
+edit still captured,
 seed and transfer policy mismatches, and the subagent service leasing the requested policy.
 Dependency handoff is covered by `tests/swarm-scheduler.test.js` (newest current prerequisite
 packet selected), `tests/swarm-runtime.test.js` (a prerequisite that posts nothing still hands its

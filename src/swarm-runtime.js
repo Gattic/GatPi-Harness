@@ -19,6 +19,7 @@ const {
   SWARM_SCHEMA_VERSION,
   SWARM_PROJECTION_VERSION,
   DEFAULT_SWARM_LIMITS,
+  providerBackoffDelay,
   IDLE_MEMBER_STATES,
   DISPOSITIONS,
   resolveSwarmConfig,
@@ -45,6 +46,7 @@ const scheduler = require("./swarm-scheduler");
 const channel = require("./swarm-child-channel");
 const { applyRoadmapPlan, reconcileRoadmapPlan } = require("./roadmap-plan-application");
 const { projectSwarmRun, projectSwarmDetail } = require("./swarm-projection");
+const { createRunWorktree } = require("./swarm-worktree");
 const { FileApprovalStore, enforceToolCall, formatEnforcementDecision } = require("./policy-enforcement");
 const { policyMode } = require("./policy-mode");
 const { gatePolicy } = require("./acp-permission-gate");
@@ -87,6 +89,21 @@ function testReceipts(testRun) {
  * One runtime-authored post body from `lines`, bounded to the run's post limit.
  * A body that matches a credential pattern is replaced by `withheld`.
  */
+/**
+ * The worktree an editing run builds, applies and tests in. A run journaled
+ * before runs owned a worktree has none and cannot apply.
+ */
+function runRoot(state) {
+  const root = state.run.worktree?.root;
+  if (!root) throw runtimeError("SWARM_RUN_WORKTREE_MISSING", `editing run ${state.runId} has no run worktree; it was created before editing runs owned one`);
+  return root;
+}
+
+/** Correction rounds of one task that the runtime or a member requested, not an operator. */
+function automaticCorrectionRounds(state, taskId) {
+  return state.posts.filter((post) => post.kind === "correction_request" && post.taskId === taskId && post.authorKind !== "operator").length;
+}
+
 function boundedNote(limits, lines, withheld) {
   const note = sanitizePostText(lines.join("\n"));
   const bounded = note.length > limits.maxPostChars ? `${note.slice(0, limits.maxPostChars - 1)}…` : note;
@@ -129,8 +146,11 @@ class SwarmService {
     journalFactory = null,
     resolveAttempt = null,
     candidateBuilder = null,
-    patchService = null,
+    patchServiceFor = null,
     postApplyTests = null,
+    providerProbe = null,
+    createWorktree = createRunWorktree,
+    workspaces = null,
     env = process.env,
   } = {}) {
     this.cwd = cwd;
@@ -151,8 +171,15 @@ class SwarmService {
     this.journalFactory = journalFactory || ((runId) => new SwarmJournal({ cwd, runId }));
     this.resolveAttempt = resolveAttempt;
     this.candidateBuilder = candidateBuilder;
-    this.patchService = patchService;
+    // (root) => the verified patch service bound to one run's worktree.
+    this.patchServiceFor = patchServiceFor;
+    this.createWorktree = createWorktree;
+    // The workspace manager whose member and candidate trees a settled run removes.
+    this.workspaces = workspaces;
     this.postApplyTests = postApplyTests;
+    // ({ runId, model }) => Promise<{ reachable, detail }>; without one, a run
+    // blocked on its provider is re-admitted once its backoff has passed.
+    this.providerProbe = providerProbe;
     this.runs = new Map();
     this.listeners = new Set();
     this.closed = false;
@@ -193,7 +220,7 @@ class SwarmService {
   entry(runId) {
     let entry = this.runs.get(runId);
     if (!entry) {
-      entry = { runId, journal: this.journalFactory(runId), pumping: null, controllers: new Map(), watchdogTimer: null, lastWatchdog: null };
+      entry = { runId, journal: this.journalFactory(runId), pumping: null, controllers: new Map(), watchdogTimer: null, lastWatchdog: null, wakeTimer: null, providerTimer: null, providerFailures: 0 };
       this.runs.set(runId, entry);
     }
     return entry;
@@ -290,7 +317,7 @@ class SwarmService {
         tasks: taskSpecs,
         contractFor: (roleId) => this.roleContractFor(roleId),
         candidateBuilder: this.candidateBuilder,
-        patchService: this.patchService,
+        patchServiceFor: this.patchServiceFor,
         postApplyTests: this.postApplyTests,
       });
     } else {
@@ -299,6 +326,9 @@ class SwarmService {
     if (options.defer !== true) this.assertExecutor();
 
     const runId = newSwarmId("swarm");
+    // An editing run works, applies and tests in its own worktree, never in the
+    // session checkout.
+    const worktree = mutationMode === "isolated" ? this.createWorktree({ cwd: this.cwd, runId, task }) : null;
     const journal = this.journal(runId);
 
     journal.createManifest({ task, title: String(input.title || task).slice(0, 240), parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, mutation: mutationMode, limits });
@@ -310,7 +340,7 @@ class SwarmService {
     journal.append({
       type: "run.created",
       actor,
-      payload: { task, title: String(input.title || task).slice(0, 240), limits, mutation: mutationMode, parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null },
+      payload: { task, title: String(input.title || task).slice(0, 240), limits, mutation: mutationMode, parentSessionId: input.parentSessionId || null, parentBranchId: input.parentBranchId || null, ...(worktree ? { worktree } : {}) },
       idempotencyKey: `${runId}:created`,
     });
     memberSpecs.forEach((spec, index) => {
@@ -742,8 +772,7 @@ class SwarmService {
     }
     const yieldDisposition = settlement?.yieldRecord?.disposition || (DISPOSITIONS.includes(raw.disposition) ? raw.disposition : null);
     const disposition = yieldDisposition || (resultStatus === "succeeded" ? "completed" : null);
-    const quotaCodes = new Set(["SUBAGENT_QUEUE_TIMEOUT", "SUBAGENT_QUEUE_SATURATED", "SUBAGENT_PREFLIGHT_BLOCKED", "PROVIDER_QUOTA_EXCEEDED", "PROVIDER_RATE_LIMITED", "ROLE_ROLLOUT_DENIED"]);
-    const blockedKind = error && quotaCodes.has(String(error.code || "")) ? "quota" : null;
+    const providerFailure = resultStatus === "failed" && raw.providerFailure?.failureClass ? { failureClass: raw.providerFailure.failureClass, model: raw.providerFailure.model || null } : null;
     return {
       attemptId: settlement?.attemptId || null,
       memberId: settlement?.memberId || null,
@@ -751,7 +780,7 @@ class SwarmService {
       disposition,
       reason: error?.code || raw.reason || (yieldDisposition ? `yield-${yieldDisposition}` : null),
       detail: error?.message || raw.detail || null,
-      blockedKind,
+      providerFailure,
       subagentId: raw.subagentId || null,
       receiptId: raw.receiptId || null,
       continuityMode: raw.continuityMode || null,
@@ -770,16 +799,15 @@ class SwarmService {
     const attempt = normalized.attemptId ? state.attempts[normalized.attemptId] : null;
     if (!attempt) return null;
     if (!["reserved", "launched"].includes(attempt.status)) return null;
-    // An admission block is recorded before the attempt outcome so the reducer
-    // classifies the member as retryable rather than terminally failed.
-    if (normalized.blockedKind) {
-      journal.append({
-        type: "budget.blocked",
-        actor: { kind: "system", id: "swarm-runtime" },
-        payload: { memberId: attempt.memberId, kind: normalized.blockedKind, reason: normalized.reason || "quota", dedupeKey: `quota:${attempt.memberId}:${normalized.reason || "quota"}` },
-        idempotencyKey: `${runId}:quota:${attempt.attemptId}`,
-      });
-    }
+    // An unreachable or limited provider blocks the run rather than failing the
+    // member; any other failed model request is retried after a backoff.
+    const entry = this.entry(runId);
+    const failureClass = normalized.providerFailure?.failureClass || null;
+    const providerUnavailable = failureClass === "provider-unreachable" || failureClass === "provider-limit" ? normalized.providerFailure : null;
+    if (normalized.resultStatus === "succeeded") entry.providerFailures = 0;
+    const retryAfter = failureClass === "provider-error"
+      ? new Date(this.clock() + providerBackoffDelay(state.run.limits, consecutiveFailures(state, attempt.memberId) + 1)).toISOString()
+      : null;
     journal.append({
       type: "attempt.settled",
       actor: { kind: "system", id: "swarm-runtime" },
@@ -792,9 +820,22 @@ class SwarmService {
         receiptId: normalized.receiptId,
         continuityMode: normalized.continuityMode,
         usage: normalized.usage,
+        ...(providerUnavailable ? { providerUnavailable } : {}),
+        ...(retryAfter ? { retryAfter } : {}),
       },
       idempotencyKey: `${runId}:settled:${attempt.attemptId}`,
     });
+    if (providerUnavailable && !isTerminalRunState(journal.state().run.state) && journal.state().run.state !== "cancelling") {
+      // The `recovery` prefix lets the probe's resume, or an operator's,
+      // re-admit the members this block holds.
+      journal.append({
+        type: "run.blocked",
+        actor: { kind: "system", id: "swarm-runtime" },
+        payload: { reason: `recovery-provider-unavailable:${providerUnavailable.failureClass}:${providerUnavailable.model || "unknown-model"}`, code: normalized.reason, detail: String(normalized.detail || "").slice(0, 600), provider: providerUnavailable },
+        idempotencyKey: `${runId}:blocked:provider:${attempt.attemptId}`,
+      });
+      entry.providerFailures += 1;
+    }
     for (const artifact of normalized.artifacts) this.registerArtifact(runId, { ...artifact, producerAttemptId: attempt.attemptId, taskId: artifact.taskId || attempt.taskId }, journal);
     // A member that asked a question has not reached a verdict yet.
     if (normalized.verification && normalized.disposition !== "needs_input") {
@@ -821,6 +862,9 @@ class SwarmService {
    */
   noticeRetry(runId, attempt, normalized, journal) {
     if (normalized.resultStatus !== "failed") return null;
+    // A blocked provider is not the member's failure; it resumes the same task.
+    const failureClass = normalized.providerFailure?.failureClass;
+    if (failureClass === "provider-unreachable" || failureClass === "provider-limit") return null;
     const state = journal.state();
     const member = state.members[attempt.memberId];
     if (member?.status !== "runnable") return null;
@@ -836,58 +880,120 @@ class SwarmService {
     });
   }
 
-  /** Return the verifier's failed verdict on the current candidate to its producers. */
+  /**
+   * Return the verifier's failed verdict on the current candidate. A verdict
+   * with a plan finding goes to the plan's author, whose revised plan the
+   * producers then implement (`reviseStaleProducers`); any other failed verdict
+   * goes to the producers.
+   */
   returnFailedVerdict(runId, verifierAttempt, journal) {
     const state = journal.state();
     if (!state.candidate || state.candidate.invalidatedSeq) return [];
-    const note = this.verdictNote(state, verifierAttempt, state.candidate);
-    return this.returnToProducers(runId, journal, { actor: { kind: "member", id: verifierAttempt.memberId }, note });
+    const actor = { kind: "member", id: verifierAttempt.memberId };
+    const planTaskIds = this.planTaskIds(state);
+    const planFinding = (this.verdictPacket(state, verifierAttempt)?.payload?.findings || []).some((finding) => finding?.scope === "plan");
+    if (planFinding && planTaskIds.length) {
+      const note = this.verdictNote(state, verifierAttempt, state.candidate, "The plan cannot be implemented as written: revise it to resolve every plan finding below. The producers then implement your revised plan.");
+      return this.returnCorrections(runId, journal, { actor, note, taskIds: planTaskIds, boundTaskIds: [...planTaskIds, ...this.candidateProducerTaskIds(state)] });
+    }
+    const note = this.verdictNote(state, verifierAttempt, state.candidate, "Fix every point below; your workspace starts from your previous patch.");
+    return this.returnToProducers(runId, journal, { actor, note });
   }
 
   /**
    * Send a failure of the current candidate back to the producers whose patches
    * it integrates. Each producer task is revised with the note posted to its
    * owner as a correction request, and the owner's next attempt starts from its
-   * own previous patch. The automatic rounds are bounded per task, counting every
-   * correction the runtime or a member requested; past the bound the run settles
-   * on the failure.
+   * own previous patch.
    */
   returnToProducers(runId, journal, { actor, note }) {
+    const taskIds = this.candidateProducerTaskIds(journal.state());
+    return this.returnCorrections(runId, journal, { actor, note, taskIds, boundTaskIds: taskIds });
+  }
+
+  /**
+   * Revise each task with the note posted to its owner as a correction request.
+   * The automatic rounds are bounded per task, counting every correction the
+   * runtime or a member requested; once any bounded task reached the bound the
+   * run settles on the failure instead.
+   */
+  returnCorrections(runId, journal, { actor, note, taskIds, boundTaskIds }) {
     const state = journal.state();
-    const candidate = state.candidate;
-    if (!candidate || candidate.invalidatedSeq) return [];
+    if (!state.candidate || state.candidate.invalidatedSeq || !taskIds.length) return [];
     const limit = Number(state.run.limits?.maxAutoCorrections || 0);
-    const taskIds = [...new Set((candidate.artifactIds || []).map((artifactId) => state.artifacts[artifactId]?.taskId).filter(Boolean))];
-    const automaticRounds = (taskId) => state.posts.filter((post) => post.kind === "correction_request" && post.taskId === taskId && post.authorKind !== "operator").length;
-    if (!taskIds.length || taskIds.some((taskId) => automaticRounds(taskId) >= limit)) return [];
+    if (boundTaskIds.some((taskId) => automaticCorrectionRounds(state, taskId) >= limit)) return [];
     return taskIds.map((taskId) => this.requestCorrection({ runId, taskId, note, actor }).taskId);
   }
 
+  /** The producer tasks whose patches the current candidate integrates. */
+  candidateProducerTaskIds(state) {
+    return [...new Set((state.candidate?.artifactIds || []).map((artifactId) => state.artifacts[artifactId]?.taskId).filter(Boolean))];
+  }
+
+  /** The prerequisites of producer tasks that are not producer tasks: the plan the producers implement. */
+  planTaskIds(state) {
+    const producers = this.mutationTasks(state);
+    const producerIds = new Set(producers.map((task) => task.taskId));
+    return [...new Set(producers.flatMap((task) => task.dependencies || []))].filter((taskId) => state.tasks[taskId] && !producerIds.has(taskId));
+  }
+
+  /**
+   * Revise every settled producer task that settled before one of its
+   * prerequisites was revised: its patch implements a superseded plan. The note
+   * carries the correction that revised the prerequisite. The producer's next
+   * attempt starts from its previous patch and receives the revised plan as
+   * input; no candidate is built from a stale patch meanwhile (`buildCandidate`).
+   */
+  reviseStaleProducers(runId, journal) {
+    const state = journal.state();
+    const revised = [];
+    for (const task of this.mutationTasks(state)) {
+      if (task.status !== "settled") continue;
+      const prerequisite = (task.dependencies || []).map((taskId) => state.tasks[taskId]).find((dependency) => dependency?.status === "settled" && dependency.revisedSeq && dependency.revisedSeq > task.settledSeq);
+      if (!prerequisite) continue;
+      const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
+      const handle = state.members[prerequisite.ownerMemberId]?.handle || prerequisite.ownerMemberId;
+      const correction = state.posts.filter((post) => post.kind === "correction_request" && post.taskId === prerequisite.taskId).at(-1);
+      const reason = correction ? journal.readContent(correction.contentRef)?.body : null;
+      const lines = [`@${handle} revised the plan (${prerequisite.taskId} revision ${prerequisite.revision}). Implement the revised plan, delivered as your input; your workspace starts from your previous patch.`];
+      if (reason) lines.push(`The plan was revised for this correction:\n${reason}`);
+      const note = boundedNote(limits, lines, lines[0]);
+      revised.push(this.requestCorrection({ runId, taskId: task.taskId, note, actor: { kind: "system", id: "swarm-runtime" } }).taskId);
+    }
+    return revised;
+  }
+
+  /** The evidence packet the verifier submitted with its verdict. */
+  verdictPacket(state, verifierAttempt) {
+    return Object.values(state.artifacts).find((artifact) => artifact.producerAttemptId === verifierAttempt.attemptId && artifact.type === "evidence_packet") || null;
+  }
+
   /** The verifier's own summary, findings and checks, bounded to one post. */
-  verdictNote(state, verifierAttempt, candidate) {
+  verdictNote(state, verifierAttempt, candidate, instruction) {
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
     const handle = state.members[verifierAttempt.memberId]?.handle || "verifier";
-    const packet = Object.values(state.artifacts).find((artifact) => artifact.producerAttemptId === verifierAttempt.attemptId && artifact.type === "evidence_packet");
+    const packet = this.verdictPacket(state, verifierAttempt);
     const receipt = state.artifacts[`artifact_${verifierAttempt.attemptId}_verification`];
-    const lines = [`@${handle} failed candidate ${candidate.digest.slice(0, 16)}. Fix every point below; your workspace starts from your previous patch.`];
+    const lines = [`@${handle} failed candidate ${candidate.digest.slice(0, 16)}. ${instruction}`];
     if (packet?.payload?.summary) lines.push(`Summary: ${packet.payload.summary}`);
     for (const finding of packet?.payload?.findings || []) {
       const text = typeof finding === "string" ? finding : finding?.statement || finding?.observation || finding?.detail || JSON.stringify(finding);
-      lines.push(`- Finding${finding?.severity ? ` (${finding.severity})` : ""}: ${text}`);
+      const labels = [finding?.scope, finding?.severity].filter(Boolean).join(", ");
+      lines.push(`- Finding${labels ? ` (${labels})` : ""}: ${text}`);
     }
     for (const check of receipt?.payload?.checks || []) lines.push(`- Check: ${typeof check === "string" ? check : JSON.stringify(check)}`);
-    return boundedNote(limits, lines, `@${handle} failed candidate ${candidate.digest.slice(0, 16)}; its findings matched a credential pattern and were withheld. Re-check your patch against the plan and the repository's checks.`);
+    return boundedNote(limits, lines, `@${handle} failed candidate ${candidate.digest.slice(0, 16)}; its findings matched a credential pattern and were withheld. Re-check the plan and the patch against the run task and the repository's checks.`);
   }
 
-  /** The post-apply test that failed on the parent tree, bounded to one post. */
+  /** The post-apply test that failed in the run worktree, bounded to one post. */
   testFailureNote(state, candidate, testRun) {
     const limits = state.run.limits || DEFAULT_SWARM_LIMITS;
     const failed = testRun.tests[testRun.tests.length - 1];
-    const lines = [`Candidate ${candidate.digest.slice(0, 16)} passed review and was applied to the parent working tree, but its tests failed there, so it was rolled back. Fix the failure; your workspace starts from your previous patch.`];
+    const lines = [`Candidate ${candidate.digest.slice(0, 16)} passed review and was applied to the run worktree, but its tests failed there, so it was rolled back. Fix the failure; your workspace starts from your previous patch.`];
     if (testRun.tests.length > 1) lines.push(`- ${testRun.tests.length - 1} earlier test command(s) passed.`);
     lines.push(`- Failed: ${failed.command} (${failed.timedOut ? `timed out after ${limits.testCommandTimeoutMs} ms` : `exit code ${failed.exitCode}`})`);
     if (failed.outputTail) lines.push(`Output tail:\n${failed.outputTail}`);
-    return boundedNote(limits, lines, `Candidate ${candidate.digest.slice(0, 16)} failed its tests on the parent tree (${failed.command}) and was rolled back; its output matched a credential pattern and was withheld. Run that command in your workspace and fix the failure.`);
+    return boundedNote(limits, lines, `Candidate ${candidate.digest.slice(0, 16)} failed its tests in the run worktree (${failed.command}) and was rolled back; its output matched a credential pattern and was withheld. Run that command in your workspace and fix the failure.`);
   }
 
   /** Accept one runtime-authored post: content first, then the journaled post. */
@@ -1029,7 +1135,7 @@ class SwarmService {
     else if (outcome === "passed" && !checks.length) outcome = "not-run";
     else if (outcome === "passed" && !testCommands.length) {
       // The runtime tests the applied candidate with these commands; a pass
-      // without them leaves nothing to run on the parent tree.
+      // without them leaves nothing to run in the run worktree.
       outcome = "not-run";
       checks.push("the verifier declared no valid test commands to run on the applied candidate");
     }
@@ -1097,6 +1203,8 @@ class SwarmService {
     const tasks = this.mutationTasks(state);
     if (!tasks.length) throw runtimeError("SWARM_CANDIDATE_NO_PRODUCERS", "the mutation run declares no producer task");
     if (tasks.some((task) => task.status !== "settled")) return null;
+    // While a plan is being revised, the settled patches implement the old one.
+    if (tasks.some((task) => (task.dependencies || []).some((taskId) => state.tasks[taskId]?.status !== "settled"))) return null;
     const patches = tasks.map((task) => {
       const patch = this.currentPatchFor(state, task);
       if (!patch) throw runtimeError("SWARM_CANDIDATE_PATCH_MISSING", `mutation task ${task.taskId} settled without a current proposed patch`);
@@ -1106,6 +1214,7 @@ class SwarmService {
     const descriptors = patches.map((patch) => ({ artifactId: patch.artifactId, taskId: patch.taskId, revision: patch.revision, baseFingerprint: patch.baseFingerprint, changedPaths: patch.changedPaths, artifact: patch.payload }));
     const built = await this.candidateBuilder.build({
       runId,
+      root: runRoot(state),
       parentSessionId: state.run.parentSessionId,
       task: state.run.task,
       artifacts: patches.map((patch) => patch.payload),
@@ -1123,7 +1232,7 @@ class SwarmService {
   }
 
   /**
-   * Apply the verified candidate to the parent tree and run the verifier's test
+   * Apply the verified candidate to the run worktree and run the verifier's test
    * commands there. The operator authorized this by starting the editing run;
    * the policy enforcer still decides every changed path and every command
    * first. The verified patch service revalidates the exact candidate against
@@ -1164,8 +1273,9 @@ class SwarmService {
     let testRun = null;
     let receipt;
     try {
-      preview = this.patchService.preview(candidate.capture);
-      const result = await this.patchService.apply(preview, {
+      const patchService = this.patchServiceFor(runRoot(state));
+      preview = patchService.preview(candidate.capture);
+      const result = await patchService.apply(preview, {
         explicit: true,
         verify: async ({ cwd }) => {
           testRun = await this.postApplyTests({ cwd, commands: testCommands, timeoutMs: limits.testCommandTimeoutMs, signal: controller.signal });
@@ -1210,7 +1320,7 @@ class SwarmService {
   }
 
   /**
-   * Applying a candidate writes each changed path to the parent tree and then
+   * Applying a candidate writes each changed path to the run worktree and then
    * runs each test command there, so the policy enforcer decides every path and
    * command exactly as it decides a session's own write and bash tool calls: the
    * project policy file, the approval store and the shared policy mode. Nothing
@@ -1329,6 +1439,11 @@ class SwarmService {
         const settledState = await this.settleCancellation(runId, state);
         return { terminal: true, state: settledState, launched, reason: "cancelled" };
       }
+      if (state.run.state === "blocked" && state.run.blockedProvider) {
+        this.recordWatchdog(runId);
+        this.scheduleProviderProbe(runId);
+        return { terminal: false, blocked: true, reason: "run-blocked", code: "SWARM_PROVIDER_UNAVAILABLE", state: journal.state() };
+      }
       // Settlement is decided before any further activation: once every task is
       // settled and every declared artifact verified, waking members to read
       // remaining posts would spend inference without changing the outcome.
@@ -1342,6 +1457,7 @@ class SwarmService {
         if (application.outcome === "blocked") return { terminal: false, blocked: true, reason: "run-blocked", code: "SWARM_APPLY_POLICY_DENIED", state: journal.state() };
         continue;
       }
+      if (state.run.mutation === "isolated" && this.reviseStaleProducers(runId, journal).length) continue;
       if (state.run.mutation === "isolated" && (!state.candidate || state.candidate.invalidatedSeq)) {
         try {
           const candidate = await this.buildCandidate(runId);
@@ -1378,12 +1494,72 @@ class SwarmService {
         this.emit(runId);
         continue;
       }
+      if (plan.reason === "retry-backoff") {
+        this.scheduleWake(runId, plan.wakeAt);
+        return { terminal: false, quiescent: true, reason: plan.reason, wakeAt: plan.wakeAt, state: journal.state() };
+      }
       if (plan.quiescent) {
         this.recordWatchdog(runId, plan);
         return { terminal: false, quiescent: true, reason: plan.reason, state: journal.state() };
       }
       return { terminal: false, reason: plan.reason, state: journal.state() };
     }
+  }
+
+  /** Pump again at `wakeAt` (epoch ms), when a member's retry backoff ends. */
+  scheduleWake(runId, wakeAt) {
+    if (this.closed) return;
+    const entry = this.entry(runId);
+    if (entry.wakeTimer) clearTimeout(entry.wakeTimer);
+    entry.wakeTimer = setTimeout(() => {
+      entry.wakeTimer = null;
+      this.schedulePump(runId);
+    }, Math.max(0, wakeAt - this.clock()));
+    entry.wakeTimer.unref?.();
+  }
+
+  /**
+   * While the run is blocked on its model provider, wait a backoff that doubles
+   * with each consecutive provider failure, then probe it. A reachable provider
+   * resumes the run; an unreachable one waits again. The run has no outage
+   * deadline: it stays visibly blocked until the provider answers or an
+   * operator resumes or cancels it.
+   */
+  scheduleProviderProbe(runId) {
+    if (this.closed) return;
+    const entry = this.entry(runId);
+    if (entry.providerTimer) return;
+    const state = entry.journal.state();
+    const delay = providerBackoffDelay(state.run.limits, Math.max(1, entry.providerFailures));
+    entry.providerTimer = setTimeout(() => {
+      entry.providerTimer = null;
+      this.probeProvider(runId).catch((error) => this.recordPumpFailure(runId, error));
+    }, delay);
+    entry.providerTimer.unref?.();
+  }
+
+  async probeProvider(runId) {
+    if (this.closed) return null;
+    const entry = this.entry(runId);
+    const blocked = entry.journal.state();
+    const provider = blocked.run.state === "blocked" ? blocked.run.blockedProvider : null;
+    if (!provider) return null;
+    // A limit is not visible to a probe; waiting out the backoff is the remedy.
+    const probe = provider.failureClass === "provider-unreachable" && this.providerProbe
+      ? await this.providerProbe({ runId, model: provider.model })
+      : { reachable: true };
+    const state = entry.journal.state();
+    if (this.closed || state.run.state !== "blocked" || state.run.blockedProvider?.blockedSeq !== provider.blockedSeq) return null;
+    if (!probe?.reachable) {
+      entry.providerFailures += 1;
+      this.scheduleProviderProbe(runId);
+      return probe;
+    }
+    entry.journal.append({ type: "run.resumed", actor: { kind: "system", id: "swarm-provider-probe" }, payload: { reason: `provider-available:${provider.model || "unknown-model"}` }, idempotencyKey: `${runId}:resume:${state.seq}` });
+    entry.journal.writeSnapshot();
+    this.emit(runId, { kind: "run.resumed" });
+    this.schedulePump(runId);
+    return probe;
   }
 
   async settleCancellation(runId, state) {
@@ -1414,6 +1590,7 @@ class SwarmService {
       idempotencyKey: `${runId}:settled`,
     });
     journal.writeSnapshot();
+    this.removeWorkspaceTrees(runId, journal);
     this.emit(runId);
     return journal.state();
   }
@@ -1439,8 +1616,31 @@ class SwarmService {
       idempotencyKey: `${runId}:settled:${state.seq}`,
     });
     journal.writeSnapshot();
+    this.removeWorkspaceTrees(runId, journal);
     this.emit(runId);
     return journal.state();
+  }
+
+  /**
+   * A settled run needs none of its workspace checkouts: remove the tree of
+   * every member and candidate workspace it leased, keeping each lease, capture
+   * and patch for diagnosis. The run worktree holds the result and stays. A
+   * removal that fails leaves that tree in place; it never changes the run.
+   */
+  removeWorkspaceTrees(runId, journal) {
+    if (!this.workspaces) return { removed: 0, failed: [] };
+    const subagentIds = new Set(Object.values(journal.state().attempts).map((attempt) => attempt.subagentId).filter(Boolean));
+    for (const event of journal.readEvents().events) if (event.type === "candidate.built" && event.payload.subagentId) subagentIds.add(event.payload.subagentId);
+    const result = { removed: 0, failed: [] };
+    for (const subagentId of subagentIds) {
+      try {
+        if (this.workspaces.removeTree(subagentId).removed) result.removed += 1;
+      } catch (error) {
+        result.failed.push({ subagentId, error: String(error?.message || error).slice(0, 200) });
+      }
+    }
+    this.emit(runId, { kind: "workspaces.removed", ...result });
+    return result;
   }
 
   /** Record new watchdog findings, deduplicated by state and epoch. */
@@ -1828,6 +2028,8 @@ class SwarmService {
     for (const [runId, entry] of this.runs) {
       runs += 1;
       if (entry.watchdogTimer) clearTimeout(entry.watchdogTimer);
+      if (entry.wakeTimer) clearTimeout(entry.wakeTimer);
+      if (entry.providerTimer) clearTimeout(entry.providerTimer);
       if (cancelActive) {
         for (const [attemptId, controller] of entry.controllers) {
           try {
@@ -1837,7 +2039,7 @@ class SwarmService {
           }
           controller.abort(runtimeError("SWARM_CLOSED", "swarm orchestration closed with the parent session"));
         }
-        // Wait for the rollback, so the parent tree never keeps an untested candidate.
+        // Wait for the rollback, so the run worktree never keeps an untested candidate.
         if (entry.application) {
           entry.application.controller.abort(runtimeError("SWARM_CLOSED", "swarm orchestration closed with the parent session"));
           await entry.application.settled;

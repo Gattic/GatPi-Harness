@@ -109,12 +109,21 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
   const awaitingReply = [];
   for (const member of Object.values(state.members)) {
     if (TERMINAL_MEMBER_STATES.includes(member.status)) continue;
-    if (!ELIGIBLE_MEMBER_STATES.includes(member.status)) {
+    // A member that yielded on an unsettled dependency (for example, one woken
+    // by a post before its task was ready) resumes once its task is ready.
+    const dependencyResolved = member.status === "blocked_dependency" && Boolean(readyTaskFor(state, member.memberId));
+    if (!ELIGIBLE_MEMBER_STATES.includes(member.status) && !dependencyResolved) {
       result.deferred.push({ memberId: member.memberId, reason: `member-${member.status}` });
       continue;
     }
     if (activeAttemptFor(state, member.memberId)) {
       result.deferred.push({ memberId: member.memberId, reason: "member-active" });
+      continue;
+    }
+    const retryAt = retryBackoffUntil(state, member.memberId);
+    if (retryAt !== null && retryAt > now) {
+      result.deferred.push({ memberId: member.memberId, reason: "retry-backoff" });
+      result.wakeAt = Math.min(result.wakeAt ?? Infinity, retryAt);
       continue;
     }
     const task = readyTaskFor(state, member.memberId);
@@ -157,7 +166,9 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
   if (!result.activations.length && !active.length) {
     const blockers = dependencyBlockers(state);
     result.quiescent = true;
-    if (blockers.length) {
+    if (result.wakeAt) {
+      result.reason = "retry-backoff";
+    } else if (blockers.length) {
       result.blockedTasks = blockers;
       result.reason = "dependency-deadlock";
     } else if (Object.values(state.tasks).some((task) => task.status === "failed")) {
@@ -169,6 +180,21 @@ function nextActivations(state, { now = Date.now(), limits = DEFAULT_SWARM_LIMIT
     }
   }
   return result;
+}
+
+/**
+ * When a member whose last attempt failed may be retried, in epoch ms, or null
+ * when it may run now. Only a failed model request carries a retry time.
+ */
+function retryBackoffUntil(state, memberId) {
+  let latest = null;
+  for (const attempt of Object.values(state.attempts)) {
+    if (attempt.memberId !== memberId || attempt.status !== "settled") continue;
+    if (!latest || attempt.settledSeq > latest.settledSeq) latest = attempt;
+  }
+  if (!latest?.retryAfter || latest.resultStatus !== "failed") return null;
+  const at = Date.parse(latest.retryAfter);
+  return Number.isFinite(at) ? at : null;
 }
 
 /**
@@ -235,7 +261,7 @@ function applicationDue(state) {
 
 /**
  * Whether the run can settle now. An editing run settles once its verified
- * candidate was applied to the parent tree and tested there (`succeeded`), or
+ * candidate was applied to the run worktree and tested there (`succeeded`), or
  * once that application failed; a read-only run settles `succeeded` only when
  * every declared task is settled and every expected artifact is registered.
  */
@@ -297,6 +323,12 @@ function waitingMembers(state) {
 function watchdogFindings(state) {
   const findings = [];
   if (state.run.state !== "running" && state.run.state !== "blocked") return findings;
+  // While the provider is unavailable, idle members and unsettled dependencies
+  // are its consequence, not a deadlock.
+  if (state.run.state === "blocked" && state.run.blockedProvider) {
+    const provider = state.run.blockedProvider;
+    return [{ code: "provider-unavailable", dedupeKey: `provider:${provider.blockedSeq}`, detail: { failureClass: provider.failureClass, model: provider.model, message: state.run.blockedDetail || null } }];
+  }
   const active = activeAttempts(state);
   const waiting = waitingMembers(state);
   const blockers = dependencyBlockers(state);
