@@ -31,6 +31,11 @@
 - `/swarm <task>` and `/swarm readonly <task>` probe each member's model
   endpoint first and refuse to create a run when one is unreachable, naming the
   endpoint and the `PI_ROLE_MODEL_*` variable to change.
+- A model response that ends before its finish reason ("Stream ended without
+  finish_reason", as when the connection to the provider closes mid-response)
+  is now an unreachable provider: the member continues within its attempt and,
+  if the provider stays down, the run blocks and resumes instead of counting a
+  member failure. Found by the live outage canary.
 - A settled or cancelled swarm run now removes the checkouts of the member and
   candidate workspaces it leased, keeping each workspace's lease, capture and
   patch for diagnosis. Workspaces of earlier runs are not touched.

@@ -24,8 +24,14 @@ const UNREACHABLE_PATTERN = new RegExp([
   "fetch failed",
   "network.?error",
   "socket hang up",
+  "socket connection was closed",
   "other side closed",
   "^terminated",
+  // A response stream the connection ended early, as Pi's own transient
+  // stream-termination classifier names it (pi-ai utils/retry.ts).
+  "stream ended (?:without|before)",
+  "stream was interrupted",
+  "stream disconnected before completion",
   "timed? ?out",
   "(?<![a-z0-9])(?:502|503|504)(?![a-z0-9])",
   "bad gateway",

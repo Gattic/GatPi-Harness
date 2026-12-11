@@ -319,6 +319,16 @@ function assertWorkspaceTreesRemoved(repo, run) {
       assert.deepEqual(projection.attempts.map((attempt) => attempt.resultStatus), ["succeeded", "succeeded", "succeeded"], "the child continued its session: no attempt failed");
     });
 
+    // ---- A response the connection ended early is absorbed the same way --------
+    await scenario("ended stream", async ({ repo, swarms, subagents, context }) => {
+      stub.fault("endMidStream", 1, { role: "coder" });
+      const created = await swarms.createEditingRun("Release version 1.0.0", context);
+      const projection = await driveToSettlement(swarms, created.runId, context);
+      assertApplied(projection, repo, subagents, stub);
+      assert.ok(stub.requests.some((request) => request.role === "coder" && request.fault === "endMidStream"), "the coder's response ended early");
+      assert.deepEqual(projection.attempts.map((attempt) => attempt.resultStatus), ["succeeded", "succeeded", "succeeded"], "the child continued its session: no attempt failed");
+    });
+
     // ---- An outage that outlasts the child's retry blocks the run, which resumes --
     await scenario("provider outage", async ({ repo, swarms, subagents, context }) => {
       const created = await swarms.createEditingRun("Release version 1.0.0", context);

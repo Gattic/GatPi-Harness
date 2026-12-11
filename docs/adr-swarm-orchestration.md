@@ -240,7 +240,7 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
 16. **A provider outage blocks the run; it does not fail it.** A failed model request keeps the
     provider's own message (one line, at most 400 characters, credential patterns removed) and a
     class (`src/provider-failures.js`): `provider-unreachable` (refused, DNS, timeout, a cut
-    stream, 502/503/504), `provider-limit` (429, rate, quota or usage limits) or `provider-error`
+    stream, including a response the connection ended before its finish reason, 502/503/504), `provider-limit` (429, rate, quota or usage limits) or `provider-error`
     (anything else). The board and `/swarm status` (`blockedDetail`) show that message.
     - Inside an attempt, a role child whose request is unreachable continues the same session
       after 2 s, doubling, up to five times (`SubagentRunner`), so a blip does not discard the

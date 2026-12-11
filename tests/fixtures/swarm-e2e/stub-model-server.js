@@ -11,7 +11,9 @@
  * number of assistant messages already in the request.
  *
  * Faults are switched by the test: `fault("http503")` answers requests with
- * 503, `fault("dropMidStream")` cuts the stream after the first chunk, either
+ * 503, `fault("dropMidStream")` cuts the stream after the first chunk,
+ * `fault("endMidStream")` ends the response cleanly after it, without a finish
+ * reason, as a connection closed in the middle of a response looks, either
  * optionally only for one role, and `stop()` closes the port so connections are
  * refused. `start()` reopens the same port.
  */
@@ -115,6 +117,12 @@ class StubModelServer {
         if (this.faultMode === "http503") {
           response.writeHead(503, { "content-type": "application/json" });
           response.end(JSON.stringify({ error: { message: "stub service unavailable", type: "server_error" } }));
+          return;
+        }
+        if (this.faultMode === "endMidStream") {
+          response.writeHead(200, { "content-type": "text/event-stream" });
+          response.write(`data: ${JSON.stringify(chunk("stub-end", { role: "assistant", content: "" }))}\n\n`);
+          setTimeout(() => response.end(), 20);
           return;
         }
         if (this.faultMode === "dropMidStream") {

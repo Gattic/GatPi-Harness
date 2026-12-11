@@ -10,6 +10,8 @@ const table = [
   ["Connection error.: connect ECONNREFUSED 192.168.50.160:8888", "provider-unreachable"],
   ["Connection error.: getaddrinfo ENOTFOUND sparky0.local", "provider-unreachable"],
   ["terminated: other side closed (UND_ERR_SOCKET)", "provider-unreachable"],
+  // The live M7 outage: the connection closed in the middle of a response.
+  ["Stream ended without finish_reason", "provider-unreachable"],
   ["503: {\"message\":\"stub service unavailable\",\"type\":\"server_error\"}", "provider-unreachable"],
   ["502 Bad Gateway", "provider-unreachable"],
   ["Request timed out.", "provider-unreachable"],
