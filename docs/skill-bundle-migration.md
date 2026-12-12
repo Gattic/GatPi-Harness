@@ -860,9 +860,15 @@ pre/post user-owned digests match for both `~/.claude/skills` and
 | local | 129 | 0 | 10 | 129/139 |
 | worker-1 | 129 | 0 | 10 | 129/139 |
 
-Evidence: `.pi/fleet-update-skills-pack-2.0-20261027/` and
-`.pi/fleet-update-skills-pack-2.0-20261027-r2/` (per-host preflight, update and
-verify logs plus exit codes). Hosts run the runtime resources of `8b87c31`; the
+Evidence: the durable record of this run is `docs/changelog.md`
+(`## skills-pack-2.0 - 2026-10-27`), with `tests/fleet-skill-gate.test.js`
+guarding the user-owned-digest invariant. The per-host preflight, update and
+verify logs with their exit codes were kept in
+`.pi/fleet-update-skills-pack-2.0-20261027/` and
+`.pi/fleet-update-skills-pack-2.0-20261027-r2/`; both were pruned on 2026-12-12,
+so the digest quoted above belongs to the 129-skill catalog that Skill Foundry
+3.0 replaced on 2026-11-18 and is not in today's `skills/manifest.json`. Hosts
+run the runtime resources of `a2c5ba85`; the
 documentation-only commit that records this result is later on `main`, so hosts
 will fast-forward on the next routine fleet run without changing any installed
 extension or skill.
