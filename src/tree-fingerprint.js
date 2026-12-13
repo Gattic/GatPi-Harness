@@ -9,6 +9,9 @@ const { configurationHash, revisionId } = require("./code-context-revision.js");
 // .worktrees holds linked checkouts of the same repository on other branches;
 // a filesystem fingerprint must cover only this checkout.
 const FALLBACK_IGNORES = new Set([".git", ".pi", ".worktrees", "node_modules"]);
+// Files another user owns (a root container's output in a bind mount) or that
+// vanish mid-walk cannot be hashed; they must not abort the whole walk.
+const UNHASHABLE_FILE_CODES = new Set(["EACCES", "EPERM", "ENOENT"]);
 function boundedFileHash(file, size, maxBytes = 1024 * 1024) {
   const hash = crypto.createHash("sha256").update(String(size));
   if (size <= maxBytes) return hash.update(fs.readFileSync(file)).digest("hex");
@@ -24,6 +27,7 @@ function filesystemRevision(cwd, maxFiles = 10_000) {
   const root = path.resolve(cwd);
   const rows = [];
   let truncated = false;
+  let unhashable = 0;
   const walk = (dir) => {
     let names = [];
     try { names = fs.readdirSync(dir).sort(); } catch { return; }
@@ -36,13 +40,22 @@ function filesystemRevision(cwd, maxFiles = 10_000) {
       const relative = path.relative(root, file).replace(/\\/g, "/");
       if (stat.isSymbolicLink()) rows.push([relative, "symlink", fs.readlinkSync(file)]);
       else if (stat.isDirectory()) walk(file);
-      else if (stat.isFile()) rows.push([relative, stat.size, boundedFileHash(file, stat.size)]);
+      else if (stat.isFile()) {
+        let identity;
+        try { identity = boundedFileHash(file, stat.size); } catch (error) {
+          if (!UNHASHABLE_FILE_CODES.has(error.code)) throw error;
+          unhashable += 1;
+          identity = error.code;
+        }
+        rows.push([relative, stat.size, identity]);
+      }
       if (truncated) return;
     }
   };
   walk(root);
   return {
-    available: !truncated,
+    // A file whose content was not hashed is not covered by the fingerprint.
+    available: !truncated && unhashable === 0,
     source: "filesystem-fallback",
     head: null,
     statusFingerprint: crypto.createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 24),
@@ -50,6 +63,7 @@ function filesystemRevision(cwd, maxFiles = 10_000) {
     dirty: null,
     fileCount: rows.length,
     truncated,
+    unhashable,
   };
 }
 
