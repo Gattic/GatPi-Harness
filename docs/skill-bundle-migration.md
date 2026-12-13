@@ -833,13 +833,14 @@ old gate that required the total skill-directory count to stay identical
 host-home; `114 -> 134` on host-02; `118 -> 138` on host-04), and the
 independent verification phase was skipped. That gate assumed a constant managed
 catalog; it now compares the digest of user-owned (non-managed) skill
-directories instead (commit `8b87c31`, guarded by
-`tests/fleet-skill-gate.test.js`). `scripts/check-all.mjs` passes 308 test files
-after the fix.
+directories instead (commit `8b87c31`, since rewritten — see
+`docs/changelog.md`; guarded by `tests/fleet-skill-gate.test.js`).
+`scripts/check-all.mjs` passes 308 test files after the fix.
 
 The re-run (`skills-pack-2.0-20261027-r2`) fast-forwarded every host to
-`8b87c31` and passed independent verification on all eight: 40 checks per host,
-39 on the shallow `local`/`worker-1` clones, with no failing check. Each
+`8b87c31` (since rewritten — see `docs/changelog.md`) and passed independent
+verification on all eight: 40 checks per host, 39 on the shallow
+`local`/`worker-1` clones, with no failing check. Each
 destination's manifest equals the source manifest
 (`39bda51f7ffbeeba919f2ca522e70c1bb81dcef6d3d1cbe0ca648a0a100e820f`), all 129
 managed skills are present, and each managed content digest equals the expected
