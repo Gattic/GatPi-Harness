@@ -1,5 +1,51 @@
 # Changelog
 
+## tree-fingerprint-capture-cost - 2026-12-13
+
+- A tree fingerprint of a directory that is not a git checkout walks up to
+  10,000 files in process, about 6 s at `$HOME`. Run Deck and the managed-process
+  metrics paid for it once per run or record.
+  - `881c9dc`: the walk no longer aborts on a file it cannot read (EACCES, EPERM,
+    ENOENT). The file is counted in `revision.unhashable` and the fingerprint is
+    not gating-safe, because it did not cover that file's content. `run_deck
+    status` and `finish` had failed with EACCES on the root-owned spill blocks of
+    a container bind-mounted under `$HOME`.
+  - `83258c4`: `run_deck status` prints a run's newest three notes after the
+    terminal-evidence line, with a count of any older ones. The compact listing
+    still omits notes.
+  - `b222369`: `listRunSummaries` captures the tree once per listing. A 20-run
+    listing at `$HOME` made 20 captures and took 137.5 s; it now makes 1 and
+    takes 6.0 s.
+  - `d24a822`: `managedProcessMetrics` shares one capture across its jobs, runs
+    and total summaries, and makes none when no record has a fingerprint.
+    `compareTreeFingerprint` is unchanged: the evidence binder renders `.current`
+    from its missing-fingerprint result.
+- Live check, in a session started at 20:44:23 on `d24a822` (after both module
+  changes). Four `runtime_doctor harnessMetrics` calls at `/home/robert` took
+  6467, 6095, 6021 and 6064 ms (the harness's `durationMs` telemetry), each close
+  to the 6.0-6.1 s of one capture. Before the change the call made about 120
+  captures (42 job and 18 run records with evidence, each summarized under its
+  kind and again in the total), roughly 12 minutes; that figure is estimated from
+  the cost of one capture, not run.
+- Capture count, taken on the last call: an inotify `IN_OPEN` watch on
+  `src/tree-fingerprint-worker.js`, which every capture launches. One known
+  capture in a fresh process gave 1 event. The watch logged 4 events in all, and 1
+  fell inside the call's window (its `generatedAt` to its telemetry end), 0.11 s
+  after the call began, so the call made 1 capture. The other 3 events were the
+  calibration capture and two opens 4.7 s before and 8.6 s after the call, from a
+  process that was not identified.
+- Limit of that count: it is attributed by time window, not by process ID. The
+  watch sees launches from any process on the host that uses this checkout's
+  worker, so another process capturing inside the window would be counted as the
+  call's. The one-capture result also rests on the 6.06 s duration matching the
+  cost of a single capture. Polling the process table for the worker is not a
+  valid method: at a non-git directory the worker exits almost at once and the
+  walk runs in the parent, so a 0.2 s poll caught a known capture in one sample
+  and reported 0 for the live calls.
+- `tests/run-deck-list-fingerprint.test.js` and
+  `tests/managed-process-metrics-fingerprint.test.js` count the worker launches by
+  wrapping `child_process.spawnSync`, with no timing assertions.
+
 ## fleet-retention-sweep - 2026-12-13
 
 - `scripts/fleet-retention-sweep.sh` bounds what the fleet accumulates.
