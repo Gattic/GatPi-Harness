@@ -126,9 +126,9 @@ function readRecords(cwd, kind) {
   });
 }
 
-function managedEvidenceFreshness(cwd, record) {
+function managedEvidenceFreshness(cwd, record, options = {}) {
   const usage = normalizeUsage(record?.managedUsage);
-  return compareTreeFingerprint(cwd, usage.finalTree);
+  return compareTreeFingerprint(cwd, usage.finalTree, options);
 }
 
 function summarize(cwd, records) {

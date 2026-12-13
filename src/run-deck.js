@@ -17,6 +17,7 @@ const { findProcesses } = require("./process-data.js");
 const { startJob, jobStatus } = require("./bg-jobs.js");
 const { treeAlive } = require("./shell-runtime.js");
 const { emptyUsage, writePrivateJson, recordManagedProcessEvent, managedEvidenceFreshness, treeFingerprintSummary } = require("./managed-process-metrics.js");
+const { captureTreeFingerprint } = require("./tree-fingerprint.js");
 
 const STATE_DIR = ".pi/run-deck";
 const DEFAULT_TAIL_BYTES = 64 * 1024;
@@ -342,7 +343,11 @@ function listRuns(cwd, filter = {}) {
 
 function listRunSummaries(cwd, options = {}) {
   const limit = Math.max(1, Math.min(100, Number(options.limit) || 25));
-  return listRuns(cwd, options).slice(0, limit).map((run) => {
+  const runs = listRuns(cwd, options).slice(0, limit);
+  // Every run's evidence is checked against the same tree, and fingerprinting it
+  // costs seconds on a large one: capture once for the whole listing.
+  const currentTree = runs.length ? captureTreeFingerprint(cwd) : null;
+  return runs.map((run) => {
     const { alive, exitCode } = aliveCheck(cwd, run);
     const logFile = resolveRunLog(cwd, run);
     const parsed = logFile ? parseVitals(readTail(logFile, 16 * 1024) || "", metricSpecs(cwd)) : {};
@@ -353,7 +358,7 @@ function listRunSummaries(cwd, options = {}) {
       if (typeof value === "boolean" || value == null) vitals[key] = value;
       else if (Number.isFinite(Number(value))) vitals[key] = Number(value);
     }
-    const freshness = managedEvidenceFreshness(cwd, run);
+    const freshness = managedEvidenceFreshness(cwd, run, { current: currentTree });
     return {
       runId: run.runId,
       status: run.status,
