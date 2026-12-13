@@ -1,5 +1,37 @@
 # Changelog
 
+## fleet-retention-sweep - 2026-12-13
+
+- `scripts/fleet-retention-sweep.sh` bounds what the fleet accumulates.
+  A run is kept whole: its staging directory (`~/.pi-fleet-update-<run>`), the
+  AGENTS.md backup it wrote (`~/.pi/agent/backups/fleet-update-<run>-<stamp>`),
+  and the evidence directory the roll left in the checkout it ran from
+  (`<repo>/.pi/fleet-update-<run>`). The newest three runs are kept and the rest
+  go, so a roll is never left with a backup whose staging directory was
+  removed. `--keep N` changes the bound; nothing is deleted without `--apply`.
+- Every candidate is checked before the first deletion, so a refusal leaves the
+  host exactly as it was: the path must be literal (no glob, no `..`), a
+  directory, resolve to itself, be referenced by no live process, and inside a
+  git work tree be git-ignored. Deletion uses `find -depth -delete` and is
+  verified absent.
+- First application, after the `b709e9e` roll: 20 directories removed across
+  the ten hosts — the oldest run on each, `20261210-fleet` (and
+  `20261210-doofusrick` on the production host) — 16,744 KB freed. A dry re-run
+  on every host reported `KEPT=5 REMOVED=0`, and no AGENTS.md, script, cron,
+  systemd or pi-dash configuration referenced the removed runs.
+- The `.pi/fleet-update-<run>` evidence directory is the fleet log. Each roll
+  writes `targets.json`, `summary.json`, `summary.tsv`, `RESULT.md`, the staged
+  AGENTS.md and bundles, and per-host preflight, update and verify logs there;
+  the retention sweep treats that directory as a member of its run, so the
+  newest three roll records survive on the machine that drives the fleet. The
+  sweep's own summary is recorded beside them in `retention-sweep.md`.
+- `tests/fleet-retention-sweep.test.js` drives the script against a fixture home
+  and a fixture checkout holding its own copy of the script: a dry run deletes
+  nothing, `--apply` keeps the newest runs whole across both locations,
+  `--keep` bounds the number, evidence directories git does not ignore stop the
+  sweep, and a symlinked or live-referenced candidate stops it with nothing
+  deleted.
+
 ## swarm-end-to-end - 2026-12-11
 
 - `tests/swarm-e2e-real-rpc.test.js` drives the `/swarm <task>` editing run
