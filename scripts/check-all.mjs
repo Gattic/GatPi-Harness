@@ -3,10 +3,11 @@
 // live in check-live.sh so a provider quota or rate limit cannot be reported as a code regression,
 // and a code regression cannot hide behind provider unavailability.
 import { spawnSync } from "node:child_process";
-import { readdirSync } from "node:fs";
+import { readdirSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fail, repoRoot } from "./lib/harness.mjs";
+import { verifyModuleExport } from "./lib/module-export-preflight.mjs";
 
 const require = createRequire(import.meta.url);
 const { currentMemorySourceEvidence } = require("../src/memory-effectiveness-source.js");
@@ -15,6 +16,17 @@ const { writeSuiteRecord } = require("../src/full-suite-record.js");
 const revision = currentMemorySourceEvidence({ implementationRoot: repoRoot }).revision;
 
 const TIMEOUT_MS = Number(process.env.PI_TEST_FILE_TIMEOUT ?? 600) * 1000;
+
+// The suite imports the linked runtime's dist rather than its sources, so a dist
+// built before the source it is imported from fails those imports inside
+// unrelated test files. Stop before any test runs, naming the stale artifact.
+const { globalNpmRoot } = require("../tests/helpers/global-root.js");
+const piRoot = realpathSync(join(globalNpmRoot(), "@earendil-works", "pi-coding-agent"));
+console.log("== preflight @earendil-works/pi-mcp exports isMcpInputSchemaDeclarable");
+const preflight = verifyModuleExport({ specifier: "@earendil-works/pi-mcp", exportName: "isMcpInputSchemaDeclarable", fromDir: piRoot });
+if (!preflight.ok) {
+	fail(`preflight failed: ${preflight.detail}\nRebuild the linked runtime with \`npm run build\` in ${resolve(piRoot, "..", "..")} and re-run.`);
+}
 
 // A test that lacks a capability or dependency prints "skipped (…)". The count is
 // reported per environment so a platform cannot quietly lose coverage.
