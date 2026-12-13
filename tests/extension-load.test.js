@@ -995,7 +995,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         const blockedSave = await curator.execute("blocked-save", { operation: "save", input: { apply: true, candidate: { kind: "decision", title: "Blocked", content: "No intent was supplied.", verification: "verified" } } }, undefined, undefined, ctx);
         assert.equal(blockedSave.details.reasonCode, "explicit-memory-management-intent-required");
         assert.equal(fs.existsSync(path.join(cwd, ".pi", "project-memory", "decisions.jsonl")), false, "preview and blocked mutation write no decision state");
-        input({ source: "user", text: "Please review and curate stale memory state." }, ctx);
+        input({ source: "interactive", text: "Please review and curate stale memory state." }, ctx);
         const allowed = await curator.execute("allowed", { operation: "plan" }, undefined, undefined, ctx);
         assert.notEqual(allowed.details?.outcome, "blocked", "read-only operations remain available after explicit intent");
         const sameTurn = await curator.execute("same-turn", { operation: "review" }, undefined, undefined, ctx);
@@ -1008,7 +1008,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         fs.writeFileSync(path.join(cwd, ".pi", "memory-effectiveness", "scorecard.json"), JSON.stringify({ schemaVersion: 1, generatedAt: new Date().toISOString(), source: currentMemorySourceEvidence({ implementationRoot: path.resolve(__dirname, "..") }), highestAuthorizedStage: "M1", scores: { privacyBoundary: { status: "pass" }, migrationRollback: { status: "pass" } }, aggregates: { privacy: { unresolvedHighSeverity: 0 } } }));
         const oldVault = process.env.PI_OBSIDIAN_VAULT; const oldStage = process.env.PI_PROJECT_MEMORY_STAGE; process.env.PI_OBSIDIAN_VAULT = vault; process.env.PI_PROJECT_MEMORY_STAGE = "M1";
         try {
-          input({ source: "user", text: "Please save this reviewed memory decision." }, ctx);
+          input({ source: "interactive", text: "Please save this reviewed memory decision." }, ctx);
           const saved = await curator.execute("save", { operation: "save", input: { apply: true, candidate: { kind: "decision", title: "Explicit memory fixture", content: "Canonical project memory uses reviewed Obsidian notes.", verification: "verified", sourceFingerprints: ["fixture-v1"] } } }, undefined, undefined, ctx);
           assert.equal(saved.details.outcome, "saved");
           assert.equal(saved.details.entry.content, undefined, "curator result does not echo the candidate body");
@@ -1020,7 +1020,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           assert.match(String(curationRow.sessionIdHash), /^[a-f0-9]{16}$/, "gate evidence carries the session attribution");
           assert.ok(extensionEvents.some((row) => row.payload?.name === "curation.completed"), "the applied save emits curation telemetry");
         } finally { if (oldVault === undefined) delete process.env.PI_OBSIDIAN_VAULT; else process.env.PI_OBSIDIAN_VAULT = oldVault; if (oldStage === undefined) delete process.env.PI_PROJECT_MEMORY_STAGE; else process.env.PI_PROJECT_MEMORY_STAGE = oldStage; }
-        input({ source: "user", text: "Explain the current branch." }, ctx);
+        input({ source: "interactive", text: "Explain the current branch." }, ctx);
         const readAfterReset = await curator.execute("read-after-reset", { operation: "plan" }, undefined, undefined, ctx);
         assert.notEqual(readAfterReset.details?.outcome, "blocked", "unrelated input does not block pure reads");
         const reset = await curator.execute("reset", { operation: "save", input: { apply: true, candidate: { kind: "decision", title: "No intent", content: "This mutation must remain blocked.", verification: "verified" } } }, undefined, undefined, ctx);

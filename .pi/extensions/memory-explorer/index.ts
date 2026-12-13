@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
@@ -161,7 +162,11 @@ function correction(cwd: string, input: any = {}) { const svc = services(cwd, in
 export default function memoryExplorer(pi: ExtensionAPI) {
   pi = require("../../../src/pi-extension-kit.js").instrumentExtensionCommands(pi) as ExtensionAPI;
   projectMemoryTelemetryEmitter = (event: any) => { try { pi.events?.emit?.("project-memory:telemetry", event); } catch {} };
-  const curatorAuthorizations = new Map<string, Set<CuratorMutationScope>>();
+  let authorization: { session: string; scopes: Set<CuratorMutationScope> } | undefined;
+  const queuedInputs = new Map<string, "user" | "untrusted">();
+  const inputKey = (text: string) => createHash("sha256").update(text).digest("hex");
+  let startingUser = false;
+  let userInBatch = false;
   let automaticSession: { key: string; capture: any } | undefined;
   function captureSession(ctx: any) {
     const key = `${ctx.cwd}:${sessionId(ctx)}`;
@@ -172,11 +177,61 @@ export default function memoryExplorer(pi: ExtensionAPI) {
     }
     return automaticSession.capture;
   }
-  for (const event of ["session_start", "session_switch", "session_shutdown"]) pi.on(event as any, (_event: any, ctx: any) => { automaticSession = undefined; if (event === "session_start") projectMemorySessionHash = sessionIdHash(ctx); });
+  function beginTurn(ctx: any, userText: string) {
+    authorization = userText ? { session: sessionId(ctx), scopes: explicitCuratorScopes(userText) } : undefined;
+    captureSession(ctx).beginTurn(userText);
+  }
+  function clearTurn() {
+    authorization = undefined;
+    automaticSession?.capture.beginTurn("");
+    queuedInputs.clear();
+    startingUser = false;
+    userInBatch = false;
+  }
+  for (const event of ["session_start", "session_switch", "session_shutdown"]) pi.on(event as any, (_event: any, ctx: any) => {
+    clearTurn();
+    automaticSession = undefined;
+    if (event === "session_start") projectMemorySessionHash = sessionIdHash(ctx);
+  });
   if (CURATOR_ENABLED) {
+    // agent_end can precede a retry or a follow-up; only settlement ends the run.
+    pi.on("agent_settled", clearTurn);
+    pi.on("input", (event: any, ctx: any) => {
+      const user = event.source === "interactive" || event.source === "rpc";
+      if (event.streamingBehavior) {
+        // Delivery omits source and steering can overtake follow-ups. Keep only
+        // fingerprints and deny ambiguous matches rather than guessing by FIFO.
+        const key = inputKey(event.text);
+        queuedInputs.set(key, user && !queuedInputs.has(key) ? "user" : "untrusted");
+      } else if (ctx.isIdle?.() !== false) {
+        projectMemorySessionHash = sessionIdHash(ctx);
+        beginTurn(ctx, user ? event.text : "");
+      }
+      return { action: "continue" };
+    });
     pi.on("before_agent_start", (event: any, ctx: any) => {
+      startingUser = event.messageType !== "custom";
+      if (!startingUser) beginTurn(ctx, "");
       const guidance = captureSession(ctx).guidance();
       if (guidance && !event.systemPromptOptions.promptGuidelines.includes(guidance)) event.systemPromptOptions.promptGuidelines.push(guidance);
+    });
+    pi.on("turn_start", () => { userInBatch = false; });
+    pi.on("message_start", ({ message }: any, ctx: any) => {
+      if (message.role === "user") {
+        userInBatch = true;
+        // The run's starting input was already bound before prompt composition.
+        if (startingUser) { startingUser = false; return; }
+        const text = typeof message.content === "string" ? message.content
+          : message.content.filter((part: any) => part.type === "text").map((part: any) => part.text).join("");
+        const key = inputKey(text);
+        const user = queuedInputs.get(key) === "user";
+        if (user) queuedInputs.delete(key);
+        beginTurn(ctx, user ? text : "");
+      } else if (message.role === "custom" && !userInBatch) {
+        // A standalone custom follow-up is extension work. Context messages
+        // attached to a delivered user prompt do not replace that prompt.
+        beginTurn(ctx, "");
+      }
     });
     pi.on("message_end", (event: any, ctx: any) => {
       const message = event.message;
@@ -187,7 +242,6 @@ export default function memoryExplorer(pi: ExtensionAPI) {
     });
   }
   if (MAINTENANCE_ENABLED && Number.isFinite(MAINTENANCE_INTERVAL_HOURS) && MAINTENANCE_INTERVAL_HOURS > 0) pi.on("session_start" as any, async (_event: any, ctx: any) => { try { const adapter = new MemoryMaintenanceAdapter({ enabled: MAINTENANCE_ENABLED, cwd: ctx.cwd }); const schedule = adapter.due(MAINTENANCE_INTERVAL_HOURS); if (schedule.due) { const report = adapter.preview({ write: false }); notify(ctx, `Memory maintenance preview ${report.reportId}: ${report.candidateCount} candidates; no report or cleanup written.`, "info"); } } catch (error: any) { notify(ctx, `Memory maintenance preview unavailable: ${error?.code || error?.name || "error"}`, "warning"); } });
-  if (CURATOR_ENABLED) pi.on("input" as any, (event: any, ctx: any) => { if (event.source !== "extension") { projectMemorySessionHash = sessionIdHash(ctx); curatorAuthorizations.set(sessionId(ctx), explicitCuratorScopes(event.text)); captureSession(ctx).beginTurn(event.text); } return { action: "continue" }; });
   if (EXPLORER_ENABLED) {
     pi.registerCommand("memory-map", { description: "Show exact project-memory metadata map", handler: async (_args: string, ctx: any) => notify(ctx, JSON.stringify(memoryMap(ctx.cwd), null, 2), "info") });
     pi.registerCommand("memory-search", { description: "Rank typed and canonical memory; pass --exact for exact phrase matching", handler: async (args: string, ctx: any) => notify(ctx, JSON.stringify(search(ctx.cwd, cleanQuery(args), { exact: /--exact/.test(args) }), null, 2), "info") });
@@ -220,8 +274,8 @@ export default function memoryExplorer(pi: ExtensionAPI) {
     pi.registerCommand("memory-unpin", { description: "Preview or explicitly unpin one canonical standing entry: <entry-id> [--apply]", handler: async (args: string, ctx: any) => notify(ctx, JSON.stringify(setStanding(ctx.cwd, cleanQuery(args), false, { apply: /--apply|--yes/.test(args || "") }), null, 2), "info") });
     pi.registerCommand("memory-correction", { description: "Preview a derived reviewed-memory candidate from an explicit correction; never auto-saves", handler: async (args: string, ctx: any) => notify(ctx, JSON.stringify(correction(ctx.cwd, { text: cleanQuery(args), apply: /--apply|--yes/.test(args || "") }), null, 2), "info") });
     pi.registerTool({ name: "memory_curator", label: "Memory curator", description: "Read/preview memory. capture saves a concise durable fact only in operator-authorized automatic mode: input={candidate:{kind,title,content},source:'user'|'assistant',sourceQuote:'exact current-turn public quote'}. Capture is source-bound and unverified; no per-save consent needed in that mode. Other mutations still require matching current-user intent, rollout authority and apply/write.", parameters: Type.Object({ operation: Type.Optional(Type.Union([Type.Literal("review"), Type.Literal("plan"), Type.Literal("maintenancePreview"), Type.Literal("applyForget"), Type.Literal("dedupe"), Type.Literal("promoteArchitecture"), Type.Literal("expireStale"), Type.Literal("save"), Type.Literal("capture"), Type.Literal("reject"), Type.Literal("reviewQueue"), Type.Literal("reviewResolution"), Type.Literal("consolidate"), Type.Literal("standing"), Type.Literal("pin"), Type.Literal("unpin"), Type.Literal("correction"), Type.Literal("status"), Type.Literal("recall"), Type.Literal("retentionPreview"), Type.Literal("retentionApply"), Type.Literal("retentionRollback"), Type.Literal("permissionPreview"), Type.Literal("permissionApply")])),  query: Type.Optional(Type.String()), path: Type.Optional(Type.String({ description: "Project directory in the session scope whose memories to curate. Defaults to the working directory." })), input: Type.Optional(Type.Any()) }), async execute(_id: string, params: any, _signal: any, _update: any, ctx: any) { ctx = scopedContext(ctx, params);
-      const op = params.operation || "plan"; const input = params.input || {}; const requiredScope = requestedMutationScope(op, input); const authorizedScopes = curatorAuthorizations.get(sessionId(ctx)) || new Set<CuratorMutationScope>();
-      if (requiredScope && !authorizedScopes.has(requiredScope)) { const details = { ok: false, outcome: "blocked", reasonCode: "explicit-memory-management-intent-required", requiredScope, message: `memory_curator ${op} requires explicit current-user ${requiredScope} memory-management intent in the current turn.` }; return { content: [{ type: "text", text: details.message }], details }; }
+      const op = params.operation || "plan"; const input = params.input || {}; const requiredScope = requestedMutationScope(op, input);
+      if (requiredScope && (authorization?.session !== sessionId(ctx) || !authorization.scopes.has(requiredScope))) { const details = { ok: false, outcome: "blocked", reasonCode: "explicit-memory-management-intent-required", requiredScope, message: `memory_curator ${op} requires explicit current-user ${requiredScope} memory-management intent in the current turn.` }; return { content: [{ type: "text", text: details.message }], details }; }
       if (op === "capture") {
         const details = publicSave(captureSession(ctx).capture(input));
         return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
