@@ -46,17 +46,21 @@ if (!piPackageRoot) process.exit(0);
     getActiveTools: () => ["read", "activate_tools", "run_deck"],
   });
   const handler = hooks.find((row) => row.event === "before_agent_start").handler;
-  const result = await handler({ systemPrompt: "BASE" });
-  assert.match(result.systemPrompt, /^BASE\n\n/);
-  assert.match(result.systemPrompt, /run_deck launch/);
-  assert.doesNotMatch(result.systemPrompt, /debug_ledger thread/);
+  const sections = { earlier: "BASE" };
+  const result = await handler({ systemPromptOptions: { sections } });
+  assert.equal(result, undefined, "awareness must not replace the entire prompt");
+  assert.equal(sections.earlier, "BASE");
+  assert.match(sections.harness_awareness, /run_deck launch/);
+  assert.doesNotMatch(sections.harness_awareness, /debug_ledger thread/);
 
   // Without the active-tool API, leave the system prompt untouched rather than
   // guess which tools exist.
   const hooks2 = [];
   (mod.default || mod)({ on: (event, handler) => hooks2.push({ event, handler }), registerCommand: () => {} });
-  const result2 = await hooks2.find((row) => row.event === "before_agent_start").handler({ systemPrompt: "BASE" });
+  const unchanged = { earlier: "BASE" };
+  const result2 = await hooks2.find((row) => row.event === "before_agent_start").handler({ systemPromptOptions: { sections: unchanged } });
   assert.equal(result2, undefined);
+  assert.deepEqual(unchanged, { earlier: "BASE" });
 
   console.log("harness awareness tests passed");
 })().catch((error) => { console.error(error); process.exit(1); });

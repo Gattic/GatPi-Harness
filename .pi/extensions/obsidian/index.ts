@@ -114,20 +114,14 @@ export default function obsidianExtension(pi: ExtensionAPI) {
     createExtensionTelemetry({ cwd: ctx.cwd, extension: "obsidian", version: JEV_INTENT_ON ? "obsidian-intent-typesafe-v1" : "obsidian-intent-v1" }).opportunity("research-vault-intent", intent.eligible ? "eligible" : "ineligible", intent.eligible, "unknown", "not-applicable", ctx.hasUI ? "interactive" : "headless-smoke");
     const policy = obsidianAutomaticContextPolicy(intent, { autoAware: AUTO_AWARE, autoStatus: AUTO_STATUS, statusInjected: awarenessStatusInjected });
     if (!policy.eligible) return;
-    const promptUpdate = policy.injectAwareness ? { systemPrompt: `${event.systemPrompt}\n\n${OBSIDIAN_AWARENESS_PROMPT}` } : {};
-    if (!policy.probeStatus) return policy.injectAwareness ? promptUpdate : undefined;
+    if (policy.injectAwareness) event.systemPromptOptions.sections.obsidian_awareness = OBSIDIAN_AWARENESS_PROMPT;
+    if (!policy.probeStatus) return;
     awarenessStatusInjected = true;
     try {
       const status = await adapter.status(ctx, {});
-      return {
-        ...promptUpdate,
-        ...awarenessInjection.inject(`Automatic Obsidian research-memory status probe:\nIntent category: ${intent.category}; confidence=${intent.confidence}\n\n${outputText(status)}`, { details: { ...status.details, intentCategory: intent.category, intentConfidence: intent.confidence } }),
-      };
+      return awarenessInjection.inject(`Automatic Obsidian research-memory status probe:\nIntent category: ${intent.category}; confidence=${intent.confidence}\n\n${outputText(status)}`, { details: { ...status.details, intentCategory: intent.category, intentConfidence: intent.confidence } });
     } catch (e: any) {
-      return {
-        ...promptUpdate,
-        ...awarenessInjection.inject(`Automatic Obsidian research-memory status probe failed: ${String(e?.message || e)}\n\nThe model should still know the obsidian_* tools exist and may call obsidian_doctor for diagnostics.`),
-      };
+      return awarenessInjection.inject(`Automatic Obsidian research-memory status probe failed: ${String(e?.message || e)}\n\nThe model should still know the obsidian_* tools exist and may call obsidian_doctor for diagnostics.`);
     }
   });
 

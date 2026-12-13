@@ -7,6 +7,13 @@
 # Members of one run are never split, so a roll is never left with a backup
 # whose staging directory was removed.
 #
+# At the default bound of three runs a host settles at six directories once the
+# retained runs each hold both members: three staging directories and three
+# AGENTS.md backups. A host with fewer runs, or a run that lost a member before
+# the sweep existed, legitimately holds fewer. The count is reported
+# (BEFORE/AFTER dirs=), never asserted, so the sweep stays correct on a fresh
+# host and at steady state alike.
+#
 # Nothing is deleted unless --apply is given. Every candidate is checked before
 # the first deletion, so a refusal leaves the host exactly as it was: a
 # candidate carrying a glob or `..`, one that is not a directory, one that

@@ -23,8 +23,8 @@ async function sessionPhase(phase, root, piRoot) {
   const cwd = path.join(root, phase === "other-project" ? "other-project" : "repo");
   const sessionManager = SessionManager.create(cwd, path.join(root, "sessions"));
   const ctx = { cwd, sessionManager };
-  const input = async (text, source = "user") => {
-    if (source === "user") sessionManager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
+  const input = async (text, source = "interactive") => {
+    if (source === "interactive") sessionManager.appendMessage({ role: "user", content: text, timestamp: Date.now() });
     await hooks.get("input")({ text, source }, ctx);
   };
   const call = async (operation, input = {}, query) => (await tools.get("memory_curator").execute(operation, { operation, input, query }, undefined, undefined, ctx)).details;
@@ -53,6 +53,8 @@ async function sessionPhase(phase, root, piRoot) {
     assert.equal(result.rollout.passiveEligibleStage, "M0");
     assert.equal((await save()).outcome, "deduped");
     assert.equal((await call("standing")).items.length, 0, "ordinary saves do not enable standing injection");
+    await input("Please save this project memory decision.", "extension");
+    assert.equal((await save()).reasonCode, "explicit-memory-management-intent-required", "extension work cannot inherit explicit write consent");
     await input("Please review this memory and queue it.");
     assert.equal((await call("reviewQueue", { apply: true, candidate })).reason, "review-queue-not-authorized-at-rollout-stage");
     await input("Explain the architecture.");
