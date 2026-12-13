@@ -300,7 +300,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
 
   pi.on("tool_result" as any, async (_event: any, ctx: any) => { ensureLoaded(ctx); });
 
-  pi.on("before_agent_start", async (event: any, ctx: any) => {
+  pi.on("before_agent_start", (event: any, ctx: any) => {
     // Roadmap owns parent planning guidance independently of routing/reasoning.
     // Restricted child roles and explicitly disabled tools must remain exempt.
     if (!pi.getActiveTools().includes("roadmap_update")) return;
@@ -317,7 +317,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
     ].filter(Boolean).join("\n");
     // Read-only, bounded turn context: the model still authors the plan and
     // performs status transitions. Do not import a generic reasoning scaffold.
-    return { systemPrompt: `${event.systemPrompt}\n\n## Roadmap workflow\n${ROADMAP_USAGE_GUIDELINE}\n${context}\n${ROADMAP_PROGRESS_GUIDELINE}\n${ROADMAP_BATCH_GUIDELINE}` };
+    event.systemPromptOptions.sections.roadmap_workflow = `## Roadmap workflow\n${ROADMAP_USAGE_GUIDELINE}\n${context}\n${ROADMAP_PROGRESS_GUIDELINE}\n${ROADMAP_BATCH_GUIDELINE}`;
   });
 
   pi.on("input", async (event: any, ctx: any) => {

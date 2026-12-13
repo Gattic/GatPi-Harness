@@ -79,12 +79,12 @@ export function awarenessPrompt(activeNames: readonly string[]) {
 export default function harnessAwareness(pi: ExtensionAPI) {
   pi = require("../../../src/pi-extension-kit.js").instrumentExtensionCommands(pi) as ExtensionAPI;
   if (!ENABLED) return;
-  pi.on("before_agent_start" as any, async (event: any) => {
+  pi.on("before_agent_start", (event: any) => {
     const active = pi.getActiveTools?.();
     if (!Array.isArray(active)) return;
     const awareness = awarenessPrompt(active);
-    if (!awareness) return;
-    return { systemPrompt: `${event.systemPrompt}\n\n${awareness}` };
+    // Returning systemPrompt would freeze the request before later rules (e.g. memory capture).
+    if (awareness) event.systemPromptOptions.sections.harness_awareness = awareness;
   });
   pi.registerCommand("harness-help", { description: "Show the harness workflow tool cheat sheet", handler: async (_args: string, ctx: any) => notify(ctx, HELP_TEXT, "info") });
 }
