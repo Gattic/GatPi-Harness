@@ -501,7 +501,14 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         const beforeAgentStart = registered.hooks.find((hook) => hook.event === "before_agent_start")?.handler;
         assert.equal(typeof beforeAgentStart, "function", "Roadmap must own standalone activation instead of depending on a topology planner");
         registered.activeTools = ["roadmap_update"];
-        const promptEvent = { prompt: "Investigate the regression and fix it", systemPrompt: "Chained parent instructions" };
+        const task = "Investigate the regression and fix it";
+        const promptEvent = prompt => ({ prompt, systemPromptOptions: { sections: { earlier: "Chained parent instructions" } } });
+        async function roadmapPrompt(context, handler = beforeAgentStart) {
+          const event = promptEvent(task);
+          assert.equal(await handler(event, context), undefined, "Roadmap must not force a system prompt");
+          assert.equal(event.systemPromptOptions.sections.earlier, "Chained parent instructions");
+          return event.systemPromptOptions.sections.roadmap_workflow;
+        }
         const routerModule = await jiti.import(path.resolve("extensions/tool-surface-router/index.ts"));
         for (const restricted of [false, true]) {
           const combined = { commands: [], tools: [], activeTools: [] };
@@ -515,11 +522,14 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
             return result;
           };
           await emit("session_start", {});
-          for (const prompt of [promptEvent.prompt, "Continue", "Review then commit our changes"]) {
+          for (const prompt of [task, "Continue", "Review then commit our changes"]) {
             await emit("input", { text: prompt, source: "interactive" });
-            const result = await emit("before_agent_start", { ...promptEvent, prompt });
-            if (restricted) assert.equal(result, undefined, "the combined lifecycle preserves child-role tool restrictions");
-            else assert.match(result?.systemPrompt || "", /roadmap_update action=start/, "the default router must not suppress standalone guidance on ordinary tasks or follow-ups");
+            const event = promptEvent(prompt);
+            const result = await emit("before_agent_start", event);
+            assert.equal(result, undefined, "the combined lifecycle does not replace the prompt");
+            const guidance = event.systemPromptOptions.sections.roadmap_workflow;
+            if (restricted) assert.equal(guidance, undefined, "the combined lifecycle preserves child-role tool restrictions");
+            else assert.match(guidance, /roadmap_update action=start/, "the default router must not suppress standalone guidance on ordinary tasks or follow-ups");
           }
         }
         const originalAutoRoute = process.env.PI_TOPOLOGY_AUTO_ROUTE;
@@ -527,18 +537,17 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           let standalonePrompt;
           for (const mode of ["off", "delegate"]) {
             process.env.PI_TOPOLOGY_AUTO_ROUTE = mode;
-            const result = await beforeAgentStart(promptEvent, ctx);
-            assert(result.systemPrompt.startsWith(promptEvent.systemPrompt), "roadmap guidance preserves earlier system instructions");
-            assert.match(result.systemPrompt, /roadmap_update action=start.*milestones/);
-            assert.match(result.systemPrompt, /multi-step/);
-            assert.match(result.systemPrompt, /simple|one-step/i, "trivial requests are exempt from planning overhead");
-            assert.match(result.systemPrompt, /No roadmap active/);
-            if (standalonePrompt) assert.equal(result.systemPrompt, standalonePrompt, "standalone activation is independent of topology mode");
-            standalonePrompt = result.systemPrompt;
+            const guidance = await roadmapPrompt(ctx);
+            assert.match(guidance, /roadmap_update action=start.*milestones/);
+            assert.match(guidance, /multi-step/);
+            assert.match(guidance, /simple|one-step/i, "trivial requests are exempt from planning overhead");
+            assert.match(guidance, /No roadmap active/);
+            if (standalonePrompt) assert.equal(guidance, standalonePrompt, "standalone activation is independent of topology mode");
+            standalonePrompt = guidance;
             assert.equal(fs.existsSync(path.join(fixture, ".pi", "roadmap", "active.json")), false, "guidance never fabricates a model plan");
           }
           registered.activeTools = ["read"];
-          assert.equal(await beforeAgentStart(promptEvent, ctx), undefined, "disabled roadmap tools and restricted roles receive no mutation instructions");
+          assert.equal(await roadmapPrompt(ctx), undefined, "disabled roadmap tools and restricted roles receive no mutation instructions");
         } finally {
           if (originalAutoRoute === undefined) delete process.env.PI_TOPOLOGY_AUTO_ROUTE;
           else process.env.PI_TOPOLOGY_AUTO_ROUTE = originalAutoRoute;
@@ -575,36 +584,36 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.match(externallyReloaded.content[0].text, /Externally applied topology plan/, "roadmap extension reloads parent topology applications instead of overwriting them from stale memory");
         const statePath = path.join(fixture, ".pi", "roadmap", "active.json");
         const savedState = fs.readFileSync(statePath, "utf8");
-        const activePrompt = await beforeAgentStart(promptEvent, ctx);
-        assert.match(activePrompt.systemPrompt, /Externally applied topology plan/);
-        assert.match(activePrompt.systemPrompt, /External goal/);
-        assert.match(activePrompt.systemPrompt, /do not start a duplicate/i);
-        assert.match(activePrompt.systemPrompt, /before.*final response/i, "standalone continuation includes settlement responsibility");
-        assert.match(activePrompt.systemPrompt, /within the current task's scope/, "a new request must not prompt indiscriminate updates of earlier work");
-        assert.match(activePrompt.systemPrompt, /leave unstarted work pending/, "per-turn guidance preserves future actionable work");
+        const activePrompt = await roadmapPrompt(ctx);
+        assert.match(activePrompt, /Externally applied topology plan/);
+        assert.match(activePrompt, /External goal/);
+        assert.match(activePrompt, /do not start a duplicate/i);
+        assert.match(activePrompt, /before.*final response/i, "standalone continuation includes settlement responsibility");
+        assert.match(activePrompt, /within the current task's scope/, "a new request must not prompt indiscriminate updates of earlier work");
+        assert.match(activePrompt, /leave unstarted work pending/, "per-turn guidance preserves future actionable work");
         assert.equal(fs.readFileSync(statePath, "utf8"), savedState, "headless per-turn context does not mutate previous session state");
         await roadmapTool.execute("block", { action: "set_status", itemId: "1.1.1", status: "blocked", note: "External dependency" }, undefined, undefined, ctx);
-        const blockedPrompt = await beforeAgentStart(promptEvent, ctx);
-        assert.match(blockedPrompt.systemPrompt, /active: none/);
-        assert.match(blockedPrompt.systemPrompt, /parentId|close.*shelve/, "blocked-only state must not suggest an automatic nesting parent");
+        const blockedPrompt = await roadmapPrompt(ctx);
+        assert.match(blockedPrompt, /active: none/);
+        assert.match(blockedPrompt, /parentId|close.*shelve/, "blocked-only state must not suggest an automatic nesting parent");
         await roadmapTool.execute("shelve", { action: "shelve" }, undefined, undefined, ctx);
-        const shelvedPrompt = await beforeAgentStart(promptEvent, ctx);
-        assert.match(shelvedPrompt.systemPrompt, /lifecycle: shelved/);
-        assert.match(shelvedPrompt.systemPrompt, /resume/i);
+        const shelvedPrompt = await roadmapPrompt(ctx);
+        assert.match(shelvedPrompt, /lifecycle: shelved/);
+        assert.match(shelvedPrompt, /resume/i);
         const freshRegistration = { commands: [], tools: [], activeTools: ["roadmap_update"] };
         fn(stubPi(freshRegistration));
-        const reloadedPrompt = await freshRegistration.hooks.find((hook) => hook.event === "before_agent_start").handler(promptEvent, ctx);
-        assert.equal(reloadedPrompt.systemPrompt, shelvedPrompt.systemPrompt, "fresh sessions recover persisted roadmap context without a topology handoff");
+        const reloadedPrompt = await roadmapPrompt(ctx, freshRegistration.hooks.find((hook) => hook.event === "before_agent_start").handler);
+        assert.equal(reloadedPrompt, shelvedPrompt, "fresh sessions recover persisted roadmap context without a topology handoff");
         applyRoadmapPlan({ cwd: fixture, runId: "toprun-context-reload", roadmapPlan: { title: "Fresh external plan", milestones: [{ title: "New phase", goals: ["New goal"] }] } });
-        const externalPrompt = await beforeAgentStart(promptEvent, ctx);
-        assert.match(externalPrompt.systemPrompt, /Fresh external plan/, "the turn hook reloads external writes without a preceding roadmap tool call");
+        const externalPrompt = await roadmapPrompt(ctx);
+        assert.match(externalPrompt, /Fresh external plan/, "the turn hook reloads external writes without a preceding roadmap tool call");
         await roadmapTool.execute("large", { action: "replace", title: "Large plan", items: Array.from({ length: 500 }, (_, i) => `Item ${i + 1} ${"x".repeat(180)}`) }, undefined, undefined, ctx);
         await roadmapTool.execute("last", { action: "active", itemId: "500" }, undefined, undefined, ctx);
-        const largePrompt = await beforeAgentStart(promptEvent, ctx);
-        assert(largePrompt.systemPrompt.length < 3000, "automatic context is bounded independently of roadmap size");
-        assert.match(largePrompt.systemPrompt, /Item 500/, "bounded context retains the active scope rather than only the first page");
+        const largePrompt = await roadmapPrompt(ctx);
+        assert(largePrompt.length < 3000, "automatic context is bounded independently of roadmap size");
+        assert.match(largePrompt, /Item 500/, "bounded context retains the active scope rather than only the first page");
         await roadmapTool.execute("clear", { action: "clear" }, undefined, undefined, ctx);
-        assert.match((await beforeAgentStart(promptEvent, ctx)).systemPrompt, /No roadmap active/, "cleared state is not reinjected from cache");
+        assert.match(await roadmapPrompt(ctx), /No roadmap active/, "cleared state is not reinjected from cache");
 
         // Concurrent sessions in one directory own independent roadmaps and can
         // explicitly adopt earlier work instead of overwriting it.
@@ -625,7 +634,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.equal(JSON.parse(fs.readFileSync(path.join(fixture, ".pi", "roadmap", "sessions", "session-two", "active.json"), "utf8")).title, "Session one plan");
         assert.equal(JSON.parse(fs.readFileSync(path.join(fixture, ".pi", "roadmap", "sessions", "session-one", "active.json"), "utf8")).title, "Session one plan", "adoption leaves the owning session's packet untouched");
         assert.equal(fs.existsSync(path.join(fixture, ".pi", "roadmap", "active.json")), false, "session roadmaps never populate the shared directory store");
-        assert.match((await beforeAgentStart(promptEvent, sessionTwo)).systemPrompt, /Session one plan/, "the adopted roadmap is the session's canonical plan");
+        assert.match(await roadmapPrompt(sessionTwo), /Session one plan/, "the adopted roadmap is the session's canonical plan");
         // A scope change must be honored even without a fresh session_start;
         // resume/fork reuse this extension instance with a new session id.
         const sessionThree = sessionCtx("session-three");
