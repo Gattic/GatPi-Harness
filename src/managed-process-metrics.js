@@ -131,7 +131,9 @@ function managedEvidenceFreshness(cwd, record, options = {}) {
   return compareTreeFingerprint(cwd, usage.finalTree, options);
 }
 
-function summarize(cwd, records) {
+// currentTree() captures the working tree on first use; the caller memoizes it so one
+// metrics call fingerprints the tree at most once, and not at all when no record needs it.
+function summarize(cwd, records, currentTree) {
   const counters = { targets: 0, starts: 0, statusCalls: 0, logCalls: 0, monitorAttachments: 0, settlementNotifications: 0, finalEvidence: 0, currentFinalEvidence: 0, staleFinalEvidence: 0, pollingTriples: 0 };
   const finalCategories = {};
   for (const record of records) {
@@ -141,8 +143,9 @@ function summarize(cwd, records) {
     for (const key of ["starts", "statusCalls", "logCalls", "monitorAttachments", "settlementNotifications", "finalEvidence", "pollingTriples"]) counters[key] += Number(usage[key] || 0);
     if (usage.finalCategory) finalCategories[usage.finalCategory] = (finalCategories[usage.finalCategory] || 0) + 1;
     if (usage.finalEvidenceRecorded) {
-      const freshness = managedEvidenceFreshness(cwd, record);
-      if (freshness.gatingSafe) counters.currentFinalEvidence++;
+      // Evidence without a fingerprint is never current, so it needs no tree to compare against.
+      const current = Boolean(usage.finalTree?.fingerprint) && managedEvidenceFreshness(cwd, record, { current: currentTree() }).gatingSafe;
+      if (current) counters.currentFinalEvidence++;
       else counters.staleFinalEvidence++;
     }
   }
@@ -184,8 +187,10 @@ function managedProcessMetrics(cwd = process.cwd(), options = {}) {
   };
   const jobs = readRecords(cwd, "bg_run").filter(inside);
   const runs = readRecords(cwd, "run_deck").filter(inside);
-  const byKind = { bg_run: summarize(cwd, jobs), run_deck: summarize(cwd, runs) };
-  const total = summarize(cwd, [...jobs, ...runs]);
+  let captured = null;
+  const currentTree = () => (captured ??= captureTreeFingerprint(cwd));
+  const byKind = { bg_run: summarize(cwd, jobs, currentTree), run_deck: summarize(cwd, runs, currentTree) };
+  const total = summarize(cwd, [...jobs, ...runs], currentTree);
   return {
     schemaVersion: USAGE_SCHEMA_VERSION,
     metricsVersion: METRICS_VERSION,
