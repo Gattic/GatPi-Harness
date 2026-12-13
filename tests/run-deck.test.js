@@ -97,6 +97,12 @@ if (!configureTestShell()) {
   const currentTerminal = runStatus(tmp, launched.runId, { gpu: false });
   assert.equal(currentTerminal.evidenceFreshness.status, "current");
   assert.match(formatRunStatus(currentTerminal), /terminal evidence: current/);
+  assert.match(formatRunStatus(currentTerminal), /\nnote \d{4}-\d\d-\d\dT[\d:.]+Z: smoke run for the test(\n|$)/, "a run's notes reach the status text");
+  const stubStatus = (notes) => ({ run: { runId: "run-x", status: "finished", name: "x", notes: notes.map((note, i) => ({ at: `t${i}`, note })) }, alive: false, exitCode: 0, vitals: {} });
+  assert.doesNotMatch(formatRunStatus(stubStatus([])), /note/, "no notes, no note rows");
+  const crowded = formatRunStatus(stubStatus(["n0", "n1", "n2", "n3", "n4"]));
+  assert.match(crowded, /notes: 2 earlier not shown\nnote t2: n2\nnote t3: n3\nnote t4: n4$/, "status keeps the newest three notes, oldest first, and counts the rest");
+  assert.doesNotMatch(crowded, /n0|n1/);
   fs.appendFileSync(trainLog, "post-finish tree change\n");
   const staleTerminal = runStatus(tmp, launched.runId, { gpu: false });
   assert.equal(staleTerminal.evidenceFreshness.status, "stale-tree", "Run Deck terminal evidence is reconciled against the current tree");

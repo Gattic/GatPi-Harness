@@ -22,6 +22,8 @@ const STATE_DIR = ".pi/run-deck";
 const DEFAULT_TAIL_BYTES = 64 * 1024;
 const MAX_WATCH_MS = 9 * 60 * 1000;
 const MAX_SUMMARY_RUNS = 4;
+// A long run accumulates notes; status shows only the newest so it stays compact.
+const MAX_STATUS_NOTES = 3;
 
 // Defaults match the vitals the corpus greps out of run.log by hand:
 // step (668x), val (550x), loss (208x), grad-norm (165x), tok/s (66x),
@@ -387,6 +389,8 @@ function formatRunStatus(status) {
   if (vitals.lastLine) rows.push(`last: ${vitals.lastLine}`);
   if (run.verdict) rows.push(`verdict: ${run.verdict}`);
   if (run.managedUsage?.finalEvidenceRecorded) rows.push(`terminal evidence: ${evidenceFreshness?.status || "missing-fingerprint"}${run.managedUsage.finalEvidenceAt ? ` at ${run.managedUsage.finalEvidenceAt}` : ""}`);
+  if (run.notes.length > MAX_STATUS_NOTES) rows.push(`notes: ${run.notes.length - MAX_STATUS_NOTES} earlier not shown`);
+  for (const entry of run.notes.slice(-MAX_STATUS_NOTES)) rows.push(`note ${entry.at}: ${entry.note}`);
   if (gpu) rows.push(`gpu: ${gpu.split("\n").join(" | ")}`);
   return rows.join("\n");
 }
