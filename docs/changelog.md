@@ -14,6 +14,11 @@
   directory, resolve to itself, be referenced by no live process, and inside a
   git work tree be git-ignored. Deletion uses `find -depth -delete` and is
   verified absent.
+- At the default bound of three runs a host settles at six directories once the
+  retained runs each hold both members: three staging directories and three
+  AGENTS.md backups. Five was only reachable while one retained run was
+  backup-only. The count is reported (`BEFORE dirs=` / `AFTER dirs=`), never
+  asserted, so a fresh host and a settled one are both handled correctly.
 - First application, after the `b709e9e` roll: 20 directories removed across
   the ten hosts — the oldest run on each, `20261210-fleet` (and
   `20261210-doofusrick` on the production host) — 16,744 KB freed. A dry re-run
