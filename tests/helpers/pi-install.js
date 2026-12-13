@@ -46,4 +46,4 @@ function requirePiPackageRoot(what) {
   );
 }
 
-module.exports = { ALLOW_MISSING_PI, requirePiPackageRoot };
+module.exports = { ALLOW_MISSING_PI, locatePi, requirePiPackageRoot };

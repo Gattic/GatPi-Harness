@@ -12,6 +12,20 @@ const DEFAULT_MAX_JSON_BYTES = 64 * 1024 * 1024;
 const REVISION_HEAD_BYTES = 512;
 const NO_FOLLOW = fs.constants.O_NOFOLLOW || 0;
 const DIRECTORY_ONLY = fs.constants.O_DIRECTORY || 0;
+// A store is replaced, never edited in place, so a read that has opened it can
+// find another session's replacement in its place before the read is done. That
+// is the store working as designed, not damage: the read is taken again on the
+// replacement, and only a read that keeps losing that race is reported.
+const READ_ATTEMPTS = 3;
+const TORN_READ = "STORAGE_READ_TORN";
+function tornRead(message) { return Object.assign(new Error(message), { code: TORN_READ }); }
+function isTornRead(error) { return error?.code === TORN_READ; }
+function withReadRetry(read) {
+  for (let attempt = 1; ; attempt++) {
+    try { return read(); }
+    catch (error) { if (!isTornRead(error) || attempt >= READ_ATTEMPTS) throw error; }
+  }
+}
 
 function sameIdentity(left, right) { return Number(left?.dev) === Number(right?.dev) && Number(left?.ino) === Number(right?.ino); }
 function assertRealPath(target, stat, type) {
@@ -20,7 +34,16 @@ function assertRealPath(target, stat, type) {
 function assertPathIdentity(target, opened, type) {
   const current = fs.lstatSync(target);
   assertRealPath(target, current, type);
-  if (!sameIdentity(opened, current)) throw new Error(`integration storage ${type} changed while open: ${target}`);
+  if (!sameIdentity(opened, current)) throw tornRead(`integration storage ${type} changed while open: ${target}`);
+}
+// The same check for a read that has already opened the file: the path being
+// gone now is a replacement in progress, not an absent store.
+function assertStillThere(target, opened, type) {
+  try { assertPathIdentity(target, opened, type); }
+  catch (error) {
+    if (error?.code === "ENOENT") throw tornRead(`integration storage ${type} removed while open: ${target}`);
+    throw error;
+  }
 }
 function openValidated(target, type, flags = fs.constants.O_RDONLY) {
   const before = fs.lstatSync(target);
@@ -29,8 +52,8 @@ function openValidated(target, type, flags = fs.constants.O_RDONLY) {
   try {
     const opened = fs.fstatSync(fd);
     assertRealPath(target, opened, type);
-    if (!sameIdentity(before, opened)) throw new Error(`integration storage ${type} changed while opening: ${target}`);
-    assertPathIdentity(target, opened, type);
+    if (!sameIdentity(before, opened)) throw tornRead(`integration storage ${type} changed while opening: ${target}`);
+    assertStillThere(target, opened, type);
     return { fd, opened };
   } catch (error) { fs.closeSync(fd); throw error; }
 }
@@ -61,7 +84,7 @@ function writePrivateExclusive(file, content) {
 }
 function readPrivateFile(file) {
   const { fd, opened } = openValidated(file, "file");
-  try { const value = fs.readFileSync(fd); assertPathIdentity(file, opened, "file"); return value; }
+  try { const value = fs.readFileSync(fd); assertStillThere(file, opened, "file"); return value; }
   finally { fs.closeSync(fd); }
 }
 function appendPrivateFile(file, content) {
@@ -308,7 +331,8 @@ class FileIntegrationStorage {
   // file's identity and times can repeat when writes follow each other within a
   // clock tick, so the token also covers how the value starts: a value that
   // begins with something its writer never repeats always has a token of its own.
-  revision(key) {
+  revision(key) { return withReadRetry(() => this.revisionAttempt(key)); }
+  revisionAttempt(key) {
     try {
       // The manifest names the hash of everything the parts hold.
       return `chunks:${crypto.createHash("sha1").update(readPrivateFile(this.chunkManifestPath(key))).digest("hex")}`;
@@ -331,15 +355,18 @@ class FileIntegrationStorage {
   // that takes the lock.
   withLock(key, fn, options) { return withStorageLock(this.jsonPath(key), fn, options); }
   readChunkedJson(key) {
+    let manifestText;
+    try { manifestText = readPrivateFile(this.chunkManifestPath(key)); }
+    catch (error) { if (isTornRead(error)) throw error; return { found: false }; }
     let manifest;
-    try { manifest = JSON.parse(readPrivateFile(this.chunkManifestPath(key)).toString("utf8")); }
-    catch { return { found: false }; }
+    try { manifest = JSON.parse(manifestText.toString("utf8")); }
+    catch { return { found: true, error: "invalid-json" }; }
     if (!manifest || manifest.schemaVersion !== 1 || manifest.key !== key || !Array.isArray(manifest.chunks) || !Number.isInteger(manifest.bytes) || typeof manifest.sha256 !== "string") return { found: true, error: "invalid-manifest" };
     const buffers = [];
     for (const name of manifest.chunks) {
       if (!/^[0-9]{4,}\.part$/.test(name)) return { found: true, error: "invalid-chunk-name" };
       try { buffers.push(readPrivateFile(path.join(this.chunkDirPath(key), name))); }
-      catch { return { found: true, error: "missing-chunk" }; }
+      catch (error) { if (isTornRead(error)) throw error; return { found: true, error: "missing-chunk" }; }
     }
     const buffer = Buffer.concat(buffers);
     if (buffer.length !== manifest.bytes || crypto.createHash("sha256").update(buffer).digest("hex") !== manifest.sha256) return { found: true, error: "chunk-integrity" };
@@ -347,27 +374,32 @@ class FileIntegrationStorage {
     catch { return { found: true, error: "invalid-json" }; }
   }
   readJson(key, fallback = null) {
+    try { return withReadRetry(() => this.readJsonAttempt(key, fallback)); }
+    catch { return fallback; }
+  }
+  // One read of the stored JSON. A store replaced while it was read is reported
+  // as a torn read, which readJson() takes again; every other failure is what it
+  // has always answered with the fallback.
+  readJsonAttempt(key, fallback) {
     if (fs.existsSync(this.chunkManifestPath(key))) {
       const chunked = this.readChunkedJson(key);
-      return chunked.found && !chunked.error ? chunked.value : fallback;
+      if (chunked.found && !chunked.error) return chunked.value;
+      if (chunked.found) throw tornRead(`integration storage parts unreadable (${chunked.error}): ${this.chunkDirPath(key)}`);
+      // The manifest was there a moment ago, so it was replaced, not removed.
+      throw tornRead(`integration storage manifest went away while reading: ${this.chunkManifestPath(key)}`);
     }
     const file = this.jsonPath(key);
-    let fd;
+    const { fd, opened } = openValidated(file, "file");
     try {
-      const openedPath = openValidated(file, "file");
-      fd = openedPath.fd;
-      const size = openedPath.opened.size;
-      if (size > this.maxJsonBytes) {
-        this.oversizedReads.set(file, { key, size, maxBytes: this.maxJsonBytes });
+      if (opened.size > this.maxJsonBytes) {
+        this.oversizedReads.set(file, { key, size: opened.size, maxBytes: this.maxJsonBytes });
         return fallback;
       }
       const value = JSON.parse(fs.readFileSync(fd, "utf8"));
-      assertPathIdentity(file, openedPath.opened, "file");
+      assertStillThere(file, opened, "file");
       this.oversizedReads.delete(file);
       return value;
-    } catch {
-      return fallback;
-    } finally { if (fd !== undefined) fs.closeSync(fd); }
+    } finally { fs.closeSync(fd); }
   }
   writeJson(key, value) {
     const file = this.jsonPath(key);
@@ -547,4 +579,4 @@ class FileIntegrationStorage {
   }
 }
 
-module.exports = { DEFAULT_MAX_JSON_BYTES, FileIntegrationStorage, JsonSizeLimitError, estimateJsonBytes, safeKey, DIAGNOSTIC_POLICIES, appendBoundedJsonl, pruneDiagnosticJsonl, withStorageLock, hardenPrivateFile };
+module.exports = { DEFAULT_MAX_JSON_BYTES, FileIntegrationStorage, JsonSizeLimitError, READ_ATTEMPTS, estimateJsonBytes, safeKey, DIAGNOSTIC_POLICIES, appendBoundedJsonl, pruneDiagnosticJsonl, withStorageLock, hardenPrivateFile };

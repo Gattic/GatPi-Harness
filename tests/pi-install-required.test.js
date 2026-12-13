@@ -21,6 +21,10 @@ const PI_SKIP = `skipped (global pi install not found; allowed by ${ALLOW_MISSIN
 const CAPABILITY_SKIP = /^\S.* skipped \([^()]+ unavailable\)$/u;
 // What locates the global Pi, in a test file or in a helper it loads.
 const LOCATES_PI = /npm root -g|globalNpmRoot\(|requirePiPackageRoot\(/u;
+// A file that supplies its own npm and runtime does not read this machine's Pi,
+// so the sweep below, which asks what a machine without Pi does to a file, says
+// nothing about it. Such a file says so in its header.
+const OWN_RUNTIME = /supplies its own npm and runtime/u;
 
 /** The environment of a machine whose global npm root is `prefix`'s, with the opt-in only when given. */
 function machine(prefix, optIn) {
@@ -131,7 +135,7 @@ const testFiles = fs
   .map((name) => ({ name, source: fs.readFileSync(path.join(__dirname, name), "utf8") }));
 const helpers = piHelpers(path.join(__dirname, "helpers"));
 assert(helpers.has("codemode-runtime"), "a helper that loads Pi through another helper is found");
-const locatesPi = testFiles.filter(({ source }) => locatesPiIn(source, helpers));
+const locatesPi = testFiles.filter(({ source }) => locatesPiIn(source, helpers) && !OWN_RUNTIME.test(source));
 const helperUsers = locatesPi.filter(({ source }) => source.includes("requirePiPackageRoot("));
 assert(helperUsers.length > 0, "the test files that need Pi are found");
 assert(locatesPi.some(({ name }) => name === "codemode.test.js"), "a test file that loads Pi through a helper is found");

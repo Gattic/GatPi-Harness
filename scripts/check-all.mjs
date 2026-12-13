@@ -3,7 +3,7 @@
 // live in check-live.sh so a provider quota or rate limit cannot be reported as a code regression,
 // and a code regression cannot hide behind provider unavailability.
 import { spawnSync } from "node:child_process";
-import { readdirSync, realpathSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fail, repoRoot } from "./lib/harness.mjs";
@@ -20,12 +20,22 @@ const TIMEOUT_MS = Number(process.env.PI_TEST_FILE_TIMEOUT ?? 600) * 1000;
 // The suite imports the linked runtime's dist rather than its sources, so a dist
 // built before the source it is imported from fails those imports inside
 // unrelated test files. Stop before any test runs, naming the stale artifact.
-const { globalNpmRoot } = require("../tests/helpers/global-root.js");
-const piRoot = realpathSync(join(globalNpmRoot(), "@earendil-works", "pi-coding-agent"));
-console.log("== preflight @earendil-works/pi-mcp exports isMcpInputSchemaDeclarable");
-const preflight = verifyModuleExport({ specifier: "@earendil-works/pi-mcp", exportName: "isMcpInputSchemaDeclarable", fromDir: piRoot });
-if (!preflight.ok) {
-	fail(`preflight failed: ${preflight.detail}\nRebuild the linked runtime with \`npm run build\` in ${resolve(piRoot, "..", "..")} and re-run.`);
+// The runtime is located the way the tests locate it, so a machine whose npm
+// does not resolve the link reports why instead of failing on a raw path error.
+const { ALLOW_MISSING_PI, locatePi } = require("../tests/helpers/pi-install.js");
+const preflightOnly = process.argv.includes("--preflight-only");
+const located = locatePi();
+if (!located.root) {
+	if (process.env[ALLOW_MISSING_PI] === "1") console.log(`== preflight skipped (${located.missing})`);
+	else fail(`preflight failed: the linked runtime cannot be found — ${located.missing}\nLink @earendil-works/pi-coding-agent into the global npm root, or set ${ALLOW_MISSING_PI}=1 on a machine without Pi.`);
+} else {
+	console.log("== preflight @earendil-works/pi-mcp exports isMcpInputSchemaDeclarable");
+	const preflight = verifyModuleExport({ specifier: "@earendil-works/pi-mcp", exportName: "isMcpInputSchemaDeclarable", fromDir: located.root });
+	if (!preflight.ok) fail(`preflight failed: ${preflight.detail}\nRebuild the linked runtime with \`npm run build\` in ${resolve(located.root, "..", "..")} and re-run.`);
+}
+if (preflightOnly) {
+	console.log("== preflight only");
+	process.exit(0);
 }
 
 // A test that lacks a capability or dependency prints "skipped (…)". The count is
