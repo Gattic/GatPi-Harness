@@ -1,7 +1,8 @@
 "use strict";
 
 // Containment refusal: a contained role on Windows is refused with a reason a
-// user can act on. POSIX keeps its existing bwrap reason.
+// user can act on. POSIX reports one of its two bwrap reasons: bubblewrap is
+// missing, or bubblewrap is present but cannot create a namespace.
 const assert = require("node:assert/strict");
 const { CONTAINMENT_WINDOWS_REASON, containmentProbe, containmentRefusal } = require("../src/specialist-primitives.js");
 const { diagnosticCapabilities } = require("../src/specialist-diagnostics.js");
@@ -24,7 +25,15 @@ if (process.platform === "win32") {
   }
 } else {
   assert.notEqual(probe.reason, CONTAINMENT_WINDOWS_REASON, "POSIX never reports the Windows reason");
-  if (!probe.available) assert.equal(probe.reason, "bwrap-unavailable");
+  if (!probe.available) {
+    // Two diagnoses mean unavailable on POSIX: no bubblewrap binary, or a
+    // bubblewrap that cannot create a namespace — a host with restricted
+    // unprivileged user namespaces reports the second as `bwrap-unusable: …`.
+    assert.ok(
+      probe.reason === "bwrap-unavailable" || probe.reason.startsWith("bwrap-unusable"),
+      `POSIX reports bwrap-unavailable or bwrap-unusable when containment is unavailable, got ${probe.reason}`,
+    );
+  }
 }
 
 console.log("containment refusal tests passed");
