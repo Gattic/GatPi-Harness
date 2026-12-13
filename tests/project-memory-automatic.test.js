@@ -151,11 +151,31 @@ async function main() {
     assert(status.projectMemory.captureAttempts.byReason["capture-content-unsafe"] >= 1);
     await input("Investigate storage conventions.");
     const assistantQuote = "Quartz migrations are organized as immutable numbered steps.";
+    for (let i = 0; i < 12; i++) {
+      await emit("message_end", { message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "read", id: String(i), arguments: {} }] } });
+    }
     await emit("message_end", { message: { role: "assistant", content: [{ type: "thinking", thinking: "Hidden source text must never be captured." }, { type: "text", text: assistantQuote }] } });
     assert.equal((await capture(assistantQuote, { kind: "procedure", title: "Quartz migrations", content: assistantQuote }, { source: "assistant" })).outcome, "saved-labeled");
     assert.equal((await capture("Hidden source text must never be captured.", fact, { source: "assistant" })).reason, "source-quote-not-grounded");
     assert.equal((await capture(quote, fact)).reason, "source-quote-not-grounded", "prior-turn input is unavailable");
     assert.equal((await capture(assistantQuote, fact, { source: "assistant" })).reason, "capture-turn-limit");
+    await input(`Please save this project memory. ${quote}`);
+    await emit("agent_end", {});
+    assert.equal((await capture(quote, fact)).outcome, "deduped", "a retry can continue after agent_end");
+    await emit("agent_settled", { aborted: true });
+    assert.equal((await capture(quote, fact)).reason, "current-user-turn-required");
+    assert.equal((await call("save", { candidate: fact, apply: true })).reasonCode, "explicit-memory-management-intent-required");
+    await input(quote);
+    await input(quote, "extension");
+    assert.equal((await capture(quote, fact)).reason, "current-user-turn-required", "extension input never grounds even identical text");
+    await input(quote);
+    await emit("before_agent_start", { messageType: "custom", systemPromptOptions: { promptGuidelines: [] } });
+    assert.equal((await capture(quote, fact)).reason, "current-user-turn-required", "custom starts have no user input hook");
+    await input(quote);
+    for (const source of ["extension", "interactive"]) await emit("input", { text: quote, source, streamingBehavior: "followUp" });
+    await emit("message_start", { message: { role: "user", content: quote } });
+    assert.equal((await capture(quote, fact)).reason, "current-user-turn-required", "indistinguishable queued inputs fail closed");
+    await input(quote);
     session = "automatic-fixture-2";
     assert.equal((await capture(assistantQuote, fact, { source: "assistant" })).reason, "current-user-turn-required", "session changes clear all captured sources");
 
@@ -188,6 +208,21 @@ async function main() {
     const provisionedVault = new ProjectMemoryCaptureAdapter({ projectMemory: { enabled: true, store: { writeEnabled: true }, save: stubSave }, rollout: { controls: { automaticCapture: true } }, canonicalVault: { confirmed: false, projectFolderExists: true } });
     provisionedVault.beginTurn(quote);
     assert.equal(provisionedVault.capture({ source: "user", sourceQuote: quote, candidate: fact }).outcome, "saved-labeled", "an existing canonical project folder keeps a fallback vault eligible");
+
+    const fromAssistant = sourceQuote => provisionedVault.capture({ source: "assistant", sourceQuote, candidate: fact });
+    provisionedVault.beginTurn("Review migrations.");
+    provisionedVault.observeAssistant(assistantQuote);
+    for (let i = 0; i < 12; i++) provisionedVault.observeAssistant("  \n");
+    assert.equal(fromAssistant(assistantQuote).outcome, "saved-labeled", "blank text must not evict public text");
+    for (let i = 1; i <= 12; i++) provisionedVault.observeAssistant(`Migration sequence number ${i}.`);
+    assert.equal(fromAssistant(assistantQuote).reason, "source-quote-not-grounded", "only twelve public messages are retained");
+    assert.equal(fromAssistant("Migration sequence number 12.").outcome, "saved-labeled");
+    provisionedVault.beginTurn("Review archives.");
+    provisionedVault.observeAssistant(assistantQuote + " ".repeat(24000) + quote);
+    assert.equal(fromAssistant(assistantQuote).reason, "source-quote-not-grounded", "the oldest text outside the character budget expires");
+    assert.equal(fromAssistant(quote).outcome, "saved-labeled", "retain the tail of an oversized reply");
+    provisionedVault.observeAssistant("x".repeat(24000));
+    assert.equal(fromAssistant(quote).reason, "source-quote-not-grounded", "the character budget is shared across replies");
 
     await input("Please consolidate memory lifecycle state.");
     const blockedConsolidation = await call("consolidate", { apply: true });

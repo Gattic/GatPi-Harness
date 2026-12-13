@@ -11,8 +11,9 @@ const { tmpFixture } = require("./helpers/tmp-fixture");
 if (!requirePiPackageRoot("memory capture prompt integration")) process.exit(0);
 
 (async () => {
-  const vault = tmpFixture("pi-capture-prompt-vault-");
-  fs.mkdirSync(path.join(vault, ".obsidian"));
+  const cwd = tmpFixture("pi-capture-prompt-");
+  const vault = path.join(cwd, "vault");
+  fs.mkdirSync(path.join(vault, ".obsidian"), { recursive: true });
   Object.assign(process.env, {
     PI_HARNESS_AWARE: "1", PI_ROADMAP: "1", PI_REPO_CONTEXT: "1", PI_REPO_CONTEXT_INJECT: "0",
     PI_OBSIDIAN: "1", PI_OBSIDIAN_VAULT: vault, PI_OBSIDIAN_AUTO_AWARE: "1", PI_OBSIDIAN_AUTO_STATUS: "1",
@@ -25,6 +26,7 @@ if (!requirePiPackageRoot("memory capture prompt integration")) process.exit(0);
   // replacement could hide it while leaving the earlier capture rule intact.
   const lateRule = "Synthetic trailing prompt rule.";
   const runtime = await createRuntime({
+    cwd,
     extensions: ["harness-awareness", "memory-explorer", "obsidian", "repo-context", "roadmap"]
       .map(name => `.pi/extensions/${name}/index.ts`),
     extensionFactories: [pi => {
@@ -35,18 +37,19 @@ if (!requirePiPackageRoot("memory capture prompt integration")) process.exit(0);
   try {
     // Pi records structured sections even when it projects a different prompt
     // onto the request. Read the provider's context, not session.messages.
-    async function providerPrompt(text) {
+    async function providerPrompt(start) {
       let prompt;
       faux.setResponses([context => {
         prompt = ai.getCurrentSystemPrompt(context.messages);
         return ai.fauxAssistantMessage("done");
       }]);
-      await session.prompt(text);
+      await start();
       assert.ok(prompt, "the synthetic provider received a system prompt");
       return prompt;
     }
 
-    const eligible = await providerPrompt("Review the manifest format in the Obsidian research notes.");
+    const userPrompt = () => session.prompt("Review the manifest format in the Obsidian research notes.");
+    const eligible = await providerPrompt(userPrompt);
     assert.equal(eligible.split(CAPTURE_GUIDANCE).length - 1, 1, "M1 capture instructions reach the provider exactly once");
     assert.ok(eligible.includes("Harness workflow tools active in this session"));
     assert.ok(eligible.includes("## Roadmap workflow"));
@@ -54,10 +57,33 @@ if (!requirePiPackageRoot("memory capture prompt integration")) process.exit(0);
     assert.ok(eligible.includes(lateRule), "later extensions can still contribute rules");
     assert.equal(session.messages.filter(message => message.customType === "obsidian-awareness").length, 1, "the status probe remains a separate message");
 
-    const optedOut = await providerPrompt("Do not remember this. Explain the parser.");
+    const extension = await providerPrompt(() => session.sendUserMessage("Continue the review."));
+    assert.ok(!extension.includes(CAPTURE_GUIDANCE), "extension work cannot inherit the settled user's capture rule");
+    assert.ok((await providerPrompt(userPrompt)).includes(CAPTURE_GUIDANCE));
+    const optedOut = await providerPrompt(() => session.prompt("Do not remember this. Explain the parser."));
     assert.ok(!optedOut.includes(CAPTURE_GUIDANCE), "an opt-out removes the previous turn's capture rule");
     assert.ok(!optedOut.includes("Obsidian research-memory tools are available"), "awareness stays intent-scoped");
     assert.ok(optedOut.includes(lateRule));
+
+    // Input runs at enqueue time. Steering overtakes a follow-up, and neither
+    // should change what the current assistant can capture before delivery.
+    const first = "The Quartz importer uses immutable batch identifiers.";
+    const second = "The Quartz exporter writes a single manifest per archive.";
+    const capture = quote => ai.fauxAssistantMessage([ai.fauxToolCall("memory_curator", {
+      operation: "capture", input: { source: "user", sourceQuote: quote, candidate: { kind: "decision", title: quote, content: quote } },
+    })], { stopReason: "toolUse" });
+    faux.setResponses([
+      async () => {
+        await session.sendUserMessage("Continue with the export.", { deliverAs: "followUp" });
+        await session.steer(second, undefined, { source: "rpc" });
+        return capture(first);
+      },
+      capture(second), ai.fauxAssistantMessage("done"),
+      capture(second), ai.fauxAssistantMessage("done"),
+    ]);
+    await session.prompt(first);
+    const receipts = session.messages.filter(m => m.role === "toolResult" && m.toolName === "memory_curator").map(m => m.details);
+    assert.deepEqual(receipts.map(r => r.reason || r.outcome), ["saved-labeled", "saved-labeled", "current-user-turn-required"]);
   } finally {
     await runtime.close();
   }
