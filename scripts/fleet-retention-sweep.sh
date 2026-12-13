@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 # Keeps the newest runs of fleet-update artifacts on this host and deletes the
-# rest. A run is its staging directory (~/.pi-fleet-update-<run>) together with
-# the AGENTS.md backup that run wrote
-# (~/.pi/agent/backups/fleet-update-<run>-<stamp>). Runs are kept whole, so a
-# kept run keeps every member it still has and a roll is never left with a
-# backup whose staging directory was removed.
+# rest. A run is kept whole, so keeping a run keeps every member it still has:
+# its staging directory (~/.pi-fleet-update-<run>), the AGENTS.md backup it
+# wrote (~/.pi/agent/backups/fleet-update-<run>-<stamp>), and the evidence
+# directory the roll left in this checkout (<repo>/.pi/fleet-update-<run>).
+# Members of one run are never split, so a roll is never left with a backup
+# whose staging directory was removed.
 #
-# Nothing is deleted unless --apply is given. Every deletion is a literal path
-# that passed the guards below, and every candidate is checked before the first
-# deletion, so a refusal leaves the host exactly as it was: a candidate carrying
-# a glob or `..`, one that is not a directory, one that resolves elsewhere, or
-# one a live process references stops the sweep instead of being deleted.
+# Nothing is deleted unless --apply is given. Every candidate is checked before
+# the first deletion, so a refusal leaves the host exactly as it was: a
+# candidate carrying a glob or `..`, one that is not a directory, one that
+# resolves elsewhere, one a live process references, or one inside this checkout
+# that git does not ignore stops the sweep instead of being deleted.
 #
 # Usage: scripts/fleet-retention-sweep.sh [--keep N] [--apply]
 set -uo pipefail
 export LC_ALL=C
+
+# The evidence directory of the checkout this script belongs to, so the roll
+# that ran from here is swept along with the artifacts it left on the hosts.
+SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(dirname -- "$(dirname -- "$SCRIPT_PATH")")"
+EVIDENCE_DIR="$REPO_ROOT/.pi"
 
 usage() {
   cat <<'USAGE'
@@ -47,12 +54,14 @@ esac
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
-# The run a staging directory or an AGENTS.md backup belongs to.
+# The run a staging directory, an AGENTS.md backup, or an evidence directory
+# belongs to.
 run_id_of() {
   local dir="$1" name run
   name="$(basename -- "$dir")"
   case "$dir" in
     "$HOME"/.pi-fleet-update-*) run="${name#.pi-fleet-update-}" ;;
+    "$EVIDENCE_DIR"/fleet-update-*) run="${name#fleet-update-}" ;;
     "$HOME"/.pi/agent/backups/fleet-update-*)
       run="${name#fleet-update-}"
       # A backup is named for its run, then its own creation stamp.
@@ -64,25 +73,43 @@ run_id_of() {
   printf '%s' "$run"
 }
 
+# Staging and backup names live in the home directory, evidence names in this
+# checkout; prefixing the latter keeps the report unambiguous.
+label_of() {
+  case "$1" in
+    "$EVIDENCE_DIR"/*) printf '.pi/%s' "$(basename -- "$1")" ;;
+    *) printf '%s' "$(basename -- "$1")" ;;
+  esac
+}
+
 artifact_dirs() {
   local d
-  for d in "$HOME"/.pi-fleet-update-* "$HOME"/.pi/agent/backups/fleet-update-*; do
+  for d in "$HOME"/.pi-fleet-update-* \
+           "$HOME"/.pi/agent/backups/fleet-update-* \
+           "$EVIDENCE_DIR"/fleet-update-*; do
     [ -d "$d" ] || continue
     printf '%s\n' "$d"
   done
 }
 
 echo "HOST=$(uname -n) APPLY=$APPLY KEEP=$KEEP"
+echo "EVIDENCE_ROOT=$EVIDENCE_DIR"
 records=()
 before_dirs=0
+before_home=0
+before_evidence=0
 before_kb=0
 while IFS= read -r d; do
   run="$(run_id_of "$d")" || fail "cannot derive a run id from $d"
   records+=("$(stat -c '%Y' "$d")|$run|$d")
   before_dirs=$((before_dirs + 1))
+  case "$d" in
+    "$EVIDENCE_DIR"/*) before_evidence=$((before_evidence + 1)) ;;
+    *) before_home=$((before_home + 1)) ;;
+  esac
   before_kb=$((before_kb + $(du -sk "$d" | awk '{print $1}')))
 done < <(artifact_dirs)
-echo "BEFORE dirs=$before_dirs size_kb=$before_kb"
+echo "BEFORE dirs=$before_dirs size_kb=$before_kb home=$before_home evidence=$before_evidence"
 
 sorted=()
 if [ "${#records[@]}" -gt 0 ]; then
@@ -117,7 +144,7 @@ for rec in "${sorted[@]:-}"; do
   done
   if [ "$keep" -eq 1 ]; then
     kept=$((kept + 1))
-    echo "KEEP   $(basename -- "$d")"
+    echo "KEEP   $(label_of "$d")"
     continue
   fi
   # Every candidate is checked before anything is deleted, so a refusal leaves
@@ -127,6 +154,13 @@ for rec in "${sorted[@]:-}"; do
   esac
   case "$d" in
     "$HOME"/.pi-fleet-update-*|"$HOME"/.pi/agent/backups/fleet-update-*) ;;
+    "$EVIDENCE_DIR"/fleet-update-*)
+      # Deleting something this checkout tracks would dirty the tree.
+      if git -C "$REPO_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
+        git -C "$REPO_ROOT" check-ignore -q -- "$d" ||
+          fail "refusing a path git does not ignore: $d"
+      fi
+      ;;
     *) fail "refusing a path outside the fleet artifact directories: $d" ;;
   esac
   [ -d "$d" ] || fail "refusing a path that is not a directory: $d"
@@ -145,23 +179,29 @@ for d in "${candidates[@]:-}"; do
   if [ "$APPLY" -eq 1 ]; then
     find "$d" -depth -delete || fail "could not delete $d"
     [ -e "$d" ] && fail "still present after deletion: $d"
-    echo "REMOVE $(basename -- "$d") size_kb=$kb"
+    echo "REMOVE $(label_of "$d") size_kb=$kb"
   else
-    echo "WOULD_REMOVE $(basename -- "$d") size_kb=$kb"
+    echo "WOULD_REMOVE $(label_of "$d") size_kb=$kb"
   fi
   removed=$((removed + 1))
   freed=$((freed + kb))
 done
 
 after_dirs=0
+after_home=0
+after_evidence=0
 after_kb=0
 while IFS= read -r d; do
   after_dirs=$((after_dirs + 1))
+  case "$d" in
+    "$EVIDENCE_DIR"/*) after_evidence=$((after_evidence + 1)) ;;
+    *) after_home=$((after_home + 1)) ;;
+  esac
   after_kb=$((after_kb + $(du -sk "$d" | awk '{print $1}')))
 done < <(artifact_dirs)
 
 echo "KEPT=$kept REMOVED=$removed FREED_KB=$freed"
-echo "AFTER dirs=$after_dirs size_kb=$after_kb"
+echo "AFTER dirs=$after_dirs size_kb=$after_kb home=$after_home evidence=$after_evidence"
 echo "AGENTS_MD=$(stat -c %s "$HOME/.pi/agent/AGENTS.md" 2>/dev/null || echo absent)"
-echo "HARNESS=$(git -C "$HOME/GatPi-Harness" rev-parse --short=9 HEAD 2>/dev/null || echo absent)"
+echo "HARNESS=$(git -C "$REPO_ROOT" rev-parse --short=9 HEAD 2>/dev/null || echo absent)"
 echo "RETENTION_OK"
