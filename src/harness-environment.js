@@ -2,6 +2,7 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { agentDir } = require("./platform-paths");
 
 const DEFAULTS_FILE = path.join("config", "harness-defaults.env");
 // What one deployment adds to the product defaults or changes in them: its model
@@ -41,14 +42,48 @@ function parseHarnessEnvironment(text) {
   return values;
 }
 
+// Resolve the machine's delegate from the same catalog as Pi's picker, before
+// role-contracts can capture its default. Never execute or report provider auth.
+function applyLocalDelegate(values, dir) {
+  const selector = path.join(dir, "delegate-model.json");
+  if (!fs.existsSync(selector)) return;
+  const { provider, idPrefix } = JSON.parse(fs.readFileSync(selector, "utf8"));
+  if (typeof provider !== "string" || !provider.trim() || typeof idPrefix !== "string" || !idPrefix.trim()) {
+    throw new Error("delegate-model.json requires a provider and an idPrefix");
+  }
+  let catalog;
+  try {
+    catalog = JSON.parse(fs.readFileSync(path.join(dir, "models.json"), "utf8"));
+  } catch {
+    // JSON syntax errors can quote part of a credential-bearing file.
+    throw new Error("Cannot read models.json for the configured delegate");
+  }
+  const models = catalog?.providers?.[provider]?.models;
+  const matches = Array.isArray(models) ? models.filter((model) => typeof model?.id === "string" && model.id.startsWith(idPrefix)) : [];
+  if (matches.length !== 1) throw new Error("delegate-model.json must match exactly one model in models.json");
+  const id = matches[0].id;
+  // A deployment can pin roles to the same model as the delegate. Move those
+  // together, but leave independent pins and roles that inherit alone.
+  for (const key of Object.keys(values)) {
+    if (key.startsWith("PI_ROLE_MODEL_") && values[key] === values.PI_ROLE_DELEGATE_MODEL) values[key] = id;
+  }
+  values.PI_ROLE_DELEGATE_MODEL = id;
+}
+
 function readHarnessEnvironment(options = {}) {
   const root = path.resolve(options.root || path.join(__dirname, ".."));
   const file = path.resolve(options.file || path.join(root, DEFAULTS_FILE));
   const values = parseHarnessEnvironment(fs.readFileSync(file, "utf8"));
   const siteFile = path.join(root, SITE_DEFAULTS_FILE);
   // An explicit file is read alone; the site file belongs to the product defaults of its root.
-  if (options.file || !fs.existsSync(siteFile)) return { root, file, values };
-  return { root, file, siteFile, values: { ...values, ...parseHarnessEnvironment(fs.readFileSync(siteFile, "utf8")) } };
+  const result = { root, file, values };
+  if (options.file) return result;
+  if (fs.existsSync(siteFile)) {
+    result.siteFile = siteFile;
+    Object.assign(values, parseHarnessEnvironment(fs.readFileSync(siteFile, "utf8")));
+  }
+  applyLocalDelegate(values, agentDir(options.env));
+  return result;
 }
 
 // One default for code that runs before, or without, the extension that applies

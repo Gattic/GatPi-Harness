@@ -1,4 +1,5 @@
 "use strict";
+require("./helpers/env").useDeploymentRoleDefaults();
 const { tmpFixture } = require("./helpers/tmp-fixture");
 const { globalNpmRoot } = require("./helpers/global-root");
 

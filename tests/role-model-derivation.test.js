@@ -1,5 +1,7 @@
 "use strict";
 
+require("./helpers/env").useDeploymentRoleDefaults();
+
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const { readHarnessEnvironment } = require("../src/harness-environment");

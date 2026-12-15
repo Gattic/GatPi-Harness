@@ -12,6 +12,9 @@ const {
   REDACTED,
 } = require("../src/harness-environment.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+// Exercise both process.env and explicit empty environments without local pins.
+delete process.env.PI_CODING_AGENT_DIR;
+process.env.HOME = process.env.USERPROFILE = tmpFixture("pi-environment-home-");
 const { resolveRoleRuntimeConfig } = require("../src/role-runtime-rollout.js");
 const { resolveProjectMemoryRollout } = require("../src/project-memory-rollout.js");
 
@@ -184,6 +187,43 @@ assert.match(extension, /applyProjectMemoryPosture/, "the defaults extension res
   assert.deepEqual(result.conflicts, [{ key: "PI_TWO", canonical: "site", override: "launch" }]);
   fs.writeFileSync(path.join(product, "config", "site", "defaults.env"), "NOT_PI=1\n");
   assert.throws(() => readHarnessEnvironment({ root: product }), /invalid harness environment entry/, "the site file is held to the same format");
+}
+
+// The same delegate must be available before the defaults extension loads and
+// after it applies. A launch pin equal to the old site value is still explicit.
+{
+  const root = tmpFixture("pi-role-site-");
+  const dir = tmpFixture("pi-role-agent-");
+  const env = { PI_CODING_AGENT_DIR: dir };
+  fs.mkdirSync(path.join(root, "config", "site"), { recursive: true });
+  const file = path.join(root, "config", "harness-defaults.env");
+  fs.writeFileSync(file, "PI_ROLE_THINKING_CODER=medium\n");
+  fs.writeFileSync(path.join(root, "config", "site", "defaults.env"), [
+    "PI_ROLE_DELEGATE_MODEL=old", "PI_ROLE_MODEL_CODER=old", "PI_ROLE_MODEL_WORKER=old", "PI_ROLE_MODEL_PLANNER=other",
+  ].join("\n"));
+  const catalog = path.join(dir, "models.json");
+  const writeModels = (...ids) => fs.writeFileSync(catalog, JSON.stringify({ providers: {
+    local: { models: ids.map((id) => ({ id })) }, other: { models: [{ id: "flash-unrelated" }] },
+  } }));
+  writeModels("flash-2", "chat");
+  assert.equal(harnessDefault("PI_ROLE_DELEGATE_MODEL", { root, env }), "old", "models.json alone is not an opt-in");
+  fs.writeFileSync(path.join(dir, "delegate-model.json"), JSON.stringify({ provider: "local", idPrefix: "flash-" }));
+  assert.equal(harnessDefault("PI_ROLE_DELEGATE_MODEL", { root, env }), "flash-2");
+  assert.equal(harnessDefault("PI_ROLE_MODEL_CODER", { root, env }), "flash-2");
+  const launch = { ...env, PI_ROLE_DELEGATE_MODEL: "custom/chat", PI_ROLE_MODEL_WORKER: "old" };
+  assert.equal(harnessDefault("PI_ROLE_DELEGATE_MODEL", { root, env: launch }), "custom/chat");
+  applyHarnessEnvironmentDefaults({ root, env: launch });
+  assert.deepEqual(launch, { ...env, PI_ROLE_DELEGATE_MODEL: "custom/chat", PI_ROLE_MODEL_WORKER: "old",
+    PI_ROLE_MODEL_PLANNER: "other", PI_ROLE_MODEL_CODER: "flash-2", PI_ROLE_THINKING_CODER: "medium" });
+  writeModels("flash-3");
+  assert.equal(harnessDefault("PI_ROLE_DELEGATE_MODEL", { root, env }), "flash-3", "the picker catalog owns the model ID");
+  for (const ids of [["chat"], ["flash-1", "flash-2"]]) {
+    writeModels(...ids);
+    assert.throws(() => applyHarnessEnvironmentDefaults({ root, env }), /exactly one model/);
+  }
+  fs.writeFileSync(catalog, "not-json-private-value");
+  assert.throws(() => readHarnessEnvironment({ root, env }), { message: "Cannot read models.json for the configured delegate" });
+  assert.deepEqual(readHarnessEnvironment({ root, env, file }).values, { PI_ROLE_THINKING_CODER: "medium" });
 }
 
 console.log("harness environment tests passed");

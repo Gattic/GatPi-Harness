@@ -18,6 +18,7 @@ const tmp = tmpFixture("pi-packaged-harness-");
 
 // A session's own role and harness settings must not decide what a fresh machine sees.
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PI_(ROLE|HARNESS|QUEUE|CODING_AGENT)/.test(key)));
+env.PI_CODING_AGENT_DIR = path.join(tmp, "agent");
 
 /** Tracked and new files under the manifest's paths, the way the package assembler takes them from a commit. */
 function shippedFiles() {
@@ -51,13 +52,13 @@ assert.ok(!fs.existsSync(path.join(tree, "extensions", "pi-queue")) && !fs.exist
 
 // --- The shipped defaults name no model deployment and no account.
 const { readHarnessEnvironment } = require(path.join(tree, "src", "harness-environment.js"));
-const shipped = readHarnessEnvironment({ root: tree });
+const shipped = readHarnessEnvironment({ root: tree, env });
 assert.equal(shipped.siteFile, undefined);
 assert.deepEqual(Object.keys(shipped.values).filter((key) => /^PI_ROLE_MODEL_|^PI_ROLE_DELEGATE_MODEL$|^PI_QUEUE$/.test(key)), []);
 assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tree, "config", "multi-login.json"), "utf8")), { accounts: {}, priority: [], cooldownMinutes: 60 });
 
 // What this deployment calls its models appears in no shipped file.
-const site = readHarnessEnvironment({ root });
+const site = readHarnessEnvironment({ root, env });
 assert.ok(site.siteFile, "this checkout has a deployment configuration to compare with");
 const deploymentModels = [...new Set(Object.entries(site.values).filter(([key]) => /^PI_ROLE_(MODEL_|DELEGATE_MODEL$)/.test(key)).map(([, value]) => value))];
 assert.ok(deploymentModels.length > 0);
@@ -86,12 +87,13 @@ const checkout = spawnSync(process.execPath, ["-p", `require(${JSON.stringify(pa
 assert.equal(checkout.stdout.trim(), site.values.PI_ROLE_DELEGATE_MODEL);
 
 // --- The settings installer works from a tree that is not a checkout, and a second version replaces the first.
-const agentDir = path.join(tmp, "agent");
+const agentDir = env.PI_CODING_AGENT_DIR;
 fs.mkdirSync(agentDir, { recursive: true });
 const settingsFile = path.join(agentDir, "settings.json");
 const unrelated = path.join(tmp, "someone-elses-extension.ts");
 fs.writeFileSync(unrelated, "export default function () {}\n");
-fs.writeFileSync(settingsFile, `${JSON.stringify({ theme: "dark", extensions: [unrelated] })}\n`);
+const primary = { defaultProvider: "other", defaultModel: "chat" };
+fs.writeFileSync(settingsFile, `${JSON.stringify({ ...primary, theme: "dark", extensions: [unrelated] })}\n`);
 function install(harness, extraEnv = {}) {
   return spawnSync(process.execPath, [path.join(harness, "scripts", "install-project-extensions.mjs")], { encoding: "utf8", env: { ...env, PI_CODING_AGENT_DIR: agentDir, ...extraEnv } });
 }
@@ -104,9 +106,17 @@ assert.doesNotMatch(`${first.stdout}${first.stderr}`, /queue/i, "a harness witho
 assert.deepEqual(settings().extensions, entries(tree));
 assert.equal(settings().theme, "dark");
 
+// Machine configuration belongs to the agent directory, not the replaced package.
+fs.writeFileSync(path.join(agentDir, "delegate-model.json"), JSON.stringify({ provider: "worker", idPrefix: "local-" }));
+fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({ providers: { worker: { models: [{ id: "local-2" }] } } }));
 const next = packagedTree("second");
 assert.equal(install(next).status, 0);
 assert.deepEqual(settings().extensions, entries(next), "the first version's entries are replaced, not kept beside the second's");
+assert.equal(settings().defaultProvider, primary.defaultProvider);
+assert.equal(settings().defaultModel, primary.defaultModel);
+const installed = spawnSync(process.execPath, ["-p", `require(${JSON.stringify(path.join(next, "src", "role-contracts.js"))}).DEFAULT_DELEGATE_MODEL`], { encoding: "utf8", env });
+assert.equal(installed.status, 0, installed.stderr);
+assert.equal(installed.stdout.trim(), "local-2", "the new package resolves the user delegate before loading any extensions");
 
 if (CAPABILITIES.symlinks) {
   // An installer names the harness by a link that follows the current version.

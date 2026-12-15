@@ -30,4 +30,13 @@ function prependPath(env, ...directories) {
   return { ...env, [key]: [...directories, getPath(env)].join(require("node:path").delimiter) };
 }
 
-module.exports = { getPath, mergeEnv, pathKey, prependPath };
+/** Call before requiring role-contracts: these tests assert the deployment's own pins. */
+function useDeploymentRoleDefaults() {
+  const { tmpFixture } = require("./tmp-fixture");
+  process.env.PI_CODING_AGENT_DIR = tmpFixture("pi-site-roles-");
+  for (const key of Object.keys(process.env)) {
+    if (key === "PI_ROLE_DELEGATE_MODEL" || key.startsWith("PI_ROLE_MODEL_")) delete process.env[key];
+  }
+}
+
+module.exports = { getPath, mergeEnv, pathKey, prependPath, useDeploymentRoleDefaults };
