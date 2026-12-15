@@ -10,7 +10,7 @@ const { harnessDefault } = require("./harness-environment");
 const ROLE_CONTRACT_SCHEMA_VERSION = 2;
 // The model of a delegated role or subagent that names none, or null when the
 // deployment sets no PI_ROLE_DELEGATE_MODEL: delegates then run on the model
-// they inherit. The value is a provider-neutral model id: the launch path
+// they inherit. A model reference can be bare or provider-qualified. Launch
 // resolves a configured provider and falls back to the parent's resolved model
 // when the id is unavailable.
 const DEFAULT_DELEGATE_MODEL = harnessDefault("PI_ROLE_DELEGATE_MODEL") || null;

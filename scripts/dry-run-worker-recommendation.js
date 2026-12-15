@@ -14,6 +14,7 @@ function gitOutput(project, args) { return execFileSync("git", ["-C", project, .
 function statusFingerprint(project) { return crypto.createHash("sha256").update(gitOutput(project, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])).digest("hex"); }
 function recommendationEnvironment(overrides = {}) {
   const env = {
+    PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR,
     PI_ROLE_ROLLOUT_STAGE: "R0",
     PI_TOPOLOGY_AUTO_ROUTE: "suggest",
     PI_ROLE_MUTATION: "off",

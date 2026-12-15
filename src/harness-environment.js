@@ -62,12 +62,15 @@ function applyLocalDelegate(values, dir) {
   const matches = Array.isArray(models) ? models.filter((model) => typeof model?.id === "string" && model.id.startsWith(idPrefix)) : [];
   if (matches.length !== 1) throw new Error("delegate-model.json must match exactly one model in models.json");
   const id = matches[0].id;
+  // Role references split at the first slash. Keep a slash inside the catalog
+  // ID by qualifying it; plain IDs still use provider-neutral resolution.
+  const model = id.includes("/") ? `${provider}/${id}` : id;
   // A deployment can pin roles to the same model as the delegate. Move those
   // together, but leave independent pins and roles that inherit alone.
   for (const key of Object.keys(values)) {
-    if (key.startsWith("PI_ROLE_MODEL_") && values[key] === values.PI_ROLE_DELEGATE_MODEL) values[key] = id;
+    if (key.startsWith("PI_ROLE_MODEL_") && values[key] === values.PI_ROLE_DELEGATE_MODEL) values[key] = model;
   }
-  values.PI_ROLE_DELEGATE_MODEL = id;
+  values.PI_ROLE_DELEGATE_MODEL = model;
 }
 
 function readHarnessEnvironment(options = {}) {
