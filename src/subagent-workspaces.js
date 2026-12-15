@@ -137,7 +137,12 @@ function ensurePiIgnored(root) {
 function repositoryFingerprint(cwd, { maxFiles = 20000, pathPolicy = "protected" } = {}) {
   const root = repositoryRoot(cwd);
   if (!root) { const error = new Error(`isolated-worktree requires a Git repository: ${cwd}`); error.code = "SUBAGENT_WORKSPACE_GIT_REQUIRED"; throw error; }
-  const head = String(git(root, ["rev-parse", "HEAD"])).trim();
+  let head;
+  try { head = String(git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).trim(); }
+  catch (error) {
+    if (error.cause?.status !== 1 || !gitMaybe(root, ["symbolic-ref", "--quiet", "HEAD"])) throw error;
+    throw Object.assign(new Error("Create an initial commit on the current branch before running specialist tasks or leasing isolated workspaces."), { code: "SUBAGENT_WORKSPACE_UNBORN_HEAD" });
+  }
   const status = git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"], { encoding: "buffer", env: { GIT_OPTIONAL_LOCKS: "0" } });
   const listed = splitNul(git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "buffer" })).sort().slice(0, maxFiles);
   const tracked = new Set(splitNul(git(root, ["ls-files", "-z", "--cached"], { encoding: "buffer" })));

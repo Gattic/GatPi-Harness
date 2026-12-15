@@ -67,6 +67,7 @@ else if(request.type==="prompt"){
   emit({type:"tool_execution_start",toolName:"role_domain",toolCallId:"native",args:{operation:"time-profile",file:"fixture"}});
   emit({type:"tool_execution_end",toolName:"role_domain",toolCallId:"native",isError:false,result:{details:${JSON.stringify(native)}}});
   emit({type:"agent_end",messages});
+  emit({type:"agent_settled",aborted:false});
 }else if(request.type==="get_state"){const [provider,...id]=process.env.PI_ROLE_EXPECTED_MODEL.split("/");emit({type:"response",id:request.id,command:"get_state",success:true,data:{model:{provider,id:id.join("/")},thinkingLevel:process.env.PI_ROLE_EXPECTED_THINKING_LEVEL,isStreaming:false}});}
 else if(request.type==="get_messages")emit({type:"response",id:request.id,command:"get_messages",success:true,data:{messages}});
 }});

@@ -129,7 +129,7 @@ The reasoning-runtime tool is `specialist_tasks`; the library boundary is
 | Operation | Meaning |
 |---|---|
 | `capabilities` | Contract/tool availability, launch enablement and retention limits; discovery is not end-to-end capability evidence. |
-| `context` | Read current baseline, role revisions and configured checker IDs/protected sources for graph authoring. No launch. |
+| `context` | Read current baseline, role revisions and configured checker IDs/protected sources for graph authoring. On an unborn branch, `baseline` is null and `blockedReason` is `repository-has-no-commits`. Create the initial commit and refresh the context before preflight. No launch. |
 | `preflight`, with `graph` | Validate exact baseline/contract/tool identities, ownership, criteria and host storage admission. No launch. |
 | `run`, with `graph` | Execute the explicit graph using the parent model and thinking effort. |
 | `resume`, with `graph` and `runId` | Reconcile owned process closure and immutable attempts before continuing. |

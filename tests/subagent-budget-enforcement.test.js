@@ -109,7 +109,10 @@ process.stdin.on("data", (chunk) => {
       if (scenario === "model") for (let i = 0; i < 3; i++) emit({ type: "message_start", message: { role: "assistant", timestamp: Date.now() + i } });
       else if (scenario === "tools") for (let i = 0; i < 3; i++) emit({ type: "tool_execution_start", toolCallId: "tool-" + i, toolName: "read", args: {} });
       else if (scenario === "output") emit({ type: "message_update", message: { role: "assistant" }, assistantMessageEvent: { type: "text_delta", delta: "123456789012345678901" } });
-      else if (scenario === "delayed") setTimeout(() => emit({ type: "agent_end", messages, willRetry: false }), delayMs);
+      else if (scenario === "delayed") setTimeout(() => {
+        emit({ type: "agent_end", messages, willRetry: false });
+        emit({ type: "agent_settled", aborted: false });
+      }, delayMs);
     } else if (message.type === "get_state") emit({ type: "response", id: message.id, command: "get_state", success: true, data: { sessionFile: "/tmp/synthetic-budget-session.jsonl", isStreaming: false } });
     else if (message.type === "get_messages") emit({ type: "response", id: message.id, command: "get_messages", success: true, data: { messages } });
     else if (message.type === "abort") emit({ type: "response", command: "abort", success: true });

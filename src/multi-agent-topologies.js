@@ -38,6 +38,7 @@ const {
   JOIN_POLICY_MODES,
   PARTIAL_POLICIES,
   nodeRequiresAllJoin,
+  assertDistinctEdges,
 } = require("./role-topologies");
 const { applyRoadmapPlan, reconcileRoadmapPlan } = require("./roadmap-plan-application");
 
@@ -378,7 +379,9 @@ class TopologyRegistry {
     if (!topology.topologyId) throw new Error("topology requires topologyId");
     if (!Array.isArray(topology.nodes) || topology.nodes.length === 0) throw new Error("topology requires nodes");
     const edges = clone(topology.edges || []);
+    assertDistinctEdges(edges);
     const incomingCounts = new Map(topology.nodes.map((node) => [node.id, 0]));
+    if (incomingCounts.size !== topology.nodes.length) throw new Error("duplicate topology node id");
     for (const edge of edges) incomingCounts.set(edge.target, (incomingCounts.get(edge.target) || 0) + 1);
     const sourceSchemaVersion = Number(topology.schemaVersion || TOPOLOGY_SCHEMA_VERSION);
     const metadata = clone(topology.metadata || {});
@@ -582,6 +585,10 @@ class TopologyExecutionEngine {
     const roles = this.roleRegistry.list();
     assertImplementationRoadmapGate(topology, roles);
     assertTopologyJoinSafety(topology, roles);
+    // Failure only aborts this DAG, never a subsequent fallback. Parent
+    // cancellation, including the manual tool's signal, stops both.
+    const parentSignal = AbortSignal.any([options.signal, options.piContext?.signal].filter(Boolean));
+    const failure = new AbortController();
     const run = {
       runId: options.runId || `toprun_${shortHash({ topologyId: topology.topologyId, at: nowIso(), random: crypto.randomBytes(4).toString("hex") })}`,
       topology,
@@ -590,7 +597,7 @@ class TopologyExecutionEngine {
       parentSessionId: options.parentSessionId,
       parentBranchId: options.parentBranchId,
       piContext: options.piContext,
-      signal: options.signal,
+      signal: AbortSignal.any([parentSignal, failure.signal]),
       taskExecutor: options.taskExecutor,
       startedAt: nowIso(),
       results: new Map(),
@@ -630,7 +637,8 @@ class TopologyExecutionEngine {
       trace: run.events.map(clone),
     });
     try {
-      await this.runDag(run);
+      await this.runDag(run, failure);
+      parentSignal.throwIfAborted();
       const aggregation = this.aggregate(run);
       const terminalIds = new Set(topology.terminalNodes?.length ? topology.terminalNodes : topology.nodes.filter((node) => !(topology.edges || []).some((edge) => edge.source === node.id)).map((node) => node.id));
       const terminalSucceeded = [...terminalIds].every((nodeId) => run.results.get(nodeId)?.status === "succeeded");
@@ -645,13 +653,13 @@ class TopologyExecutionEngine {
       this.emit(run, "topology.completed", { status: packet.status, resultCount: packet.results.length, partial: run.partial });
       return packet;
     } catch (error) {
-      for (const state of run.nodeStates.values()) if (["pending", "running"].includes(state.status)) Object.assign(state, { status: "blocked", reason: run.signal?.aborted ? "topology-cancelled" : "fail-fast", finishedAt: nowIso() });
-      const failedStatus = run.signal?.aborted ? "cancelled" : "failed";
+      for (const state of run.nodeStates.values()) if (["pending", "running"].includes(state.status)) Object.assign(state, { status: "blocked", reason: parentSignal.aborted ? "topology-cancelled" : "fail-fast", finishedAt: nowIso() });
+      const failedStatus = parentSignal.aborted ? "cancelled" : "failed";
       let reconciliationError = null;
       try { await this.reconcileRoadmapPlans(run, failedStatus); }
       catch (settlementError) { reconciliationError = settlementError; }
       this.emit(run, "topology.failed", { error: error.message });
-      if (topology.fallbackTopology && !options._fallback && !reconciliationError && !String(error?.code || "").startsWith("TOPOLOGY_ROADMAP_RECONCILIATION_")) {
+      if (!parentSignal.aborted && topology.fallbackTopology && !options._fallback && !reconciliationError && !String(error?.code || "").startsWith("TOPOLOGY_ROADMAP_RECONCILIATION_")) {
         this.emit(run, "topology.fallback", { fallbackTopology: topology.fallbackTopology });
         const fallbackTopology = this.topologyRegistry.get(topology.fallbackTopology);
         const fallback = await this.execute(topology.fallbackTopology, input, { ...options, _fallback: true });
@@ -683,7 +691,7 @@ class TopologyExecutionEngine {
     return { nodes, incoming, outgoing };
   }
 
-  async runDag(run) {
+  async runDag(run, failure) {
     const { topology } = run;
     const g = this.graph(topology);
     const done = new Set();
@@ -754,7 +762,7 @@ class TopologyExecutionEngine {
         if (unresolved.length) throw new Error(`topology stalled; unresolved nodes: ${unresolved.join(", ")}`);
         break;
       }
-      await Promise.all(batch.map(async (node) => {
+      const settlements = await Promise.allSettled(batch.map(async (node) => {
         running.add(node.id);
         const state = run.nodeStates.get(node.id);
         const nodeStartedAt = this.clock();
@@ -770,9 +778,14 @@ class TopologyExecutionEngine {
           run.errors.push({ nodeId: node.id, ...safeError(error), status: result.status });
           Object.assign(state, { status: result.status === "timed_out" ? "timed-out" : result.status === "cancelled" ? "cancelled" : "failed", reason: error?.code || error?.message || "failed", finishedAt: nowIso(), durationMs: this.clock() - nodeStartedAt, evidenceCount: asArray(resultField(result, "evidenceRefs") || resultField(result, "evidence")).length });
           done.add(node.id);
-          if (topology.failurePolicy === "fail-fast") throw error;
+          if (topology.failurePolicy === "fail-fast") failure.abort(error);
         } finally { running.delete(node.id); }
       }));
+      // Wait for sibling cancellation and workspace cleanup before reconciling
+      // the roadmap, taking a result snapshot, or starting a fallback.
+      failure.signal.throwIfAborted();
+      const unexpected = settlements.find((item) => item.status === "rejected");
+      if (unexpected) throw unexpected.reason;
     }
   }
 
@@ -839,13 +852,13 @@ class TopologyExecutionEngine {
     for (let attempt = 1; attempt <= attempts; attempt++) {
       const alternate = attempt > 1 && alternateRoleIds[attempt - 2] ? this.roleRegistry.get(alternateRoleIds[attempt - 2]) : null;
       const role = alternate ? narrowRoleContract(alternate, roleOverrideFromNode(node, alternate)) : baseRole;
-      if (run.signal?.aborted) throw new Error("topology execution cancelled");
+      if (run.signal.aborted) throw Object.assign(new Error("topology execution cancelled"), { code: "TOPOLOGY_CANCELLED" });
       const started = this.clock();
       this.emit(run, "agent.started", { nodeId: node.id, roleId: role.roleId, attempt });
       try {
         const context = this.contextFor(node, run, graph, role);
-        const engineOwnsTimeout = (node.executionMode || "handler") !== "subagent";
-        const result = await this.withTimeout(engineOwnsTimeout ? node.timeoutMs || role.timeoutMs : 0, () => this.invokeNode(node, role, context, run));
+        const result = await this.invokeWithDeadline(node, role, context, run);
+        if (run.signal.aborted) throw Object.assign(new Error("topology execution cancelled"), { code: "TOPOLOGY_CANCELLED" });
         const finalResult = result instanceof AgentResult ? result : new AgentResult({ agentId: node.id, nodeId: node.id, role: role.roleId, status: result?.status, content: result?.content || result?.final_response || result?.summary || JSON.stringify(result || {}), summary: result?.summary, payload: result?.payload ?? result, artifacts: result?.artifacts, diagnostics: result?.diagnostics, termination: result?.termination, attempts: attempt });
         if (!SUCCESSFUL_AGENT_STATUSES.has(finalResult.status)) throw new AgentExecutionStatusError(finalResult);
         const shouldValidateSchema = run.topology.metadata?.requiresTypedResults === true || typeof role.validate === "function" || role.settings?.legacyOutputSchemaExplicit || finalResult.payload?.schemaVersion === 2;
@@ -853,7 +866,7 @@ class TopologyExecutionEngine {
         if (finalResult.validation?.status === "invalid") {
           const error = new Error(finalResult.validation.reason || "agent output validation failed");
           error.code = "AGENT_RESULT_SCHEMA_INVALID";
-          error.result = finalResult;
+          error.result = { ...finalResult, status: "failed", error: safeError(error) };
           throw error;
         }
         if (role.roleId === "verifier") {
@@ -869,6 +882,7 @@ class TopologyExecutionEngine {
         const failedStatus = error?.result?.status || "failed";
         const failedTermination = error?.result?.termination || error?.result?.payload?.termination || { code: error?.code || "failed", stopReason: null };
         this.emit(run, "agent.failed", { nodeId: node.id, roleId: role.roleId, attempt, status: failedStatus, termination: failedTermination, error: error.message });
+        if (run.signal.aborted) throw error;
         if (attempt < attempts) this.emit(run, "agent.retry", { nodeId: node.id, roleId: role.roleId, attempt });
       }
     }
@@ -923,16 +937,29 @@ class TopologyExecutionEngine {
     }));
     if (policy === "evidence-only") dependencyResults = dependencyResults.map(evidenceProjection);
     const memory = this.memoryPolicy.facade(node.memoryPolicy || role.memoryPolicy || run.topology.memoryPolicy, run, node);
-    const context = { policy, task: renderTask(node.task || run.input.task, run.input), input: policy === "isolated-scratch" ? { task: run.input.task } : clone(run.input), dependencyResults, allResults: policy === "full" ? Array.from(run.results.values()).map(clone) : undefined, scratch: {}, memory, tools: this.toolPolicy.wrap(this.tools, role, node, run), topology: { runId: run.runId, topologyId: run.topology.topologyId }, node: clone({ ...node, handler: undefined }) };
+    const context = { policy, signal: run.signal, task: renderTask(node.task || run.input.task, run.input), input: policy === "isolated-scratch" ? { task: run.input.task } : clone(run.input), dependencyResults, allResults: policy === "full" ? Array.from(run.results.values()).map(clone) : undefined, scratch: {}, memory, tools: this.toolPolicy.wrap(this.tools, role, node, run), topology: { runId: run.runId, topologyId: run.topology.topologyId }, node: clone({ ...node, handler: undefined }) };
     if (policy === "memory-backed" && memory.policy !== "none") { try { context.memoryContext = memory.read(context.task, { limit: 8 }); } catch {} }
     this.emit(run, "context.projected", { nodeId: node.id, policy, dependencyCount: dependencyResults.length, memoryPolicy: memory.policy });
     return context;
   }
 
-  withTimeout(timeoutMs, fn) {
-    if (!timeoutMs || timeoutMs <= 0) return fn();
-    let timer;
-    return Promise.race([Promise.resolve().then(fn), new Promise((_, reject) => { timer = setTimeout(() => { const e = new Error(`agent timeout exceeded (${timeoutMs}ms)`); e.code = "AGENT_TIMEOUT"; reject(e); }, timeoutMs); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+  async invokeWithDeadline(node, role, context, run) {
+    const timeoutMs = node.timeoutMs || role.timeoutMs;
+    if (node.executionMode === "subagent" || !(timeoutMs > 0)) return this.invokeNode(node, role, context, run);
+    // Racing a timer abandons work that can still modify the workspace while
+    // the next attempt or fallback is running. Abort this attempt and drain it.
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([run.signal, deadline.signal]);
+    const timer = setTimeout(() => {
+      deadline.abort(Object.assign(new Error(`agent timeout exceeded (${timeoutMs}ms)`), { code: "AGENT_TIMEOUT" }));
+    }, timeoutMs);
+    try {
+      const result = await this.invokeNode(node, role, { ...context, signal }, { ...run, signal });
+      signal.throwIfAborted();
+      return result;
+    } catch (error) {
+      throw deadline.signal.reason || error;
+    } finally { clearTimeout(timer); }
   }
 
   aggregate(run) {

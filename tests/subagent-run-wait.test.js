@@ -1,7 +1,6 @@
 "use strict";
 
-// runSubagent (topology nodes, create_subagent run) waits for the run's own
-// queue and wall-clock budgets; only a caller's waitSubagent window is capped.
+// runSubagent waits for the owner's actual settlement; only waitSubagent is capped.
 const assert = require("node:assert/strict");
 const { mock } = require("node:test");
 const { SubagentRunner, SubagentService } = require("../src/subagents");
@@ -37,6 +36,17 @@ process.on("exit", () => { if (!finished) { console.error("subagent run wait tes
     pending.get(long.id)(settled());
     await run;
     assert.equal(runResult.status, "succeeded", "runSubagent returns the authoritative settlement");
+
+    const phased = service.createSubagent({ ...longRun, task: "RPC startup and execution have independent budgets" });
+    let settledEarly = false;
+    const foreground = service.runSubagent({ subagentId: phased.id, context: { executionMode: "tool-rpc" } }).then(result => { settledEarly = true; return result; });
+    await flush();
+    // Simulate a slow startup followed by execution still within its own deadline.
+    mock.timers.tick(phased.budget.maxQueueWaitMs + phased.budget.wallClockMs + 6000);
+    await flush();
+    assert.equal(settledEarly, false, "the parent must not synthesize a timeout while the RPC runner is active");
+    pending.get(phased.id)(settled());
+    assert.equal((await foreground).status, "succeeded");
 
     const watched = service.createSubagent({ ...longRun, task: "Be watched by a caller" });
     assert.equal(service.launchSubagent({ subagentId: watched.id }).launched, true);

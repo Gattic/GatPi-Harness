@@ -22,6 +22,15 @@ function baseline(cwd) {
   invariant(!value.truncated, "TASK_BASELINE_FINGERPRINT_TRUNCATED");
   return { baseRevision: value.head, baselineFingerprint: digest(value) };
 }
+// Graph authoring can still expose roles and checkers on an unborn branch.
+// Execution and application always require a real, immutable commit.
+function planningBaseline(cwd) {
+  try { return { baseline: baseline(cwd) }; }
+  catch (error) {
+    if (error.code !== "SUBAGENT_WORKSPACE_UNBORN_HEAD") throw error;
+    return { baseline: null, blockedReason: "repository-has-no-commits", guidance: error.message };
+  }
+}
 function artifactManifest(spec, attemptId, result, dependencyArtifacts = []) {
   const workspace = result.payload?.diagnostics?.workspace;
   const dossier = result.payload?.dossier;
@@ -168,7 +177,8 @@ class SubagentTaskService {
       Boolean(spec.domainInput) ||
       ["reverse-engineer", "3d-modeler"].includes(spec.roleId)
     )) reasons.push(containment.reason);
-    const current = baseline(this.cwd);
+    const { baseline: current, blockedReason, guidance } = planningBaseline(this.cwd);
+    if (!current) return { allowed: false, graphDigest: graph.digest, reasons: [...reasons, blockedReason], guidance, graph };
     const inventory = this.storage.readJson("specialist-task-index", []);
     if (!resumeRunId && inventory.length >= this.retentionRuns) reasons.push("retained-run-limit");
     for (const spec of graph.tasks) {
@@ -344,7 +354,7 @@ class SubagentTaskService {
       schemaVersion: 1,
       enabled: true,
       topologiesEnabled: this.topologies.enabled,
-      baseline: baseline(this.cwd),
+      ...planningBaseline(this.cwd),
       roles: this.topologies.discoverRoles(),
       execution: { taskBudgets: false, model: "inherit", thinkingLevel: "inherit", humanFeedback: "non-blocking", assetRefinement: { critic: "3d-critic", maxAttempts: MAX_ASSET_ATTEMPTS, requiresImageInput: true }, assetAcceptance: { modes: ["critic", "measured"], default: "critic", measured: { field: "acceptanceMode", requiresMeasuredChecker: true, reviewer: "independent-review" } } },
       verifiers: [...this.verifiers].map(([id, definition]) => ({ id, revision: verifierRevision(definition), capability: definition.capability || "registered-executable-check", protectedFiles: clone(definition.protectedFiles || []) })),

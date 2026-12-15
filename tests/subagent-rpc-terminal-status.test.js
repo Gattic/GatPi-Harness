@@ -42,7 +42,17 @@ function finish() {
   else if (scenario === "structured") messages = [{ role: "assistant", content: [{ type: "toolCall", id: "submit-1", name: "submit_role_result", arguments: {} }], stopReason: "toolUse", timestamp: Date.now() }, { role: "toolResult", toolCallId: "submit-1", toolName: "submit_role_result", isError: false, content: [{ type: "text", text: JSON.stringify({ summary: "typed result" }) }], timestamp: Date.now() }];
   else messages = [assistant("stop", "valid final")];
   emit({ type: "agent_end", messages, willRetry: false });
+  if (scenario === "follow-on") {
+    setTimeout(() => {
+      emit({ type: "agent_start" });
+      messages.push(assistant("stop", "settled follow-on"));
+      emit({ type: "agent_end", messages, willRetry: false });
+      emit({ type: "agent_settled", aborted: false });
+    }, 80);
+    return;
+  }
   if (scenario === "duplicate") setTimeout(() => emit({ type: "agent_end", messages, willRetry: false }), 5);
+  emit({ type: "agent_settled", aborted: scenario === "aborted" });
 }
 process.stdin.on("data", (chunk) => {
   buffer += chunk.toString("utf8");
@@ -55,13 +65,17 @@ process.stdin.on("data", (chunk) => {
     const message = JSON.parse(raw);
     if (message.type === "prompt") {
       emit({ type: "response", id: message.id, command: "prompt", success: true });
+      if (scenario === "length-cont" && message.streamingBehavior === "followUp" && !continued) {
+        continued = true;
+        messages.push(assistant("stop", "continued final"));
+        emit({ type: "agent_end", messages, willRetry: false });
+        emit({ type: "agent_settled", aborted: false });
+        continue;
+      }
       if (scenario === "load-failure") { emit({ type: "extension_error", extensionPath: "/synthetic/role-sidecar.ts", event: "load", error: "synthetic action method during extension loading" }); setTimeout(() => process.exit(17), 5); }
       else if (scenario !== "hang") finish();
     }
-    else if (message.type === "follow_up") {
-      emit({ type: "response", id: message.id, command: "follow_up", success: true });
-      if (scenario === "length-cont" && !continued) { continued = true; messages.push(assistant("stop", "continued final")); emit({ type: "agent_end", messages, willRetry: false }); }
-    } else if (message.type === "get_state") {
+    else if (message.type === "get_state") {
       emit({ type: "response", id: message.id, command: "get_state", success: scenario !== "malformed-state", data: scenario === "malformed-state" ? undefined : { sessionFile: "/tmp/synthetic-terminal-session.jsonl", isStreaming: false }, error: scenario === "malformed-state" ? "state unavailable" : undefined });
     } else if (message.type === "get_messages") emit({ type: "response", id: message.id, command: "get_messages", success: true, data: { messages } });
     else if (message.type === "abort") emit({ type: "response", command: "abort", success: true });
@@ -75,6 +89,7 @@ process.stdin.on("data", (chunk) => {
     return service.runSubagent({ subagentId: sub.id, context: { executionMode: "tool-rpc", cwd: tmp, signal: options.signal, rpc: { command: process.execPath, argsPrefix: [fakeRpc, scenario], timeoutMs: options.timeoutMs || 1500 } } });
   }
 
+  assert.equal((await run("follow-on")).final_response, "settled follow-on", "low-level agent_end is not a terminal receipt");
   for (const [scenario, code] of [["error", "provider_error"], ["aborted", "aborted"], ["length", "output_limit"], ["empty", "empty_result"], ["malformed-state", "rpc_protocol"], ["load-failure", "extension_load"]]) {
     const result = await run(scenario);
     assert.equal(result.status, scenario === "aborted" ? "cancelled" : "failed", `${scenario} must not succeed`);

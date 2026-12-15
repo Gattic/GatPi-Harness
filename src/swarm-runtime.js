@@ -687,7 +687,7 @@ class SwarmService {
           attemptId,
           memberId: member.memberId,
           taskId: activation.taskId,
-          taskRevision: activation.taskRevision,
+          taskRevision: activation.taskId ? state.tasks[activation.taskId].revision : null,
           leaseEpoch: journal.ownerEpoch,
           continuityMode: continuity.mode,
           predecessorAttemptId: continuity.predecessorAttemptId,
@@ -1834,7 +1834,7 @@ class SwarmService {
         let resolution = null;
         if (typeof this.resolveAttempt === "function") {
           try {
-            resolution = await this.resolveAttempt({ runId, attempt });
+            resolution = await this.resolveAttempt({ runId, attempt, state: journal.state() });
           } catch {
             resolution = null;
           }
@@ -1842,16 +1842,12 @@ class SwarmService {
         if (resolution?.settled) {
           // A stored receipt is durable evidence of the real outcome, so the
           // attempt is settled from it rather than re-executed.
+          this.ingestInbound(runId, attempt.attemptId, { journal });
           this.applySettlement(runId, {
             attemptId: attempt.attemptId,
             memberId: attempt.memberId,
-            raw: {
-              resultStatus: resolution.resultStatus,
-              subagentId: resolution.subagentId || attempt.subagentId || null,
-              receiptId: resolution.receiptId || null,
-              artifacts: resolution.artifacts || [],
-              verification: resolution.verification || null,
-            },
+            raw: resolution,
+            yieldRecord: channel.takeSwarmYield(this.controlDir(runId), attempt.attemptId),
           });
           resolved.push({ attemptId: attempt.attemptId, outcome: "settled-receipt" });
         } else {

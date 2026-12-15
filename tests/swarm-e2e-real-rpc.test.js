@@ -42,6 +42,7 @@ if (piProbe.status !== 0 || process.platform === "win32" || !configureTestShell(
 const { currentShell } = require("../src/shell-runtime");
 const { SessionBranchManager, SnapshotStore } = require("../src/session-branches");
 const { SubagentService, SubagentRunner } = require("../src/subagents");
+const { editingRunInput } = require("../src/swarm-run-templates");
 const { AgentRoleRegistry } = require("../src/multi-agent-topologies");
 const { SwarmAdapter } = require("../src/integration-boundary/swarm");
 const { THINKING_LEVELS } = require("../src/role-contracts");
@@ -280,6 +281,34 @@ function assertWorkspaceTreesRemoved(repo, run) {
     console.log(`${name}: ${Date.now() - startedAt} ms`);
   };
   try {
+    await scenario("recover an interrupted verifier in a new session", async ({ repo, swarms, context }) => {
+      const { runId } = swarms.create(editingRunInput("Release version 1.0.0"), context, { defer: true });
+      // Simulate loss of ownership after Pi durably wrote the result, before
+      // the parent could append the verifier's settlement to the journal.
+      const apply = swarms.service.applySettlement.bind(swarms.service);
+      let live;
+      swarms.service.applySettlement = (id, settlement) => {
+        if (!settlement.raw?.verification?.candidateDigest) return apply(id, settlement);
+        live = settlement.raw;
+        throw Object.assign(new Error("interrupted"), { code: "SWARM_OWNER_STALE" });
+      };
+      const interrupted = await swarms.drive(runId, {}, context);
+      assert.equal(interrupted.reason, "ownership-lost");
+      assert.equal(live.verification.outcome, "passed");
+      await swarms.close();
+      const before = stub.requests.length;
+      const restarted = harness(repo, stub.baseUrl);
+      try {
+        const result = await restarted.swarms.reconcile({ runId }, { ...restarted.context, parentSessionId: "new-session" });
+        assert.deepEqual(result.resolved.map(item => item.outcome), ["settled-receipt"]);
+        assert.equal(result.projection.run.candidate.verified, true);
+        assert.equal(result.projection.run.candidate.digest, live.verification.candidateDigest);
+        const verdicts = result.projection.verifications.filter(entry => entry.candidateDigest === live.verification.candidateDigest);
+        assert.deepEqual(verdicts.map(entry => entry.outcome), [live.verification.outcome]);
+        assert.equal(stub.requests.length, before, "receipt reconciliation never re-executes the child");
+      } finally { await restarted.swarms.close(); }
+    });
+
     // ---- Happy path: plan -> patch -> verified candidate -> applied and tested --
     await scenario("happy path", async ({ repo, swarms, subagents, context }) => {
       const created = await swarms.createEditingRun("Release version 1.0.0", context);
