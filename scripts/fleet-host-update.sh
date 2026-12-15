@@ -46,6 +46,23 @@ fingerprint() {
 file_mode() {
   if [[ -e "$1" ]]; then stat -c '%a' "$1"; else echo absent; fi
 }
+# find exits non-zero when its root does not exist. Update mode runs under
+# `set -euo pipefail`, so a bare `find … | wc -l` aborted the first roll on a
+# host that had not created its skill directories yet.
+count_matches() {
+  local root="$1"
+  shift
+  if [[ ! -d "$root" ]]; then
+    printf '0\n'
+    return 0
+  fi
+  { find "$root" "$@" 2>/dev/null || true; } | wc -l
+}
+# A host without AGENTS.md receives the deployment file created at 644, so the
+# post-update mode is 644 rather than the recorded absence.
+expected_agents_mode() {
+  if [[ "$1" == absent ]]; then printf '644\n'; else printf '%s\n' "$1"; fi
+}
 # Untracked entries that are not part of the documented runtime allowlist.
 unexpected_untracked() {
   local repo="$1" entry
@@ -182,12 +199,12 @@ do_preflight() {
   printf 'AUTH_MODE=%s\nAUTH_SHA=%s\n' "$(file_mode "$agent_dir/auth.json")" "$(fingerprint "$agent_dir/auth.json")"
   printf 'MODEL_DEFAULTS=%s\n' "$(settings_defaults)"
 
-  printf 'CLAUDE_SKILL_COUNT=%s\n' "$(find "$HOME/.claude/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
+  printf 'CLAUDE_SKILL_COUNT=%s\n' "$(count_matches "$HOME/.claude/skills" -mindepth 2 -maxdepth 2 -name SKILL.md)"
   printf 'CLAUDE_MANIFEST_SHA=%s\n' "$(fingerprint "$HOME/.claude/skills/.pi-harness-managed-skills")"
-  printf 'AGENT_SKILL_COUNT=%s\n' "$(find "$HOME/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
+  printf 'AGENT_SKILL_COUNT=%s\n' "$(count_matches "$HOME/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md)"
   printf 'AGENT_MANIFEST_SHA=%s\n' "$(fingerprint "$HOME/.agents/skills/.pi-harness-managed-skills")"
-  printf 'PI_USER_SKILL_COUNT=%s\n' "$(find "$pi_user_skills" -name SKILL.md 2>/dev/null | wc -l)"
-  printf 'SHADOW_BACKUP_COUNT=%s\n' "$(find "$agent_dir/backups/skills-shadowed" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+  printf 'PI_USER_SKILL_COUNT=%s\n' "$(count_matches "$pi_user_skills" -name SKILL.md)"
+  printf 'SHADOW_BACKUP_COUNT=%s\n' "$(count_matches "$agent_dir/backups/skills-shadowed" -mindepth 1 -maxdepth 1 -type d)"
   local shadows="" skill_md name
   if [[ -d "$pi_user_skills" ]]; then
     while IFS= read -r -d '' skill_md; do
@@ -280,10 +297,10 @@ do_update() {
   printf '%s\n' "$model_defaults_before" > "$backup/model-defaults-before.txt"
   chmod 600 "$backup/model-defaults-before.txt"
 
-  claude_pre="$(find "$HOME/.claude/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
-  agents_pre="$(find "$HOME/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md 2>/dev/null | wc -l)"
-  pi_user_pre="$(find "$pi_user_skills" -name SKILL.md 2>/dev/null | wc -l)"
-  shadow_pre="$(find "$agent_dir/backups/skills-shadowed" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+  claude_pre="$(count_matches "$HOME/.claude/skills" -mindepth 2 -maxdepth 2 -name SKILL.md)"
+  agents_pre="$(count_matches "$HOME/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md)"
+  pi_user_pre="$(count_matches "$pi_user_skills" -name SKILL.md)"
+  shadow_pre="$(count_matches "$agent_dir/backups/skills-shadowed" -mindepth 1 -maxdepth 1 -type d)"
   # The pre-refresh catalog is the host's current manifest, so a directory that
   # already carries a name the new catalog manages counts as user-owned now.
   mapfile -t managed_pre < <(managed_names)
@@ -446,7 +463,7 @@ do_update() {
     agents_action=updated
   fi
   [[ "$(fingerprint "$dest")" == "$AGENTS_SHA" ]] || fail "AGENTS.md hash mismatch after deploy"
-  [[ "$(file_mode "$dest")" == "$agents_mode_before" ]] || fail "AGENTS.md mode changed"
+  [[ "$(file_mode "$dest")" == "$(expected_agents_mode "$agents_mode_before")" ]] || fail "AGENTS.md mode changed"
   printf 'AGENTS_ACTION=%s\nAGENTS_SHA=%s\nAGENTS_MODE_AFTER=%s\n' "$agents_action" "$AGENTS_SHA" "$(file_mode "$dest")"
 
   # ------------------------------------------------------------- in-session gates
@@ -487,10 +504,10 @@ do_update() {
   done
   printf 'SKILLS_SOURCE_DIGEST=%s\nSKILLS_MANIFEST_SHA=%s\n' "$source_digest" "$manifest_local"
 
-  claude_post="$(find "$HOME/.claude/skills" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l)"
-  agents_post="$(find "$HOME/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md | wc -l)"
-  pi_user_post="$(find "$pi_user_skills" -name SKILL.md 2>/dev/null | wc -l)"
-  shadow_post="$(find "$agent_dir/backups/skills-shadowed" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+  claude_post="$(count_matches "$HOME/.claude/skills" -mindepth 2 -maxdepth 2 -name SKILL.md)"
+  agents_post="$(count_matches "$HOME/.agents/skills" -mindepth 2 -maxdepth 2 -name SKILL.md)"
+  pi_user_post="$(count_matches "$pi_user_skills" -name SKILL.md)"
+  shadow_post="$(count_matches "$agent_dir/backups/skills-shadowed" -mindepth 1 -maxdepth 1 -type d)"
   mapfile -t managed_post < <(managed_names)
   claude_unmanaged_post="$(unmanaged_digest "$HOME/.claude/skills" "${managed_post[@]}")"
   agents_unmanaged_post="$(unmanaged_digest "$HOME/.agents/skills" "${managed_post[@]}")"
@@ -617,7 +634,7 @@ do_verify() {
   fi
 
   check agents_sha "$(fingerprint "$agent_dir/AGENTS.md")" "$AGENTS_SHA"
-  check agents_mode "$(file_mode "$agent_dir/AGENTS.md")" "$AGENTS_MODE"
+  check agents_mode "$(file_mode "$agent_dir/AGENTS.md")" "$(expected_agents_mode "$AGENTS_MODE")"
   check agents_regular "$([[ -L "$agent_dir/AGENTS.md" ]] && echo symlink || echo regular)" regular
   check agents_override "$([[ -e "$agent_dir/AGENTS.override.md" ]] && echo present || echo absent)" absent
   check settings_mode "$(file_mode "$agent_dir/settings.json")" "$SETTINGS_MODE"
@@ -704,8 +721,8 @@ NODE
     check "skills_${label}_unmanaged_dirs" "$(unmanaged_digest "$root" "${managed[@]}")" "$pre"
   done
 
-  check pi_user_skill_count "$(find "$pi_user_skills" -name SKILL.md 2>/dev/null | wc -l)" "$PI_USER_PRE"
-  check shadow_backup_count "$(find "$agent_dir/backups/skills-shadowed" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)" "$SHADOW_PRE"
+  check pi_user_skill_count "$(count_matches "$pi_user_skills" -name SKILL.md)" "$PI_USER_PRE"
+  check shadow_backup_count "$(count_matches "$agent_dir/backups/skills-shadowed" -mindepth 1 -maxdepth 1 -type d)" "$SHADOW_PRE"
   check pi_user_skill_shadows "$(node - "$pi_user_skills" "${managed[@]}" <<'NODE'
 const fs = require("node:fs"), path = require("node:path");
 const [root, ...managed] = process.argv.slice(2);

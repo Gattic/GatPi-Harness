@@ -161,6 +161,52 @@ assert.equal(
   "the gate must fail when the declared posture does not outrank stale exports",
 );
 
+// A fresh host has none of the skill directories yet, and update mode runs under
+// `set -euo pipefail`: counting them must not abort on a missing root.
+const freshHostHelpers = ["count_matches", "expected_agents_mode"]
+  .map((name) => {
+    const helper = payload.match(new RegExp(`^${name}\\(\\) \\{\\n[\\s\\S]*?\\n\\}$`, "m"))?.[0];
+    assert.ok(helper, `payload must define ${name}()`);
+    return helper;
+  })
+  .join("\n");
+function freshHostShell(script, env = {}) {
+  const result = spawnSync("bash", ["-c", `set -euo pipefail\n${freshHostHelpers}\n${script}`], {
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+  assert.equal(result.status, 0, `payload helper failed:\n${result.stdout}\n${result.stderr}`);
+  return result.stdout.trim();
+}
+const freshSkills = path.join(tmp, "fresh-skills");
+fs.mkdirSync(path.join(freshSkills, "one"), { recursive: true });
+fs.writeFileSync(path.join(freshSkills, "one", "SKILL.md"), "name: one\n");
+fs.mkdirSync(path.join(freshSkills, "two"), { recursive: true });
+fs.writeFileSync(path.join(freshSkills, "two", "SKILL.md"), "name: two\n");
+const missingSkills = path.join(tmp, "missing-skills");
+assert.equal(
+  freshHostShell('count_matches "$ROOT" -mindepth 2 -maxdepth 2 -name SKILL.md', { ROOT: missingSkills }),
+  "0",
+  "a missing skill root counts as zero instead of failing under set -euo pipefail",
+);
+assert.equal(
+  freshHostShell('count_matches "$ROOT" -mindepth 2 -maxdepth 2 -name SKILL.md', { ROOT: freshSkills }),
+  "2",
+  "an existing skill root still counts its skills",
+);
+assert.equal(freshHostShell('expected_agents_mode "$MODE"', { MODE: "absent" }), "644", "an absent AGENTS.md is created at 644");
+assert.equal(freshHostShell('expected_agents_mode "$MODE"', { MODE: "600" }), "600", "an existing AGENTS.md keeps its mode");
+assert.match(
+  payload,
+  /\[\[ "\$\(file_mode "\$dest"\)" == "\$\(expected_agents_mode "\$agents_mode_before"\)" \]\]/,
+  "the update mode gate must accept the mode a fresh host receives",
+);
+assert.match(
+  payload,
+  /check agents_mode "\$\(file_mode "\$agent_dir\/AGENTS\.md"\)" "\$\(expected_agents_mode "\$AGENTS_MODE"\)"/,
+  "verification must accept an absent pre-update AGENTS.md mode",
+);
+
 // Host selection runs the real driver from a copy outside any Git checkout: a run
 // that gets past host selection stops at the first repository check, before it
 // writes evidence or contacts a host. The no-hosts check once ran before the
