@@ -29,6 +29,9 @@ versioned tasks, a journaled board, deterministic activation and truthful settle
    typed operations (`swarm_orchestrate`, child `swarm_post`/`swarm_inbox`/`swarm_yield`).
 2. **One append-only journal per run.** Events live under `.pi/swarm/runs/<runId>` with snapshots
    disposable and replay authoritative. The reducer is pure; projections are read-only.
+   Settlement publishes the existing event prefix plus the attempt, artifacts, verdict and
+   resulting corrections in a single atomic JSONL replacement. The parent removes the yield
+   only after publication, so a restart can still read it for any in-flight attempt.
 3. **One authoritative writer per run.** Owner epochs, liveness and fencing prevent a second parent
    from writing. Recovery surfaces ambiguity instead of retrying blindly.
 4. **Attempts delegate to `SubagentService`.** `SwarmSubagentExecutor` maps one swarm attempt onto

@@ -1,10 +1,11 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
+const { once } = require("node:events");
 const fs = require("node:fs");
 const path = require("node:path");
-const { processIdentity } = require("../src/resource-guard");
+const { ownProcessGroup, processIdentity } = require("../src/resource-guard");
 const { SubagentService } = require("../src/subagents");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 
@@ -92,6 +93,32 @@ fs.writeFileSync(path.join(recordsDir, `${live.id}.json`), JSON.stringify(live))
   assert.equal(service.getSubagent({ subagentId: live.id }).status, "running");
   assert(!service.getSubagent({ subagentId: live.id }).finishedAt);
   assert.equal(service.getSubagent({ subagentId: pending.id }).status, "created", "pending record untouched");
+
+  // A detached RPC group may outlive the supervising process. A restarted
+  // service must not certify process closure or release the workspace yet.
+  const sidecar = spawn(process.execPath, ["-e", "process.stdin.resume()"], { detached: true, stdio: ["pipe", "ignore", "ignore"] });
+  const closed = once(sidecar, "close");
+  const childId = "sub_outlivedowner";
+  const scope = { parentSessionId: "session-outlived" };
+  try {
+    const { processGroupId, startTime } = ownProcessGroup(sidecar);
+    service.store.save({ ...legacy, ...scope, id: childId, rpcProcess: { processGroupId, startTime } });
+    const observer = new SubagentService({ cwd: tmp });
+    assert.deepEqual(observer.recoverInterruptedRuns(scope), []);
+    assert.equal(observer.launchSubagent({ subagentId: childId }).alreadyActive, true);
+    assert.equal(observer.getSubagent({ subagentId: childId }).processClosedAt, undefined);
+    if (startTime != null) {
+      const reused = "sub_reusedgroup";
+      service.store.save({ ...legacy, ...scope, id: reused, rpcProcess: { processGroupId, startTime: String(Number(startTime) - 1) } });
+      assert.deepEqual(observer.recoverInterruptedRuns(scope).map(record => record.id), [reused]);
+      assert.equal(observer.getSubagent({ subagentId: reused }).termination.code, "supervisor_lost");
+      assert.equal(observer.getSubagent({ subagentId: childId }).status, "running");
+    }
+  } finally {
+    sidecar.stdin.end();
+    await closed;
+  }
+  assert.deepEqual(service.recoverInterruptedRuns(scope).map(record => record.id), [childId]);
 
   // A queued record whose supervisor closed before it started is also terminal.
   const queued = { schemaVersion: 3, id: "sub_queued0000000", parentSessionId: "session-queued", role: "worker", status: "queued", createdAt: at, queuedAt: at, updatedAt: at, budget: {}, workspacePolicy: "shared-readonly", diagnostics: {} };

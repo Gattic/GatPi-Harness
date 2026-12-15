@@ -27,7 +27,10 @@ process.stdin.on("data", chunk => {
     const request = JSON.parse(buffer.slice(0, end)); buffer = buffer.slice(end + 1);
     if (request.type === "prompt") {
       const accept = () => emit({ type: "response", id: request.id, command: "prompt", success: true });
-      const complete = () => emit({ type: "agent_end", messages });
+      const complete = () => {
+        emit({ type: "agent_end", messages });
+        emit({ type: "agent_settled", aborted: false });
+      };
       if (scenario === "slow-accept") {
         setTimeout(() => { accept(); setTimeout(complete, ${300 * T}); }, ${300 * T});
       } else if (scenario === "no-accept") {

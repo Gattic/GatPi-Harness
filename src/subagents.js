@@ -36,6 +36,7 @@ const { processIdentity } = require("./resource-guard");
 const { roleRevision, publicRecord, publicResult, publicEvent, resolveSubagentPreflight, createSubagentReceipt, sha256: lifecycleSha256 } = require("./subagent-lifecycle");
 const {
   ownProcessGroup,
+  processGroupAlive,
   acquireManagedWorker,
   resourceGuardConfig,
   terminateOwnedProcessGroup,
@@ -67,6 +68,28 @@ function supervisorAlive(owner) {
   const identity = processIdentity(pid);
   if (!identity || identity.state === "Z") return false;
   return owner.startTime == null || identity.startTime === owner.startTime;
+}
+function hasLiveSupervisorOrChild(record) {
+  if (supervisorAlive(record.owner)) return true;
+  if (!record.rpcProcess) return false;
+  const { processGroupId, startTime } = record.rpcProcess;
+  // A different leader means the ID was reused. A missing leader alone
+  // does not prove closure: descendants can keep its group alive.
+  const leader = processIdentity(processGroupId);
+  if (leader && startTime != null && leader.startTime !== startTime) return false;
+  return processGroupAlive(processGroupId);
+}
+function notOwner(subagentId) {
+  return Object.assign(new Error(`subagent ${subagentId} is not supervised by this service`), { code: "SUBAGENT_NOT_OWNER" });
+}
+async function closeRpcGroup(ownership, guardConfig) {
+  const pollMs = Math.min(100, guardConfig.rssPollMs);
+  const result = await terminateOwnedProcessGroup(ownership, { graceMs: guardConfig.termGraceMs, pollMs });
+  // The bounded TERM/KILL sequence can finish before the OS reaps the group.
+  // Keep the worker slot and workspace until closure is actually observed.
+  if (!result.exited) {
+    while (processGroupAlive(ownership.processGroupId)) await new Promise(resolve => setTimeout(resolve, pollMs));
+  }
 }
 const MERGE_POLICIES = Object.freeze(["none", "summary_only", "full_result", "proposed_patch"]);
 
@@ -251,7 +274,7 @@ const SUBAGENT_BRANCH_METADATA_FIELDS = Object.freeze([
   "createdAt", "status", "roleContractVersion", "workspacePolicy", "mutationPolicy", "seedPatchHashes", "budget",
   "mergePolicy", "depth", "topologyRunId", "topologyId", "nodeId", "roleResolution", "contractVersion",
   "requestedRole", "parentSessionFileHash", "allowParallelWorkspace", "mergeOrder", "previousAttemptId", "rootAttemptId", "attempt", "continuationMode", "childKey",
-  "swarmRunId", "swarmMemberId", "swarmAttemptId", "swarmTaskId", "swarmTaskRevision", "swarmContinuityMode",
+  "swarmRunId", "swarmMemberId", "swarmAttemptId", "swarmTaskId", "swarmTaskRevision", "swarmCandidateDigest", "swarmContinuityMode",
 ]);
 function compactSubagentBranchMetadata(metadata = {}, task = null) {
   const compact = Object.fromEntries(SUBAGENT_BRANCH_METADATA_FIELDS.filter((field) => Object.prototype.hasOwnProperty.call(metadata, field)).map((field) => [field, clone(metadata[field])]));
@@ -727,7 +750,7 @@ class SubagentRunner {
       ownership = ownProcessGroup(child);
       context.onProcessSpawn?.({ subagentId: record.id, processGroupId: ownership.processGroupId, startTime: ownership.startTime });
     } catch (cause) {
-      try { if (ownership) await terminateOwnedProcessGroup(ownership, { graceMs: guardConfig.termGraceMs }); }
+      try { if (ownership) await closeRpcGroup(ownership, guardConfig); }
       finally { await worker?.release(); }
       // spawn reports ENOENT asynchronously. Attach an error consumer before
       // returning a normal service-level launch failure.
@@ -769,12 +792,8 @@ class SubagentRunner {
     const scheduleTerminate = () => {
       child.unref?.();
       if (!terminationPromise) {
-        terminationPromise = terminateOwnedProcessGroup(ownership, {
-          graceMs: guardConfig.termGraceMs,
-          pollMs: Math.min(100, guardConfig.rssPollMs),
-        }).then(result => {
-          if (result.exited) context.onProcessClose?.({ subagentId: record.id, processGroupId: ownership.processGroupId, startTime: ownership.startTime });
-          return result;
+        terminationPromise = closeRpcGroup(ownership, guardConfig).then(() => {
+          context.onProcessClose?.({ subagentId: record.id, processGroupId: ownership.processGroupId, startTime: ownership.startTime });
         }).finally(async () => { closePipes(); await worker?.release(); });
       }
       return terminationPromise;
@@ -841,7 +860,7 @@ class SubagentRunner {
         if (limit === null) return;
         timeoutTimer = setTimeout(() => {
           const startup = phase === "startup";
-          const error = new Error(`subagent RPC ${startup ? "startup/prompt acceptance" : "wall-clock"} budget exceeded (${timeoutMs}ms)`);
+          const error = new Error(`subagent RPC ${startup ? "startup/prompt acceptance" : "wall-clock"} budget exceeded (${limit}ms)`);
           error.code = startup ? "SUBAGENT_RPC_STARTUP_TIMEOUT" : "SUBAGENT_TIMEOUT";
           error.termination = { code: startup ? "rpc_startup" : "wall_clock", stopReason: null, message: error.message };
           fail(error);
@@ -855,13 +874,13 @@ class SubagentRunner {
         else send({ id: promptId, type: "prompt", message: prompt, ...(images.length ? { images } : {}) });
       };
       const requestCompletionSnapshot = () => {
-        if (snapshotRequested || !agentEnd || (taskRpc && !agentSettled)) return;
+        if (snapshotRequested || !agentEnd || !agentSettled) return;
         snapshotRequested = true;
         send({ id: stateId, type: "get_state" });
         send({ id: messagesId, type: "get_messages" });
       };
       const maybeResolve = () => {
-        if (settled || promptAcceptedMs === null || !agentEnd || !stateDone || !messagesDone || (taskRpc && !agentSettled)) return;
+        if (settled || promptAcceptedMs === null || !agentEnd || !stateDone || !messagesDone || !agentSettled) return;
         const effectiveModel = observedModelPattern(state?.model).model || null;
         const effectiveThinkingLevel = state?.thinkingLevel || null;
         if (record.roleContract && (!roleModelsMatch(launch.provenance?.selectedModel, state?.model) || effectiveThinkingLevel !== launch.provenance?.selectedThinkingLevel)) {
@@ -946,10 +965,10 @@ class SubagentRunner {
             if (!visionReady) { visionReady = true; configureOrPrompt(); }
             continue;
           }
-          if (event.type === "agent_start") agentSettled = false;
-          if (event.type === "agent_settled") { agentSettled = true; requestCompletionSnapshot(); maybeResolve(); continue; }
+          if (event.type === "agent_start") { agentSettled = false; agentEnd = null; continue; }
           if (event.type === "response" && event.id === promptId) {
             if (event.command !== "prompt" || event.success !== true) { const error = protocolFailure(event.error || "Pi RPC subagent prompt was rejected"); error.code = "SUBAGENT_RPC_PROMPT_REJECTED"; fail(error); return; }
+            if (event.data?.disposition === "handled") { fail(protocolFailure("Pi handled the prompt without starting a subagent run")); return; }
             if (!settled && promptAcceptedMs === null) {
               // Pi acknowledges acceptance before streaming the run. Startup has
               // its own bound; duplicates and continuations must not renew execution.
@@ -970,17 +989,24 @@ class SubagentRunner {
           }
           if (event.type === "response" && String(event.id || "").startsWith(`subagent_continue_${record.id}`) && event.success === false) { fail(protocolFailure(event.error || "Pi RPC continuation was rejected")); return; }
           if (event.type === "response" && String(event.id || "").startsWith(`subagent_retry_${record.id}`) && event.success === false) { fail(protocolFailure(event.error || "Pi RPC provider retry was rejected")); return; }
-          if (event.type === "agent_end") {
-            if (settled || event.willRetry === true) continue;
-            const eventMessages = Array.isArray(event.messages) ? event.messages : [];
+          // An agent_end can be followed by automatic recovery or another run
+          // for queued messages. Only the final idle boundary owns settlement.
+          if (event.type === "agent_end") { agentEnd = event; continue; }
+          if (event.type === "agent_settled") {
+            if (agentSettled || !agentEnd) continue;
+            agentSettled = true;
+            const eventMessages = Array.isArray(agentEnd.messages) ? agentEnd.messages : [];
             const terminal = terminalAssistantMessage(eventMessages);
             const eventDiagnostics = messageDiagnostics(eventMessages);
+            if (event.aborted && terminal?.stopReason !== "aborted") { abortHandler(); return; }
             const canContinue = terminal?.stopReason === "length"
               && lengthContinuations < budget.maxLengthContinuations
               && (!Number.isFinite(budget.maxModelCalls) || eventDiagnostics.modelCalls < budget.maxModelCalls);
             if (canContinue) {
               lengthContinuations += 1;
-              send({ id: `subagent_continue_${record.id}_${lengthContinuations}`, type: "follow_up", message: "Continue from the previous response and finish with a concise final result within the remaining budget." });
+              agentEnd = null;
+              agentSettled = false;
+              send({ id: `subagent_continue_${record.id}_${lengthContinuations}`, type: "prompt", streamingBehavior: "followUp", message: "Continue from the previous response and finish with a concise final result within the remaining budget." });
               continue;
             }
             // Pi leaves the failed request out of the next request's context, so
@@ -991,6 +1017,8 @@ class SubagentRunner {
               && providerRetries < providerRetry.maxRetries
               && (!Number.isFinite(budget.maxModelCalls) || eventDiagnostics.modelCalls < budget.maxModelCalls);
             if (canRetryProvider) {
+              agentEnd = null;
+              agentSettled = false;
               providerRetries += 1;
               const retry = providerRetries;
               providerRetryTimer = setTimeout(() => {
@@ -1000,8 +1028,6 @@ class SubagentRunner {
               providerRetryTimer.unref?.();
               continue;
             }
-            if (agentEnd) continue;
-            agentEnd = event;
             requestCompletionSnapshot();
             maybeResolve();
             continue;
@@ -1276,7 +1302,7 @@ class SubagentService {
     const active = this.activeRuns.get(subagentId);
     if (active) return { launched: false, alreadyActive: true, subagentId, status: record.status, launchDigest: record.launchDigest };
     if (RUNNING_STATUSES.has(record.status)) {
-      if (supervisorAlive(record.owner)) return { launched: false, alreadyActive: true, subagentId, status: record.status, launchDigest: record.launchDigest, reasonCode: "supervised-by-another-process" };
+      if (hasLiveSupervisorOrChild(record)) return { launched: false, alreadyActive: true, subagentId, status: record.status, launchDigest: record.launchDigest, reasonCode: "supervised-by-another-process" };
       const recovered = this.finalizeInterruptedRun(record);
       if (!recovered) return { launched: false, alreadyTerminal: true, subagentId, status: this.store.get(subagentId)?.status || record.status, result: this.store.getResult(subagentId) };
       return { launched: false, alreadyTerminal: true, recovered: true, subagentId, status: recovered.status, result: this.store.getResult(subagentId) };
@@ -1310,25 +1336,31 @@ class SubagentService {
     const subagentId = record.id;
     if (FINAL_STATUSES.has(record.status)) return this.store.getResult(subagentId) || defaultResultEnvelope(record);
     const active = this.activeRuns.get(subagentId);
-    if (!active) { const latest = this.store.get(subagentId) || record; if (FINAL_STATUSES.has(latest.status)) return this.store.getResult(subagentId) || defaultResultEnvelope(latest); return { schemaVersion: 1, subagentId, status: latest.status, waiting: false, reasonCode: "not-running" }; }
+    if (!active) {
+      const latest = this.store.get(subagentId) || record;
+      if (FINAL_STATUSES.has(latest.status)) return this.store.getResult(subagentId) || defaultResultEnvelope(latest);
+      const reasonCode = RUNNING_STATUSES.has(latest.status) ? "supervised-by-another-process" : "not-running";
+      return { schemaVersion: 1, subagentId, status: latest.status, waiting: false, reasonCode };
+    }
     const waitMs = Math.max(0, Number(timeoutMs));
     if (waitMs === 0) return { schemaVersion: 1, subagentId, status: this.store.get(subagentId)?.status || record.status, waiting: true, timedOut: true };
     let timer;
     const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve({ schemaVersion: 1, subagentId, status: this.store.get(subagentId)?.status || "running", waiting: true, timedOut: true }), waitMs); timer.unref?.(); });
     try { return await Promise.race([active.promise, timeout]); } finally { if (timer) clearTimeout(timer); }
   }
-  // An unbudgeted subagent has no wall clock to bound a wait, so its owner awaits
-  // the run itself; it ends by settling or through the launch context's abort signal.
+  // Only the owner knows when queueing, RPC startup, execution and cleanup
+  // have all finished. A bounded observation window belongs to waitSubagent.
   async awaitSubagent({ subagentId } = {}) {
-    return this.activeRuns.get(subagentId)?.promise || this.store.getResult(subagentId);
+    const active = this.activeRuns.get(subagentId);
+    if (active) return active.promise;
+    const result = this.store.getResult(subagentId);
+    if (!result) throw notOwner(subagentId);
+    return result;
   }
   async runSubagent({ subagentId, context = {}, mergePolicy } = {}) {
     const launch = this.launchSubagent({ subagentId, context, mergePolicy });
     if (launch.result) return launch.result;
-    const record = this.store.get(subagentId);
-    if (record?.budget === null) return this.awaitSubagent({ subagentId });
-    // The runner enforces both budgets, so this window ends when the run does.
-    return this._awaitSettlement(record, Number(record.budget?.maxQueueWaitMs || 0) + Number(record.budget?.wallClockMs || this.config.defaultWallClockMs) + 5000);
+    return this.awaitSubagent({ subagentId });
   }
   steerSubagent({ subagentId, message } = {}) {
     const record = this.store.get(subagentId); if (!record) throw new Error(`subagent not found: ${subagentId}`);
@@ -1370,7 +1402,14 @@ class SubagentService {
     try {
       let runtimeRecord = this.materializeRuntimeRecord(record);
       if (!runtimeRecord.task) { const error = new Error("subagent task text is unavailable"); error.code = "SUBAGENT_TASK_UNAVAILABLE"; throw error; }
-      let executionContext = { ...(context || {}), cwd: record.worktreeRoot || context.cwd || this.cwd, parentCwd: this.cwd };
+      let executionContext = {
+        ...context, cwd: record.worktreeRoot || context.cwd || this.cwd, parentCwd: this.cwd,
+        onProcessSpawn: (identity) => {
+          const latest = this.store.get(subagentId);
+          this.store.save({ ...latest, rpcProcess: identity });
+          context.onProcessSpawn?.(identity);
+        },
+      };
       if (record.workspacePolicy === "isolated-worktree") {
         workspaceLease = workspaceManager.acquire({ subagentId: record.id, parentSessionId: record.parentSessionId, task: runtimeRecord.task, seedPatches: runtimeRecord.seedPatches || [], allowParallelWorkspace: record.metadata?.allowParallelWorkspace === true, mergeOrder: record.metadata?.mergeOrder, writeZones: runtimeRecord.roleContract?.settings?.taskPolicy?.writeZones || null, pathPolicy: record.workspacePathPolicy });
         record.workspace = { policy: "isolated-worktree", state: "active", path: workspaceLease.workspaceDir, cwd: workspaceLease.cwd, parentRevision: workspaceLease.parentRevision, parentStatusFingerprint: workspaceLease.parentStatusFingerprint.statusHash, baselineCommit: workspaceLease.baselineCommit };
@@ -1668,7 +1707,7 @@ class SubagentService {
     // live process (including another session) is protected by supervisorAlive().
     for (const record of this.store.list(parentSessionId ? { parentSessionId } : {})) {
       if (!RUNNING_STATUSES.has(record.status) || this.activeRuns.has(record.id)) continue;
-      if (supervisorAlive(record.owner)) continue;
+      if (hasLiveSupervisorOrChild(record)) continue;
       try {
         const settled = this.finalizeInterruptedRun(record);
         if (settled) recovered.push(settled);
@@ -1681,7 +1720,7 @@ class SubagentService {
   finalizeInterruptedRun(recordInput) {
     // Re-read so a concurrent reconciler cannot rewrite a run that already settled.
     const record = this.store.get(recordInput?.id);
-    if (!record || !RUNNING_STATUSES.has(record.status)) return null;
+    if (!record || !RUNNING_STATUSES.has(record.status) || hasLiveSupervisorOrChild(record)) return null;
     const observedAt = nowIso();
     const observedMs = Date.parse(observedAt);
     const startedMs = Date.parse(record.startedAt || "");
@@ -1748,6 +1787,7 @@ class SubagentService {
       await active.promise;
       return clone(this.store.get(subagentId));
     }
+    if (RUNNING_STATUSES.has(record.status)) throw notOwner(subagentId);
     const at = nowIso();
     record.status = "cancelled"; record.controlState = "cancelled"; record.cancelledAt = at; record.processClosedAt = at; record.finishedAt = at; record.updatedAt = at; record.cancelReasonHash = `sha256:${lifecycleSha256(reason)}`; record.termination = { code: "cancelled", stopReason: "aborted", messageCode: reasonCode };
     let result = defaultResultEnvelope(record, { summary: "Subagent cancelled.", final_response: "Subagent cancelled before launch.", termination: record.termination, diagnostics: { ...(record.diagnostics || {}), errors: [{ code: reasonCode, name: "Cancelled" }] } });

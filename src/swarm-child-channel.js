@@ -226,19 +226,22 @@ function readInbound(file) {
   return record;
 }
 
-/** Parent: read and remove a yield record for an attempt. */
-function takeSwarmYield(controlDir, attemptId) {
+/** Keep the disposition available until the parent commits its settlement. */
+function readSwarmYield(controlDir, attemptId) {
   const file = path.join(controlDir, "yield", `${attemptId}.json`);
   try {
     const record = JSON.parse(readBoundedPrivate(file, MAX_INBOUND_BYTES));
     if (record.kind !== "yield" || record.attemptId !== attemptId) throw contractError("SWARM_YIELD_INVALID", "swarm yield record is malformed");
     if (!DISPOSITIONS.includes(record.disposition)) throw contractError("SWARM_DISPOSITION_INVALID", `invalid swarm disposition: ${record.disposition}`);
-    fs.rmSync(file, { force: true });
     return record;
   } catch (error) {
     if (error?.code === "ENOENT") return null;
     throw error;
   }
+}
+
+function removeSwarmYield(controlDir, attemptId) {
+  fs.rmSync(path.join(controlDir, "yield", `${attemptId}.json`), { force: true });
 }
 
 /** Parent: quarantine a record that failed validation instead of deleting it. */
@@ -270,6 +273,7 @@ module.exports = {
   ensureSwarmControlDirs,
   listInbound,
   readInbound,
-  takeSwarmYield,
+  readSwarmYield,
+  removeSwarmYield,
   quarantineInbound,
 };

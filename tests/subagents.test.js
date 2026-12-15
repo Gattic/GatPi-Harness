@@ -168,6 +168,7 @@ process.stdin.on("data", (chunk) => {
       messages.push({ role: "toolResult", toolName: "read", content: [{ type: "text", text: "NOISY_TOOL_OUTPUT_SHOULD_NOT_LEAK" }], timestamp: Date.now() });
       messages.push({ role: "assistant", content: [{ type: "text", text: "rpc subagent final" }], usage: { input: 4, output: 5, totalTokens: 9, cost: { total: 0 } }, timestamp: Date.now() });
       emit({ type: "agent_end", messages });
+      emit({ type: "agent_settled", aborted: false });
     } else if (msg.type === "get_state") {
       emit({ type: "response", id: msg.id, command: "get_state", success: true, data: { sessionFile: "/tmp/fake-subagent-session.jsonl", isStreaming: false } });
     } else if (msg.type === "get_messages") {
@@ -294,7 +295,10 @@ process.stdin.on("data", (chunk) => {
       emit({ type: "response", id: msg.id, command: "prompt", success: true });
       messages.push({ role: "user", content: [{ type: "text", text: msg.message }], timestamp: Date.now() });
       messages.push({ role: "assistant", content: [{ type: "text", text: "throttled rpc final" }], timestamp: Date.now() });
-      setTimeout(() => emit({ type: "agent_end", messages }), 80);
+      setTimeout(() => {
+        emit({ type: "agent_end", messages });
+        emit({ type: "agent_settled", aborted: false });
+      }, 80);
     } else if (msg.type === "get_state") {
       emit({ type: "response", id: msg.id, command: "get_state", success: true, data: { sessionFile: "/tmp/throttled-rpc-session.jsonl", isStreaming: false } });
     } else if (msg.type === "get_messages") {
@@ -317,6 +321,7 @@ function finishWhenReleased() {
     if (!fs.existsSync(${JSON.stringify(defaultConcurrencyRelease)})) return;
     clearInterval(timer);
     emit({ type: "agent_end", messages });
+    emit({ type: "agent_settled", aborted: false });
   }, 10);
 }
 process.stdin.on("data", (chunk) => {

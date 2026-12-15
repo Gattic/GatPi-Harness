@@ -126,7 +126,8 @@ function attemptContext(overrides = {}) {
       newest: { artifactId: "newest", type: "proposed_patch", taskId: "task_collect", producerAttemptId: "attempt_prev", registeredSeq: 9, validation: "superseded", payload: { patchFile: "/tmp/new.patch", patchHash: "2".repeat(64) } },
       foreign: { artifactId: "foreign", type: "proposed_patch", taskId: "task_collect", producerAttemptId: "attempt_other", registeredSeq: 12, validation: "unverified", payload: { patchFile: "/tmp/foreign.patch", patchHash: "3".repeat(64) } },
     };
-    await new SwarmSubagentExecutor({ subagents: continued, roleRegistry: roleRegistry(["coder"]), parentSessionId: "sess_swarm" }).executeAttempt(continuedContext);
+    const workspaces = { rootDir: "/tmp/workspaces", readCapture: () => ({ subagentId: "sub_fixture", patchBytes: 20, changedPaths: [] }) };
+    await new SwarmSubagentExecutor({ subagents: continued, roleRegistry: roleRegistry(["coder"]), parentSessionId: "sess_swarm", workspaces }).executeAttempt(continuedContext);
     assert.deepEqual(continued.calls.created[0].seedPatches, [{ patchFile: "/tmp/new.patch", patchHash: "2".repeat(64) }], "the member's own newest patch seeds its workspace");
     assert.match(continued.calls.created[0].task, /already contains your previous patch for this task \(2222222222222222\)/);
   }
@@ -178,11 +179,13 @@ function attemptContext(overrides = {}) {
   // Recovery: only a terminal record with a stored result is settled.
   const recoveryExecutor = new SwarmSubagentExecutor({ subagents: fake, roleRegistry: roleRegistry(), parentSessionId: "sess_swarm" });
   assert.equal(recoveryExecutor.resolveAttempt({ runId: "swarm_other", attempt: { attemptId: "attempt_00000000000000cc" } }).settled, false);
-  fake.setRecord({ id: "sub_fixture", status: "running", metadata: { swarmRunId: "swarm_00000000000000aa", swarmAttemptId: "attempt_00000000000000cc" }, launchDigest: "sha256:digest" });
-  assert.equal(recoveryExecutor.resolveAttempt({ runId: "swarm_00000000000000aa", attempt: { attemptId: "attempt_00000000000000cc" } }).settled, false, "a running subagent stays ambiguous");
-  fake.setRecord({ id: "sub_fixture", status: "succeeded", metadata: { swarmRunId: "swarm_00000000000000aa", swarmAttemptId: "attempt_00000000000000cc" }, launchDigest: "sha256:digest" });
-  fake.setResult({ status: "succeeded", final_response: "done", submitted_result: { summary: "evidence" } });
-  const resolved = recoveryExecutor.resolveAttempt({ runId: "swarm_00000000000000aa", attempt: { attemptId: "attempt_00000000000000cc" } });
+  const recovery = { runId: "swarm_00000000000000aa", attempt: { attemptId: "attempt_00000000000000cc", memberId: "scout" }, state: { members: { scout: { roleId: "researcher" } } } };
+  const child = { id: "sub_fixture", role: "researcher", metadata: { swarmRunId: recovery.runId, swarmAttemptId: recovery.attempt.attemptId, swarmMemberId: "scout" } };
+  fake.setRecord({ ...child, status: "running", launchDigest: "sha256:digest" });
+  assert.equal(recoveryExecutor.resolveAttempt(recovery).settled, false, "a running subagent stays ambiguous");
+  fake.setRecord({ ...child, status: "succeeded", receiptId: "receipt" });
+  fake.setResult({ status: "succeeded", subagentId: "sub_fixture", receiptId: "receipt", final_response: "done", submitted_result: { summary: "evidence" } });
+  const resolved = recoveryExecutor.resolveAttempt(recovery);
   assert.equal(resolved.settled, true);
   assert.equal(resolved.resultStatus, "succeeded");
   assert.equal(resolved.artifacts.length, 1);
@@ -231,7 +234,7 @@ function attemptContext(overrides = {}) {
     verifierContext.task = verifierContext.packet.task;
     verifierContext.state.run = { ...verifierContext.state.run, mutation: "isolated" };
     verifierContext.state.candidate = candidate;
-    const workspaces = { rootDir: "/tmp/workspaces", readCapture: () => ({ changedPaths: [{ path: "src/a.js", afterHash: "edited" }] }) };
+    const workspaces = { rootDir: "/tmp/workspaces", readCapture: () => ({ subagentId: "sub_fixture", changedPaths: [{ path: "src/a.js", afterHash: "edited" }] }) };
     verifierService.setResult({ status: "succeeded", submitted_result: { summary: "built and tested", verification: { status: "passed", checks: ["build passed"], testCommands: ["cmake --build build", "ctest --test-dir build"] } } });
     const verdict = await new SwarmSubagentExecutor({ subagents: verifierService, roleRegistry: roleRegistry(["patch-reviewer"]), parentSessionId: "sess_swarm", workspaces }).executeAttempt(verifierContext);
     assert.deepEqual(verdict.verification.workspaceDivergence, ["src/a.js"], "the verifier's edited workspace is reported with its verdict");
@@ -318,6 +321,7 @@ process.stdin.on("data", (chunk) => {
       if (envelope) messages.push({ role: "toolResult", toolName: "submit_role_result", toolCallId: "call_submit", content: [{ type: "text", text: JSON.stringify(envelope) }], timestamp: Date.now() });
       messages.push({ role: "assistant", content: [{ type: "text", text: envelope ? envelope.summary : "rpc swarm child final" }], usage: { input: 3, output: 4, totalTokens: 7, cost: { total: 0 } }, timestamp: Date.now() });
       emit({ type: "agent_end", messages });
+      emit({ type: "agent_settled", aborted: false });
     } else if (msg.type === "get_state") {
       emit({ type: "response", id: msg.id, command: "get_state", success: true, data: { sessionFile: null, isStreaming: false, model: env.PI_ROLE_EXPECTED_MODEL || null, thinkingLevel: env.PI_ROLE_EXPECTED_THINKING_LEVEL || null } });
     } else if (msg.type === "get_messages") {

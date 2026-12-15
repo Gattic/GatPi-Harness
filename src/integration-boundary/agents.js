@@ -20,7 +20,7 @@ class SubagentAdapter {
   createSubagent(args) { if (!this.enabled) return noopResult("subagents.createSubagent"); const r = this.service.createSubagent(args); this.sink.emit({ type: "subagent.created", id: r.id, branchId: r.branchId }); return publicRecord(r); }
   launchSubagent(args) { return this.enabled ? this.service.launchSubagent(args) : noopResult("subagents.launchSubagent"); }
   async runSubagent(args) { if (!this.enabled) return noopResult("subagents.runSubagent"); return publicResult(await this.service.runSubagent(args)); }
-  async waitSubagent(args) { if (!this.enabled) return noopResult("subagents.waitSubagent"); const result = await this.service.waitSubagent(args); return result?.waiting ? result : publicResult(result); }
+  async waitSubagent(args) { if (!this.enabled) return noopResult("subagents.waitSubagent"); const result = await this.service.waitSubagent(args); return typeof result?.waiting === "boolean" ? result : publicResult(result); }
   steerSubagent(args) { return this.enabled ? this.service.steerSubagent(args) : noopResult("subagents.steerSubagent"); }
   interruptSubagent(args) { return this.enabled ? this.service.interruptSubagent(args) : noopResult("subagents.interruptSubagent"); }
   async cancelSubagent(args) { if (!this.enabled) return noopResult("subagents.cancelSubagent"); const record = await this.service.cancelSubagent(args); return publicRecord(record, this.service.store.getResult(record.id)); }

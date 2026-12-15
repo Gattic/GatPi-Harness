@@ -253,8 +253,8 @@ class SwarmSubagentExecutor {
           checks: clone(rawVerification.checks || rawVerification.evidence || []),
           testCommands: Array.isArray(rawVerification.testCommands) ? clone(rawVerification.testCommands) : [],
           outcome,
-          candidateDigest: rawVerification.candidateDigest || null,
-          workspaceDivergence: candidate && verifierCapture ? workspaceDivergence(candidate, verifierCapture) : [],
+          candidateDigest: rawVerification.candidateDigest || candidate?.digest || null,
+          workspaceDivergence: candidate ? workspaceDivergence(candidate, verifierCapture) : [],
         }
       : null;
     // Diagnostics errors are serialized Error objects; the journal and run view
@@ -332,6 +332,7 @@ class SwarmSubagentExecutor {
         swarmAttemptId: attempt.attemptId,
         swarmTaskId: task?.taskId || null,
         swarmTaskRevision: task?.revision || null,
+        swarmCandidateDigest: verifier ? candidate.digest : null,
         swarmContinuityMode: attempt.continuityMode || null,
       },
       ...(verifier ? { seedPatches: [{ patchFile: candidate.patchFile, patchHash: candidate.patchHash }] } : {}),
@@ -357,19 +358,24 @@ class SwarmSubagentExecutor {
     });
     if (!launch.launched && launch.alreadyActive !== true) throw new Error(`swarm subagent launch was refused: ${launch.reasonCode || "unknown"}`);
     const result = await this.subagents.awaitSubagent({ subagentId: created.id });
+    return this.settlement(result, { attempt, task, created, candidate: verifier ? candidate : null });
+  }
+
+  // Live and replayed receipts must carry identical workspace evidence. A
+  // missing verifier capture is a mismatch, never an empty list of changes.
+  settlement(result, { attempt, task, created, candidate }) {
+    const producer = task?.expectedArtifacts?.includes("proposed_patch");
     let capture = null;
-    if (contract.mutationPolicy === "proposed-patch" && this.workspaces && (task?.expectedArtifacts || []).includes("proposed_patch")) {
-      try { capture = this.workspaces.readCapture(path.join(this.workspaces.rootDir, created.id)); }
-      catch { capture = null; }
+    if (this.workspaces && (producer || candidate)) {
+      try {
+        const saved = this.workspaces.readCapture(path.join(this.workspaces.rootDir, created.id));
+        if (saved.subagentId === created.id && (!created.workspace?.patchHash || saved.patchHash === created.workspace.patchHash)) capture = saved;
+      } catch (error) {
+        if (producer && result.status === "succeeded") throw error;
+      }
     }
-    // The verifier may build and test in its workspace, so its verdict is bound
-    // to that workspace still holding exactly the candidate's content.
-    let verifierCapture = null;
-    if (verifier && this.workspaces && result?.status === "succeeded") {
-      try { verifierCapture = this.workspaces.readCapture(path.join(this.workspaces.rootDir, created.id)); }
-      catch { verifierCapture = { changedPaths: null }; }
-    }
-    return SwarmSubagentExecutor.mapResult(result, { attempt, task, created, capture, candidate: verifier ? candidate : null, verifierCapture });
+    if (producer && result.status === "succeeded" && !capture) throw new Error("producer workspace capture unavailable or mismatched");
+    return SwarmSubagentExecutor.mapResult(result, { attempt, task, created, capture: producer ? capture : null, candidate, verifierCapture: candidate ? capture : null });
   }
 
   /** Interrupt the subagent that owns a swarm attempt, if it is still active. */
@@ -385,17 +391,37 @@ class SwarmSubagentExecutor {
    * Only a terminal record with a stored result counts as settled; anything else
    * stays ambiguous so the runtime surfaces it instead of retrying blindly.
    */
-  resolveAttempt({ runId, attempt }) {
-    const context = this.contextFor(runId);
-    const records = this.subagents.listSubagents({ parentSessionId: context.parentSessionId });
-    const record = records.find((candidate) => candidate.metadata?.swarmRunId === runId && candidate.metadata?.swarmAttemptId === attempt.attemptId);
-    if (!record) return { settled: false, reason: "subagent-record-missing" };
-    const final = ["succeeded", "failed", "cancelled", "timed_out", "blocked"].includes(record.status);
-    if (!final) return { settled: false, reason: `subagent-${record.status}` };
-    const stored = this.subagents.getSubagent({ subagentId: record.id });
-    if (!stored?.result) return { settled: false, reason: "subagent-result-missing" };
-    const mapped = SwarmSubagentExecutor.mapResult(stored.result, { attempt, task: null, created: record });
-    return { settled: true, resultStatus: mapped.resultStatus, receiptId: mapped.receiptId, subagentId: record.id, artifacts: mapped.artifacts, verification: mapped.verification };
+  resolveAttempt({ runId, attempt, state }) {
+    const matches = (record) => record?.metadata?.swarmRunId === runId && record.metadata.swarmAttemptId === attempt.attemptId;
+    let subagentId = attempt.subagentId;
+    // A crash between creation and the launch acknowledgement leaves only the
+    // reservation. Do not guess among multiple children or use the new parent.
+    if (!subagentId) {
+      const records = this.subagents.listSubagents().filter(matches);
+      if (records.length !== 1) return { settled: false, reason: "subagent-record-unresolved" };
+      subagentId = records[0].id;
+    }
+    const record = this.subagents.getSubagent({ subagentId });
+    const member = state?.members[attempt.memberId];
+    if (!member || !matches(record) || record.id !== subagentId || record.metadata.swarmMemberId !== attempt.memberId || record.role !== member.roleId) {
+      return { settled: false, reason: "subagent-identity-mismatch" };
+    }
+    if (!["succeeded", "failed", "cancelled", "timed_out"].includes(record.status)) return { settled: false, reason: `subagent-${record.status}` };
+    const { result, metadata } = record;
+    if (!result || result.status !== record.status || result.subagentId !== subagentId || !record.receiptId || result.receiptId !== record.receiptId) return { settled: false, reason: "subagent-result-unbound" };
+    const task = attempt.taskId ? state.tasks[attempt.taskId] : null;
+    if ((metadata.swarmTaskId || null) !== (attempt.taskId || null) || (attempt.taskId && (
+      !task || task.ownerMemberId !== attempt.memberId || task.revision !== metadata.swarmTaskRevision ||
+      (attempt.taskRevision != null && attempt.taskRevision !== task.revision)
+    ))) return { settled: false, reason: "subagent-task-mismatch" };
+    const verifier = task?.expectedArtifacts.includes("verification_receipt") && this.roleRegistry.resolve(member.roleId).mutationPolicy === "isolated-only";
+    const candidate = verifier ? state.candidate : null;
+    if (verifier && (!candidate || candidate.invalidatedSeq || candidate.digest !== metadata.swarmCandidateDigest || !record.seedPatchHashes?.includes(candidate.patchHash))) return { settled: false, reason: "subagent-candidate-mismatch" };
+    try {
+      return { settled: true, ...this.settlement(result, { attempt, task, created: record, candidate }) };
+    } catch (error) {
+      return { settled: false, reason: "subagent-evidence-unavailable", detail: error.message };
+    }
   }
 }
 

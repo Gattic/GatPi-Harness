@@ -244,6 +244,40 @@ class SwarmJournal {
   }
 
   /**
+   * Stage a synchronous group of appends against its own fold. Publish the
+   * unchanged journal prefix and the entire suffix with one private rename:
+   * a restart sees either an active attempt or all its settlement evidence.
+   */
+  appendAtomically(build) {
+    this.assertOwned();
+    if (this.staged) throw contractError("SWARM_BATCH_NESTED", "nested swarm journal batch");
+    const { events, diagnostics } = this.readEvents();
+    if (diagnostics.truncatedTail || diagnostics.gaps.length || diagnostics.duplicates.length) {
+      throw contractError("SWARM_JOURNAL_CORRUPT", "cannot extend an incomplete swarm journal");
+    }
+    const prefix = events.length;
+    const previousKeys = this.idempotency;
+    this.idempotency = new Map(previousKeys);
+    this.staged = { events, diagnostics };
+    this.cachedState = null;
+    try {
+      const result = build();
+      if (result?.then) throw contractError("SWARM_BATCH_ASYNC", "swarm journal batches must be synchronous");
+      if (events.length > prefix) {
+        this.assertOwned();
+        this.storage.writeJsonl(this.eventsKey(), events);
+      }
+      return result;
+    } catch (error) {
+      this.idempotency = previousKeys;
+      throw error;
+    } finally {
+      this.staged = null;
+      this.cachedState = null;
+    }
+  }
+
+  /**
    * Append one event. Sequence and timestamp are assigned here; the caller
    * supplies type, actor, payload and idempotency key. A repeated idempotency
    * key with the same payload is deduplicated; the same key with different
@@ -256,10 +290,10 @@ class SwarmJournal {
     const payloadDigest = sha256(payload || {});
     const known = this.idempotency.get(idempotencyKey);
     if (known) {
-      if (known.digest === payloadDigest) return { deduped: true, event: this.readEvents().events.find((event) => event.eventId === known.eventId) || null };
+      if (known.digest === payloadDigest) return { deduped: true, event: (this.staged || this.readEvents()).events.find((event) => event.eventId === known.eventId) || null };
       throw contractError("SWARM_IDEMPOTENCY_CONFLICT", `swarm idempotency key reused with different content: ${idempotencyKey}`);
     }
-    const current = this.readEvents();
+    const current = this.staged || this.readEvents();
     const seq = current.events.reduce((max, event) => Math.max(max, event.seq), 0) + 1;
     const event = validateEventEnvelope({
       schemaVersion: SWARM_EVENT_VERSION,
@@ -275,7 +309,9 @@ class SwarmJournal {
       correlationId,
       payload: clone(payload || {}),
     }, { runId: this.runId, ownerEpoch: this.ownerEpoch });
-    this.storage.appendJsonl(this.eventsKey(), event);
+    if (JSON.stringify(event).length > MAX_EVENT_LINE_BYTES) throw contractError("SWARM_EVENT_TOO_LARGE", "swarm event exceeds journal line limit");
+    if (this.staged) this.staged.events.push(event);
+    else this.storage.appendJsonl(this.eventsKey(), event);
     this.idempotency.set(idempotencyKey, { eventId: event.eventId, digest: payloadDigest });
     this.cachedState = null;
     return { deduped: false, event };
@@ -344,7 +380,7 @@ class SwarmJournal {
 
   state() {
     if (this.cachedState) return this.cachedState;
-    const { events, diagnostics } = this.readEvents();
+    const { events, diagnostics } = this.staged || this.readEvents();
     const state = reduceSwarmEvents(events, this.runId);
     state.diagnostics = diagnostics;
     this.cachedState = state;

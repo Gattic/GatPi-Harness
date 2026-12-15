@@ -16,6 +16,8 @@ const {
   clone,
 } = require("./swarm-contracts");
 
+const { candidateVerification } = require("./swarm-scheduler");
+
 const MAX_ROWS = 60;
 const MAX_TEXT = 240;
 
@@ -36,6 +38,7 @@ function handleOf(state, memberId) {
 
 function runSummary(state, { ownership, digest }) {
   const run = state.run;
+  const verification = candidateVerification(state);
   return {
     schemaVersion: SWARM_PROJECTION_VERSION,
     journalSchemaVersion: SWARM_SCHEMA_VERSION,
@@ -93,8 +96,8 @@ function runSummary(state, { ownership, digest }) {
             builtSeq: state.candidate.builtSeq,
             invalidated: Boolean(state.candidate.invalidatedSeq),
             invalidatedReason: state.candidate.invalidatedReason,
-            verified: Boolean(state.candidate.verifiedVerificationId),
-            verifiedVerificationId: state.candidate.verifiedVerificationId,
+            verified: Boolean(verification),
+            verifiedVerificationId: verification?.verificationId ?? null,
           }
         : null,
       planRevision: run.planRevision,

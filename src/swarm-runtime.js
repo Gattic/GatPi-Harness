@@ -687,7 +687,7 @@ class SwarmService {
           attemptId,
           memberId: member.memberId,
           taskId: activation.taskId,
-          taskRevision: activation.taskRevision,
+          taskRevision: activation.taskId ? state.tasks[activation.taskId].revision : null,
           leaseEpoch: journal.ownerEpoch,
           continuityMode: continuity.mode,
           predecessorAttemptId: continuity.predecessorAttemptId,
@@ -745,12 +745,11 @@ class SwarmService {
         });
         acknowledgeLaunch(raw);
         const ingested = this.ingestInbound(runId, attemptId, { journal });
-        const yieldRecord = channel.takeSwarmYield(controlDir, attemptId);
-        return { attemptId, memberId: member.memberId, raw, ingested, yieldRecord };
+        return { attemptId, memberId: member.memberId, raw, ingested };
       } catch (error) {
         acknowledgeLaunch({});
         const ingested = this.ingestInbound(runId, attemptId, { journal });
-        return { attemptId, memberId: member.memberId, error, ingested, yieldRecord: channel.takeSwarmYield(controlDir, attemptId) };
+        return { attemptId, memberId: member.memberId, error, ingested };
       } finally {
         entry.controllers.delete(attemptId);
       }
@@ -795,16 +794,25 @@ class SwarmService {
   applySettlement(runId, settlement) {
     const journal = this.journal(runId);
     const state = journal.state();
-    const normalized = this.normalizeSettlement(settlement);
-    const attempt = normalized.attemptId ? state.attempts[normalized.attemptId] : null;
-    if (!attempt) return null;
-    if (!["reserved", "launched"].includes(attempt.status)) return null;
+    const attempt = state.attempts[settlement.attemptId];
+    if (!attempt || !["reserved", "launched"].includes(attempt.status)) return null;
+    const controlDir = this.controlDir(runId);
+    const yieldRecord = channel.readSwarmYield(controlDir, attempt.attemptId);
+    const normalized = this.normalizeSettlement({ ...settlement, yieldRecord });
+    const providerBlocked = journal.appendAtomically(() => this.appendSettlement(runId, journal, attempt, normalized));
+    const entry = this.entry(runId);
+    if (normalized.resultStatus === "succeeded") entry.providerFailures = 0;
+    else if (providerBlocked) entry.providerFailures += 1;
+    if (yieldRecord) channel.removeSwarmYield(controlDir, attempt.attemptId);
+    return normalized;
+  }
+
+  appendSettlement(runId, journal, attempt, normalized) {
     // An unreachable or limited provider blocks the run rather than failing the
     // member; any other failed model request is retried after a backoff.
-    const entry = this.entry(runId);
+    const state = journal.state();
     const failureClass = normalized.providerFailure?.failureClass || null;
     const providerUnavailable = failureClass === "provider-unreachable" || failureClass === "provider-limit" ? normalized.providerFailure : null;
-    if (normalized.resultStatus === "succeeded") entry.providerFailures = 0;
     const retryAfter = failureClass === "provider-error"
       ? new Date(this.clock() + providerBackoffDelay(state.run.limits, consecutiveFailures(state, attempt.memberId) + 1)).toISOString()
       : null;
@@ -825,7 +833,8 @@ class SwarmService {
       },
       idempotencyKey: `${runId}:settled:${attempt.attemptId}`,
     });
-    if (providerUnavailable && !isTerminalRunState(journal.state().run.state) && journal.state().run.state !== "cancelling") {
+    const providerBlocked = providerUnavailable && !isTerminalRunState(state.run.state) && state.run.state !== "cancelling";
+    if (providerBlocked) {
       // The `recovery` prefix lets the probe's resume, or an operator's,
       // re-admit the members this block holds.
       journal.append({
@@ -834,7 +843,6 @@ class SwarmService {
         payload: { reason: `recovery-provider-unavailable:${providerUnavailable.failureClass}:${providerUnavailable.model || "unknown-model"}`, code: normalized.reason, detail: String(normalized.detail || "").slice(0, 600), provider: providerUnavailable },
         idempotencyKey: `${runId}:blocked:provider:${attempt.attemptId}`,
       });
-      entry.providerFailures += 1;
     }
     for (const artifact of normalized.artifacts) this.registerArtifact(runId, { ...artifact, producerAttemptId: attempt.attemptId, taskId: artifact.taskId || attempt.taskId }, journal);
     // A member that asked a question has not reached a verdict yet.
@@ -853,7 +861,7 @@ class SwarmService {
       } else this.recordVerification(runId, { ...normalized.verification, verifierAttemptId: attempt.attemptId }, journal);
     }
     this.noticeRetry(runId, attempt, normalized, journal);
-    return normalized;
+    return providerBlocked;
   }
 
   /**
@@ -922,7 +930,7 @@ class SwarmService {
     if (!state.candidate || state.candidate.invalidatedSeq || !taskIds.length) return [];
     const limit = Number(state.run.limits?.maxAutoCorrections || 0);
     if (boundTaskIds.some((taskId) => automaticCorrectionRounds(state, taskId) >= limit)) return [];
-    return taskIds.map((taskId) => this.requestCorrection({ runId, taskId, note, actor }).taskId);
+    return taskIds.map((taskId) => this.appendCorrection(journal, { runId, taskId, note, actor }).taskId);
   }
 
   /** The producer tasks whose patches the current candidate integrates. */
@@ -1769,8 +1777,17 @@ class SwarmService {
    * its verification stay historical; a new revision is created and the prior
    * verification is invalidated rather than overwritten.
    */
-  requestCorrection({ runId, taskId, artifactId = null, note, actor = { kind: "operator", id: "operator" } } = {}) {
+  requestCorrection(input = {}) {
+    const { runId, taskId } = input;
     const journal = this.ownedJournal(runId);
+    const revision = this.appendCorrection(journal, input);
+    journal.writeSnapshot();
+    this.emit(runId, { kind: "task.revised", taskId });
+    this.schedulePump(runId);
+    return { ...revision, projection: this.projection(runId) };
+  }
+
+  appendCorrection(journal, { runId, taskId, artifactId = null, note, actor = { kind: "operator", id: "operator" } }) {
     const state = journal.state();
     if (isTerminalRunState(state.run.state)) throw runtimeError("SWARM_RUN_TERMINAL", `run ${runId} is ${state.run.state}; a settled run cannot be corrected`);
     const task = state.tasks[taskId];
@@ -1805,10 +1822,7 @@ class SwarmService {
       invalidated.push(verification.verificationId);
     }
     this.appendPost(runId, journal, { actor, recipientIds: [task.ownerMemberId], kind: "correction_request", taskId, taskRevision: nextRevision, text: body });
-    journal.writeSnapshot();
-    this.emit(runId, { kind: "task.revised", taskId });
-    this.schedulePump(runId);
-    return { taskId, revision: nextRevision, invalidatedVerifications: invalidated, projection: this.projection(runId) };
+    return { taskId, revision: nextRevision, invalidatedVerifications: invalidated };
   }
 
   /**
@@ -1834,7 +1848,7 @@ class SwarmService {
         let resolution = null;
         if (typeof this.resolveAttempt === "function") {
           try {
-            resolution = await this.resolveAttempt({ runId, attempt });
+            resolution = await this.resolveAttempt({ runId, attempt, state: journal.state() });
           } catch {
             resolution = null;
           }
@@ -1842,16 +1856,11 @@ class SwarmService {
         if (resolution?.settled) {
           // A stored receipt is durable evidence of the real outcome, so the
           // attempt is settled from it rather than re-executed.
+          this.ingestInbound(runId, attempt.attemptId, { journal });
           this.applySettlement(runId, {
             attemptId: attempt.attemptId,
             memberId: attempt.memberId,
-            raw: {
-              resultStatus: resolution.resultStatus,
-              subagentId: resolution.subagentId || attempt.subagentId || null,
-              receiptId: resolution.receiptId || null,
-              artifacts: resolution.artifacts || [],
-              verification: resolution.verification || null,
-            },
+            raw: resolution,
           });
           resolved.push({ attemptId: attempt.attemptId, outcome: "settled-receipt" });
         } else {

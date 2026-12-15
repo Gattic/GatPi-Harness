@@ -28,6 +28,14 @@ const PARTIAL_POLICIES = Object.freeze(["forbid", "report"]);
 
 function clone(value) { return value == null ? value : JSON.parse(JSON.stringify(value)); }
 function roleMap(roles = DEFAULT_ROLE_CONTRACTS) { return new Map(roles.map((role) => [role.roleId, role])); }
+function assertDistinctEdges(edges) {
+  const pairs = new Set();
+  for (const { source, target } of edges) {
+    const key = JSON.stringify([source, target]);
+    if (pairs.has(key)) throw new Error(`duplicate edge ${source}->${target}`);
+    pairs.add(key);
+  }
+}
 function normalizeJoinPolicy(input, incomingCount = 0) {
   const raw = typeof input === "string" ? { mode: input } : clone(input || {});
   const mode = raw.mode || "all";
@@ -307,6 +315,7 @@ function validateRoleAwareTopology(input, { roles = DEFAULT_ROLE_CONTRACTS } = {
   if (!input?.metadata?.provenance?.source) issues.push("topology requires provenance source");
   if (input?.metadata?.requiresTypedResults !== true) issues.push("topology must require typed results");
   const nodeIds = new Set();
+  try { assertDistinctEdges(input?.edges || []); } catch (error) { issues.push(error.message); }
   const incomingCounts = new Map((input?.nodes || []).map((node) => [node.id, 0]));
   for (const edge of input?.edges || []) incomingCounts.set(edge.target, (incomingCounts.get(edge.target) || 0) + 1);
   for (const node of input?.nodes || []) {
@@ -363,6 +372,7 @@ module.exports = {
   PARTIAL_POLICIES,
   normalizeJoinPolicy,
   nodeRequiresAllJoin,
+  assertDistinctEdges,
   BUILTIN_ROLE_TOPOLOGIES,
   listBuiltInRoleTopologies,
   getBuiltInRoleTopology,

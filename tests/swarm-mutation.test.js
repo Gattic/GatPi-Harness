@@ -246,6 +246,54 @@ function candidateOf(service, runId) {
   console.log("mutation admission gates passed");
 
   // ---- Happy path: the verified candidate is applied and tested --------------
+  // Fault each logical append. An independent reader must never see a settled
+  // producer without its patch or a verifier without its complete verdict.
+  for (const [target, fault] of [
+    ["task_code", "attempt.settled"], ["task_code", "artifact.registered"],
+    ["task_verify", "attempt.settled"], ["task_verify", "artifact.registered"], ["task_verify", "verification.recorded"],
+  ]) {
+    const cwd = tmpFixture("pi-swarm-atomic-settlement-");
+    const original = makeMutationService(cwd).service;
+    const { runId } = original.create(mutationInput(), { defer: true });
+    const journal = original.journal(runId);
+    const activate = async taskId => {
+      const task = journal.state().tasks[taskId];
+      const [settlement] = await original.launchBatch(runId, [{ taskId, memberId: task.ownerMemberId }]);
+      return settlement;
+    };
+    if (target === "task_verify") {
+      original.applySettlement(runId, await activate("task_code"));
+      await original.buildCandidate(runId);
+    }
+    const settlement = await activate(target);
+    const prefix = journal.readEvents().events;
+    const append = journal.append.bind(journal);
+    journal.append = input => {
+      const result = append(input);
+      if (input.type === fault) throw new Error(`interrupted at ${fault}`);
+      return result;
+    };
+    assert.throws(() => original.applySettlement(runId, settlement), /interrupted at/);
+    assert.deepEqual(journal.readEvents().events, prefix);
+    journal.append = append;
+    await original.close();
+    const restarted = makeMutationService(cwd).service;
+    restarted.resolveAttempt = () => ({ settled: true, ...settlement.raw });
+    const recovered = await restarted.reconcile({ runId });
+    assert.equal(recovered.resolved[0].outcome, "settled-receipt");
+    const replay = restarted.journal(runId);
+    const events = replay.readEvents().events.slice(prefix.length);
+    assert.equal(events.filter(e => e.type === "attempt.settled").length, 1);
+    assert.equal(events.filter(e => e.type === "artifact.registered").length, 1);
+    if (target === "task_verify") {
+      assert.equal(events.filter(e => e.type === "verification.recorded").length, 1);
+      assert.equal(recovered.projection.run.candidate.verified, true);
+    } else assert.equal(restarted.currentPatchFor(replay.state(), replay.state().tasks.task_code).type, "proposed_patch");
+    assert.deepEqual((await restarted.reconcile({ runId })).resolved, []);
+    assert.equal(restarted.executor.calls.length, 0);
+    await restarted.close();
+  }
+
   const happyCwd = tmpFixture("pi-swarm-m3-happy-");
   const builder = fakeCandidateBuilder({ root: happyCwd });
   const patches = fakePatchService();
@@ -331,6 +379,8 @@ function candidateOf(service, runId) {
   assert.equal(failedDrive.terminal, true);
   const failedProjection = failed.projection(failedRun.runId);
   assert.equal(failedProjection.run.state, "failed");
+  assert.equal(failedProjection.run.candidate.verified, false);
+  assert.equal(failedProjection.run.candidate.verifiedVerificationId, null);
   assert.equal(failedProjection.run.terminalReason, "verification-failed", "a verdict that stays failed after the automatic corrections names the verdict");
   const failedCode = failedProjection.tasks.find((task) => task.taskId === "task_code");
   assert.equal(failedCode.revision, 4, "the default three automatic corrections return the verdict to the coder");
@@ -346,6 +396,7 @@ function candidateOf(service, runId) {
   const emptyRun = emptyChecks.create(mutationInput(), { defer: true });
   await emptyChecks.drive(emptyRun.runId);
   assert.equal(emptyChecks.projection(emptyRun.runId).run.terminalReason, "candidate-unverified", "a passing verdict without checks is not-run");
+  assert.equal(emptyChecks.projection(emptyRun.runId).run.candidate.verified, false);
 
   // The runtime tests the applied candidate with the verifier's commands, so a
   // pass that names none leaves nothing to run there.
@@ -474,6 +525,8 @@ function candidateOf(service, runId) {
   await diverged.drive(divergedRun.runId);
   const divergedProjection = diverged.projection(divergedRun.runId);
   assert.equal(divergedProjection.run.terminalReason, "candidate-unverified");
+  assert.equal(divergedProjection.run.candidate.verified, false);
+  assert.equal(divergedProjection.run.candidate.verifiedVerificationId, null);
   assert.equal(divergedProjection.verifications.find((entry) => entry.taskId === "task_verify").outcome, "not-run");
   assert.equal(divergedProjection.attempts.filter((attempt) => attempt.taskId === "task_code").length, 1, "a diverged pass is not returned to the coder as a failure");
   assert.ok(divergedProjection.verifications.some((entry) => entry.taskId === "task_verify"));
