@@ -46,6 +46,13 @@ Highest-priority gaps addressed by `src/multi-agent-topologies.js`:
 9. Structured topology/agent/context/tool/memory trace events.
 10. Typed subagent bridge via `SubagentTopologyExecutor`.
 
+In-process handlers receive `context.signal`; wrapped tools receive a final `{ signal }` argument.
+On timeout or cancellation, stop work and release resources promptly. If an attempt has not
+settled within 250 ms of abort, the topology stops without retry, further nodes, or fallback.
+This bounds waiting for asynchronous work, not synchronous code blocking the event loop. JavaScript
+cannot forcibly stop an in-process handler; use the supervised subagent path for work requiring
+process termination. RPC retains its own deadline and process-closure checks.
+
 Still partial by design: deterministic replay uses trace/result packets but not full provider replay. Execution is fail-closed: a node without a tool, handler, injected `agentExecutor`, or `executionMode: "subagent"` fails with `TOPOLOGY_EXECUTOR_MISSING` instead of echoing its task and claiming success. Topology execution schema v3 now adds explicit join decisions, partial truth, persisted node states, evidence-only projection, and compact graph/run rendering; role contracts and role results remain v2.
 
 ## Implemented architecture

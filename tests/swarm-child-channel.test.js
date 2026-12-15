@@ -96,9 +96,11 @@ assert.throws(() => channel.writeSwarmYield({ binding: null, disposition: "compl
 channel.writeSwarmYield({ binding, disposition: "needs_input", note: "need the base fingerprint" });
 const yieldFile = path.join(controlDir, "yield", `${ATTEMPT}.json`);
 assert.ok(fs.existsSync(yieldFile));
-const takenYield = channel.takeSwarmYield(controlDir, ATTEMPT);
+const takenYield = channel.readSwarmYield(controlDir, ATTEMPT);
 assert.equal(takenYield.disposition, "needs_input");
-assert.equal(fs.existsSync(yieldFile), false, "a taken yield is removed");
+assert.deepEqual(channel.readSwarmYield(controlDir, ATTEMPT), takenYield, "reading a yield is replayable");
+channel.removeSwarmYield(controlDir, ATTEMPT);
+assert.equal(fs.existsSync(yieldFile), false, "a committed yield is removed");
 
 // Delivery packets are parent-written and validated on read.
 channel.writeDelivered(controlDir, ATTEMPT, packet);
@@ -145,7 +147,7 @@ if (CAPABILITIES.symlinks) {
 }
 
 // A missing yield or inbox is absence, not failure.
-assert.equal(channel.takeSwarmYield(controlDir, "attempt_00000000000000dd"), null);
+assert.equal(channel.readSwarmYield(controlDir, "attempt_00000000000000dd"), null);
 
 // The channel tools are part of the child tool vocabulary, and a swarm launch
 // grants them to a role contract without editing the role itself.

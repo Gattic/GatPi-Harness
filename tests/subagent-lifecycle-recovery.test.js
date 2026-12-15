@@ -107,6 +107,13 @@ fs.writeFileSync(path.join(recordsDir, `${live.id}.json`), JSON.stringify(live))
     assert.deepEqual(observer.recoverInterruptedRuns(scope), []);
     assert.equal(observer.launchSubagent({ subagentId: childId }).alreadyActive, true);
     assert.equal(observer.getSubagent({ subagentId: childId }).processClosedAt, undefined);
+    if (startTime != null) {
+      const reused = "sub_reusedgroup";
+      service.store.save({ ...legacy, ...scope, id: reused, rpcProcess: { processGroupId, startTime: String(Number(startTime) - 1) } });
+      assert.deepEqual(observer.recoverInterruptedRuns(scope).map(record => record.id), [reused]);
+      assert.equal(observer.getSubagent({ subagentId: reused }).termination.code, "supervisor_lost");
+      assert.equal(observer.getSubagent({ subagentId: childId }).status, "running");
+    }
   } finally {
     sidecar.stdin.end();
     await closed;

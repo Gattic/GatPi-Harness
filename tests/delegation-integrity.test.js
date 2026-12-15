@@ -153,3 +153,56 @@ test("tool abort stops downstream work and cannot be converted to a success by f
     assert.equal(result.status, "cancelled");
   }
 });
+
+test("a non-cooperative handler cannot hang the run or overlap a retry, dependent or fallback", { timeout: 3000 }, async () => {
+  const calls = [];
+  const registry = new TopologyRegistry({ topologies: [{ topologyId: "fallback", nodes: [node("fallback")] }] });
+  const pending = Promise.withResolvers();
+  let context;
+  const subject = engine(async args => {
+    calls.push(args.node.id);
+    context = args.context;
+    return pending.promise;
+  }, registry);
+  try {
+    const result = await subject.execute({
+      topologyId: "stuck", failurePolicy: "continue-on-error", fallbackTopology: "fallback",
+      nodes: [{ ...node("stuck"), timeoutMs: 5, retryPolicy: { maxRetries: 1 } }, node("later")],
+      edges: [edge("stuck", "later")],
+    });
+    assert.equal(context.signal.aborted, true);
+    assert.equal(result.status, "failed");
+    assert.equal(result.nodeStates.find(item => item.nodeId === "stuck").status, "timed-out");
+    assert.ok(result.errors.some(error => error.code === "AGENT_TIMEOUT" && /did not drain/.test(error.message)));
+    assert.deepEqual(calls, ["stuck"]);
+  } finally { pending.resolve({ summary: "late" }); }
+});
+
+test("direct tools receive the attempt signal and a stalled tool cannot hold the topology", { timeout: 3000 }, async () => {
+  const roleRegistry = new AgentRoleRegistry({ roles: [{ roleId: "reader", allowedTools: ["read"], retryPolicy: { maxRetries: 0 } }] });
+  let toolSignal;
+  const subject = new TopologyExecutionEngine({ roleRegistry, tools: {
+    read: (file, { signal }) => {
+      assert.equal(file, "README.md");
+      toolSignal = signal;
+      return new Promise(() => {});
+    },
+  } });
+  const result = await subject.execute({ topologyId: "stalled-tool", nodes: [{ ...node("tool", "reader"), tool: "read", args: ["README.md"], timeoutMs: 5 }] });
+  assert.equal(toolSignal.aborted, true);
+  assert.equal(result.status, "failed");
+  assert.equal(result.errors[0].code, "AGENT_TIMEOUT");
+});
+
+test("a stuck sibling cannot turn a fail-fast abort into an overlapping fallback", { timeout: 3000 }, async () => {
+  const calls = [];
+  const registry = new TopologyRegistry({ topologies: [{ topologyId: "fallback", nodes: [node("fallback")] }] });
+  const result = await engine(async ({ node }) => {
+    calls.push(node.id);
+    if (node.id === "sibling") return new Promise(() => {});
+    throw new Error("primary failed");
+  }, registry).execute({ topologyId: "abort-stuck", fallbackTopology: "fallback", nodes: [node("failed"), node("sibling")] });
+  assert.equal(result.status, "failed");
+  assert.deepEqual(calls.sort(), ["failed", "sibling"]);
+  assert.ok(result.errors.some(error => /did not drain/.test(error.message)));
+});

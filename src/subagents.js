@@ -70,7 +70,14 @@ function supervisorAlive(owner) {
   return owner.startTime == null || identity.startTime === owner.startTime;
 }
 function hasLiveSupervisorOrChild(record) {
-  return supervisorAlive(record.owner) || Boolean(record.rpcProcess && processGroupAlive(record.rpcProcess.processGroupId));
+  if (supervisorAlive(record.owner)) return true;
+  if (!record.rpcProcess) return false;
+  const { processGroupId, startTime } = record.rpcProcess;
+  // A different leader means the ID was reused. A missing leader alone
+  // does not prove closure: descendants can keep its group alive.
+  const leader = processIdentity(processGroupId);
+  if (leader && startTime != null && leader.startTime !== startTime) return false;
+  return processGroupAlive(processGroupId);
 }
 function notOwner(subagentId) {
   return Object.assign(new Error(`subagent ${subagentId} is not supervised by this service`), { code: "SUBAGENT_NOT_OWNER" });

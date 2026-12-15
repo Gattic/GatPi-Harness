@@ -543,8 +543,6 @@ function applyCandidateBuilt(state, event) {
     builtSeq: event.seq,
     invalidatedSeq: null,
     invalidatedReason: null,
-    verifiedSeq: null,
-    verifiedVerificationId: null,
     capture: clone(payload.capture || {}),
   };
 }
@@ -582,10 +580,6 @@ function applyArtifactRegistered(state, event) {
 
 function applyVerificationRecorded(state, event) {
   const payload = event.payload;
-  if (state.candidate && payload.candidateDigest === state.candidate.digest && !state.candidate.invalidatedSeq) {
-    state.candidate.verifiedSeq = event.seq;
-    state.candidate.verifiedVerificationId = payload.verificationId;
-  }
   state.verifications[payload.verificationId] = {
     verificationId: payload.verificationId,
     candidateDigest: payload.candidateDigest || null,
@@ -616,10 +610,6 @@ function applyVerificationInvalidated(state, event) {
   if (verification.invalidatedSeq) return anomaly(state, event, "verification-already-invalidated", payload.verificationId);
   verification.invalidatedSeq = event.seq;
   verification.invalidatedReason = payload.reason || "invalidated";
-  if (state.candidate?.verifiedVerificationId === payload.verificationId) {
-    state.candidate.verifiedSeq = null;
-    state.candidate.verifiedVerificationId = null;
-  }
 }
 
 function applyEvent(state, event) {

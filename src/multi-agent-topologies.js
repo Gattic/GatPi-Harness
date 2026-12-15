@@ -42,6 +42,7 @@ const {
 } = require("./role-topologies");
 const { applyRoadmapPlan, reconcileRoadmapPlan } = require("./roadmap-plan-application");
 
+const HANDLER_DRAIN_MS = 250;
 const AGENT_EXECUTION_MODES = Object.freeze(["handler", "subagent"]);
 const TOPOLOGY_EXECUTION_MODES = Object.freeze(["sequential", "parallel", "dag"]);
 const CONTEXT_POLICIES = Object.freeze(["full", "summarized", "evidence-only", "task-only", "dependency-neighborhood", "memory-backed", "isolated-scratch"]);
@@ -446,7 +447,8 @@ class ToolPermissionPolicy {
           throw new Error(`topology policy denied ${name}: ${policyDecision.reasons.join("; ")}`);
         }
         this.trace?.emit?.({ category: "tool_exposure", name: "topology.tool_call", agent_id: node.id, payload: { tool: name, topologyRunId: run.runId, policySeverity: policyDecision.severity } });
-        return fn(...args);
+        run.signal?.throwIfAborted();
+        return fn(...args, { signal: run.signal });
       };
     }
     return out;
@@ -469,6 +471,7 @@ class TopologyMemoryPolicy {
         return result;
       },
       write: (entry = {}) => {
+        run.signal?.throwIfAborted();
         if (!canWrite) throw new Error(`memory write denied for ${node.id}`);
         const withProvenance = { ...entry, provenance: { ...(entry.provenance || {}), topologyRunId: run.runId, topologyId: run.topology.topologyId, agentId: node.id, source: entry.provenance?.source || "multi-agent-topology" } };
         if (p === "ephemeral") { const xs = this.ephemeral.get(key) || []; xs.push(withProvenance); this.ephemeral.set(key, xs); return { accepted: true, entry: withProvenance, ephemeral: true }; }
@@ -659,7 +662,7 @@ class TopologyExecutionEngine {
       try { await this.reconcileRoadmapPlans(run, failedStatus); }
       catch (settlementError) { reconciliationError = settlementError; }
       this.emit(run, "topology.failed", { error: error.message });
-      if (!parentSignal.aborted && topology.fallbackTopology && !options._fallback && !reconciliationError && !String(error?.code || "").startsWith("TOPOLOGY_ROADMAP_RECONCILIATION_")) {
+      if (!parentSignal.aborted && !run.undrained && topology.fallbackTopology && !options._fallback && !reconciliationError && !String(error?.code || "").startsWith("TOPOLOGY_ROADMAP_RECONCILIATION_")) {
         this.emit(run, "topology.fallback", { fallbackTopology: topology.fallbackTopology });
         const fallbackTopology = this.topologyRegistry.get(topology.fallbackTopology);
         const fallback = await this.execute(topology.fallbackTopology, input, { ...options, _fallback: true });
@@ -778,7 +781,7 @@ class TopologyExecutionEngine {
           run.errors.push({ nodeId: node.id, ...safeError(error), status: result.status });
           Object.assign(state, { status: result.status === "timed_out" ? "timed-out" : result.status === "cancelled" ? "cancelled" : "failed", reason: error?.code || error?.message || "failed", finishedAt: nowIso(), durationMs: this.clock() - nodeStartedAt, evidenceCount: asArray(resultField(result, "evidenceRefs") || resultField(result, "evidence")).length });
           done.add(node.id);
-          if (topology.failurePolicy === "fail-fast") failure.abort(error);
+          if (run.undrained || topology.failurePolicy === "fail-fast") failure.abort(error);
         } finally { running.delete(node.id); }
       }));
       // Wait for sibling cancellation and workspace cleanup before reconciling
@@ -856,24 +859,8 @@ class TopologyExecutionEngine {
       const started = this.clock();
       this.emit(run, "agent.started", { nodeId: node.id, roleId: role.roleId, attempt });
       try {
-        const context = this.contextFor(node, run, graph, role);
-        const result = await this.invokeWithDeadline(node, role, context, run);
+        const { finalResult, post } = await this.invokeWithDeadline(node, role, run, graph, attempt);
         if (run.signal.aborted) throw Object.assign(new Error("topology execution cancelled"), { code: "TOPOLOGY_CANCELLED" });
-        const finalResult = result instanceof AgentResult ? result : new AgentResult({ agentId: node.id, nodeId: node.id, role: role.roleId, status: result?.status, content: result?.content || result?.final_response || result?.summary || JSON.stringify(result || {}), summary: result?.summary, payload: result?.payload ?? result, artifacts: result?.artifacts, diagnostics: result?.diagnostics, termination: result?.termination, attempts: attempt });
-        if (!SUCCESSFUL_AGENT_STATUSES.has(finalResult.status)) throw new AgentExecutionStatusError(finalResult);
-        const shouldValidateSchema = run.topology.metadata?.requiresTypedResults === true || typeof role.validate === "function" || role.settings?.legacyOutputSchemaExplicit || finalResult.payload?.schemaVersion === 2;
-        finalResult.validation = role.validate ? role.validate(finalResult) : shouldValidateSchema ? validateSimpleSchema(role.outputSchema || node.outputSchema, finalResult, role) : { status: "unchecked", reason: "deterministic compatibility executor did not return a role-v2 envelope" };
-        if (finalResult.validation?.status === "invalid") {
-          const error = new Error(finalResult.validation.reason || "agent output validation failed");
-          error.code = "AGENT_RESULT_SCHEMA_INVALID";
-          error.result = { ...finalResult, status: "failed", error: safeError(error) };
-          throw error;
-        }
-        if (role.roleId === "verifier") {
-          const verificationStatus = resultField(finalResult, "verification")?.status || "unchecked";
-          if (verificationStatus !== "passed") throw new AgentVerificationGateError(finalResult, verificationStatus);
-        }
-        const post = role.postProcess ? await role.postProcess(finalResult, context) : finalResult;
         this.emit(run, "agent.completed", { nodeId: node.id, roleId: role.roleId, attempt, durationMs: this.clock() - started, status: finalResult.status, termination: finalResult.termination });
         run.messages.push(post);
         return post;
@@ -882,7 +869,7 @@ class TopologyExecutionEngine {
         const failedStatus = error?.result?.status || "failed";
         const failedTermination = error?.result?.termination || error?.result?.payload?.termination || { code: error?.code || "failed", stopReason: null };
         this.emit(run, "agent.failed", { nodeId: node.id, roleId: role.roleId, attempt, status: failedStatus, termination: failedTermination, error: error.message });
-        if (run.signal.aborted) throw error;
+        if (run.undrained || run.signal.aborted) throw error;
         if (attempt < attempts) this.emit(run, "agent.retry", { nodeId: node.id, roleId: role.roleId, attempt });
       }
     }
@@ -943,23 +930,64 @@ class TopologyExecutionEngine {
     return context;
   }
 
-  async invokeWithDeadline(node, role, context, run) {
-    const timeoutMs = node.timeoutMs || role.timeoutMs;
-    if (node.executionMode === "subagent" || !(timeoutMs > 0)) return this.invokeNode(node, role, context, run);
-    // Racing a timer abandons work that can still modify the workspace while
-    // the next attempt or fallback is running. Abort this attempt and drain it.
+  async invokeAttempt(node, role, run, graph, attempt) {
+    const context = this.contextFor(node, run, graph, role);
+    const result = await this.invokeNode(node, role, context, run);
+    if (run.signal.aborted) throw Object.assign(new Error("topology execution cancelled"), { code: "TOPOLOGY_CANCELLED" });
+    const finalResult = result instanceof AgentResult ? result : new AgentResult({ agentId: node.id, nodeId: node.id, role: role.roleId, status: result?.status, content: result?.content || result?.final_response || result?.summary || JSON.stringify(result || {}), summary: result?.summary, payload: result?.payload ?? result, artifacts: result?.artifacts, diagnostics: result?.diagnostics, termination: result?.termination, attempts: attempt });
+    if (!SUCCESSFUL_AGENT_STATUSES.has(finalResult.status)) throw new AgentExecutionStatusError(finalResult);
+    const shouldValidateSchema = run.topology.metadata?.requiresTypedResults === true || typeof role.validate === "function" || role.settings?.legacyOutputSchemaExplicit || finalResult.payload?.schemaVersion === 2;
+    finalResult.validation = role.validate ? role.validate(finalResult) : shouldValidateSchema ? validateSimpleSchema(role.outputSchema || node.outputSchema, finalResult, role) : { status: "unchecked", reason: "deterministic compatibility executor did not return a role-v2 envelope" };
+    if (finalResult.validation?.status === "invalid") {
+      const error = new Error(finalResult.validation.reason || "agent output validation failed");
+      error.code = "AGENT_RESULT_SCHEMA_INVALID";
+      error.result = { ...finalResult, status: "failed", error: safeError(error) };
+      throw error;
+    }
+    if (role.roleId === "verifier") {
+      const verificationStatus = resultField(finalResult, "verification")?.status || "unchecked";
+      if (verificationStatus !== "passed") throw new AgentVerificationGateError(finalResult, verificationStatus);
+    }
+    const post = role.postProcess ? await role.postProcess(finalResult, context) : finalResult;
+    return { finalResult, post };
+  }
+
+  async invokeWithDeadline(node, role, run, graph, attempt) {
+    if (run.signal.aborted) throw Object.assign(new Error("topology execution cancelled"), { code: "TOPOLOGY_CANCELLED" });
+    // RPC owns its wall clock and must observe process closure before returning.
+    if (node.executionMode === "subagent" && !node.tool && !node.handlerId && !node.handler && !role.handler) {
+      return this.invokeAttempt(node, role, run, graph, attempt);
+    }
+    const timeoutMs = node.timeoutMs || role.timeoutMs || role.budget?.wallClockMs;
     const deadline = new AbortController();
     const signal = AbortSignal.any([run.signal, deadline.signal]);
-    const timer = setTimeout(() => {
+    const timer = timeoutMs > 0 ? setTimeout(() => {
       deadline.abort(Object.assign(new Error(`agent timeout exceeded (${timeoutMs}ms)`), { code: "AGENT_TIMEOUT" }));
-    }, timeoutMs);
+    }, timeoutMs) : null;
+    // An in-process promise cannot be forcibly stopped. Give cooperative work
+    // time to clean up, then fail closed: no retry, downstream work or fallback.
+    let drainTimer;
+    const { promise: drainExpired, reject } = Promise.withResolvers();
+    const onAbort = () => {
+      drainTimer = setTimeout(() => {
+        run.undrained = true;
+        reject(Object.assign(new Error(`agent ${node.id} did not drain within ${HANDLER_DRAIN_MS}ms of cancellation; further execution refused`), {
+          code: deadline.signal.aborted ? "AGENT_TIMEOUT" : "TOPOLOGY_CANCELLED",
+        }));
+      }, HANDLER_DRAIN_MS);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const result = await this.invokeNode(node, role, { ...context, signal }, { ...run, signal });
+      const result = await Promise.race([this.invokeAttempt(node, role, { ...run, signal }, graph, attempt), drainExpired]);
       signal.throwIfAborted();
       return result;
     } catch (error) {
-      throw deadline.signal.reason || error;
-    } finally { clearTimeout(timer); }
+      throw run.undrained ? error : deadline.signal.reason || error;
+    } finally {
+      clearTimeout(timer);
+      clearTimeout(drainTimer);
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 
   aggregate(run) {
