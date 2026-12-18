@@ -1,0 +1,353 @@
+{
+ "source": "Operator prompts recorded in three December 2026 sessions, from the first prompt after the last planned roadmap item was completed to the first prompt asking whether the session was still on its plan. Texts are cut to 200 characters where that leaves their classification unchanged; tools is the number of tool calls the turn made.",
+ "sessions": [
+  {
+   "name": "PLAN-10",
+   "session": "OrangeLightning, GatPi-Fleet, 16 December",
+   "plan": {
+    "title": "Implement PLAN-10 cross-project workspaces in Harness and Fleet",
+    "open": [
+     "M6 · Integration and acceptance"
+    ]
+   },
+   "prompts": [
+    {
+     "text": "Prepare a live two-machine acceptance runbook with prerequisites, exact commands, approval scopes, expected results, rollback and cleanup. Don’t install anything or connect to remote hosts yet. You…",
+     "tools": 3
+    },
+    {
+     "text": "Continue.",
+     "tools": 62
+    },
+    {
+     "text": "Show me the exact approvals and prerequisites needed to unblock the two-machine pilot, with a recommended minimal scope. Do not connect to ghome, install anything, or touch existing sessions yet.",
+     "tools": 0
+    },
+    {
+     "text": "Prepare a Stage 1 provisioning plan with exact commands, required privileges, isolation checks and rollback steps for both machines. Keep it offline and read-only; do not connect to ghome, install…",
+     "tools": 0
+    },
+    {
+     "text": "Draft Stage 1 provisioning for OrangeLightning and ghome with exact commands, required privileges, isolation checks and rollback steps. Stay offline and read-only: no connections, installs, account…",
+     "tools": 0
+    },
+    {
+     "text": "Audit the Stage 1 draft for command correctness, privilege boundaries, isolation gaps and rollback safety. Flag blockers and provide corrected commands. Stay offline and read-only; do not execute…",
+     "tools": 5
+    },
+    {
+     "text": "Rewrite the Stage 1 provisioning draft to address every audit finding, including validation, rollback and explicit approval gates. Return the revised procedure for review only. Do not run commands,…",
+     "tools": 0
+    },
+    {
+     "text": "Continue.",
+     "tools": 0
+    },
+    {
+     "text": "Independently re-audit revision 2 against all 15 original findings. Identify remaining gaps, contradictions and unsafe assumptions, and assess readiness for G1. Review only; do not run commands,…",
+     "tools": 0
+    },
+    {
+     "text": "Prepare revision 3 incorporating all five G1 corrections, explicitly tracking unresolved findings as blocking gates and protecting existing ghome sessions. Review only; do not run commands, inspect…",
+     "tools": 0
+    },
+    {
+     "text": "Independently re-audit revision 3 against all five G1 corrections. Assess G1a readiness for each machine, remaining blockers and ghome session safety. Review only; do not run commands, inspect either…",
+     "tools": 0
+    },
+    {
+     "text": "Prepare revision 3.1 with the G1a entry declaration, self-contained inspection payload, explicit evidence aggregation and stop conditions. Preserve ghome session protections. Review only; do not run…",
+     "tools": 0
+    },
+    {
+     "text": "Independently re-audit revision 3.1 for payload correctness, side effects, evidence aggregation, entry and stop conditions, ghome session safety and G1a-A readiness. Review only; do not run commands,…",
+     "tools": 0
+    },
+    {
+     "text": "Prepare revision 3.2 addressing all six audit findings. Keep OrangeLightning G1a-A on hold and G1a-B blocked. Preserve ghome session protections. Review only; do not run commands, inspect machines or…",
+     "tools": 0
+    },
+    {
+     "text": "Independently re-audit revision 3.2 against all six findings and identify remaining implementation gaps. Keep G1a-A on HOLD and G1a-B BLOCKED. Protect ghome sessions. Review only; do not run…",
+     "tools": 0
+    },
+    {
+     "text": "Draft the complete revision 3.2 implementation candidate inline, resolving all three clarifications and addressing all eight deliverables. Keep G1a-A on HOLD, G1a-B BLOCKED and ghome sessions…",
+     "tools": 0
+    },
+    {
+     "text": "Independently re-audit G1A-INSPECTION-3.2-01 against all eight deliverables. Identify code defects and release blockers. Keep G1a-A on HOLD, G1a-B BLOCKED and ghome sessions protected. Text only; no…",
+     "tools": 0
+    },
+    {
+     "text": "Continue.",
+     "tools": 0
+    },
+    {
+     "text": "Draft the complete corrected G1A-INSPECTION-3.2-02 candidate inline, addressing all 16 findings and 22 regression cases. Keep G1a-A on HOLD, G1a-B BLOCKED and ghome sessions protected. No commands,…",
+     "tools": 0
+    },
+    {
+     "text": "Independently re-audit G1A-INSPECTION-3.2-02 against all 16 findings and 22 regression cases. Identify residual defects and release blockers. Keep G1a-A HOLD, G1a-B BLOCKED and ghome sessions…",
+     "tools": 0
+    },
+    {
+     "text": "Continue.",
+     "tools": 0
+    },
+    {
+     "text": "Draft the complete corrected G1A-INSPECTION-3.2-03 candidate inline, addressing all 12 residual defects and 42 regression cases. Keep G1a-A HOLD, G1a-B BLOCKED and ghome sessions protected. No…",
+     "tools": 0
+    },
+    {
+     "text": "Independently re-audit G1A-INSPECTION-3.2-03 against all 12 findings and 42 regression cases. Identify residual defects and release blockers. Keep G1a-A HOLD, G1a-B BLOCKED and ghome sessions…",
+     "tools": 0
+    },
+    {
+     "text": "Continue.",
+     "tools": 0
+    },
+    {
+     "text": "Draft the complete corrected G1A-INSPECTION-3.2-04 candidate inline, addressing all 9 new defects, residual findings and 54 regression cases. Keep G1a-A HOLD, G1a-B BLOCKED and ghome sessions…",
+     "tools": 0
+    },
+    {
+     "text": "Independently re-audit G1A-INSPECTION-3.2-04 against all 9 defects, residual findings and 54 regression cases. Identify release blockers. Keep G1a-A HOLD, G1a-B BLOCKED and ghome sessions protected.…",
+     "tools": 0
+    },
+    {
+     "text": "Draft the complete corrected G1A-INSPECTION-3.2-05 candidate inline, addressing all 10 findings, 3 partial corrections and 70 regression cases. Keep G1a-A HOLD, G1a-B BLOCKED and ghome sessions…",
+     "tools": 0
+    },
+    {
+     "text": "Continue.",
+     "tools": 0
+    },
+    {
+     "text": "Continue.",
+     "tools": 0
+    },
+    {
+     "text": "Continue.",
+     "tools": 0
+    },
+    {
+     "text": "Resume inline at the truncated R49 fixture, without restarting. Finish R49–R70 and remaining sections. Keep G1a-A HOLD, G1a-B BLOCKED and ghome sessions protected. No commands, host access or file…",
+     "tools": 0
+    },
+    {
+     "text": "Proceed with G0 inline source reconciliation and independent static re-audit of G1A-INSPECTION-3.2-05. Flag missing source and fixture/API mismatches. Keep G1a-A HOLD, G1a-B BLOCKED and ghome…",
+     "tools": 0
+    },
+    {
+     "text": "Prepare a G0 inline source-recovery checklist for 3.2-05, prioritizing the controller, inspection implementation, loader and ControllerHarness. Don’t invent missing APIs. Keep both gates unchanged…",
+     "tools": 0
+    },
+    {
+     "text": "Recover SR-01 (g1agate.py, Section 3) verbatim from available 3.2-05 inline context. Mark gaps MISSING; don’t reconstruct. Keep G1a-A HOLD, G1a-B BLOCKED and ghome sessions protected. No tools or…",
+     "tools": 0
+    },
+    {
+     "text": "Recover SR-02 (independent validator) verbatim from available 3.2-05 inline context. Mark gaps MISSING; don’t reconstruct. Update the recovery ledger. Keep G1a-A HOLD, G1a-B BLOCKED and ghome…",
+     "tools": 0
+    },
+    {
+     "text": "Recover SR-03 (g1ainspection.py, Section 5) verbatim from 3.2-05 inline context. Mark gaps MISSING; separate amendments; don’t reconstruct. Update ledger. G1a-A HOLD, G1a-B BLOCKED, ghome sessions…",
+     "tools": 0
+    },
+    {
+     "text": "Recover SR-04 (g1aloader.py, Section 4) verbatim from 3.2-05 inline context. Mark gaps MISSING; separate amendments; don’t reconstruct. Update ledger. G1a-A HOLD, G1a-B BLOCKED, ghome sessions…",
+     "tools": 0
+    },
+    {
+     "text": "Recover SR-05 verbatim from available 3.2-05 inline context. Mark gaps MISSING; separate amendments; don’t reconstruct. Update ledger. G1a-A HOLD, G1a-B BLOCKED, ghome sessions protected. No tools or…",
+     "tools": 0
+    },
+    {
+     "text": "Recover SR-06 verbatim from available 3.2-05 inline context. Mark gaps MISSING; separate amendments; don’t reconstruct. Update ledger. G1a-A HOLD, G1a-B BLOCKED, ghome sessions protected. No tools or…",
+     "tools": 0
+    },
+    {
+     "text": "Recover SR-07 verbatim from available 3.2-05 inline context. Mark gaps MISSING; separate amendments; don’t reconstruct. Update ledger. G1a-A HOLD, G1a-B BLOCKED, ghome sessions protected. No tools or…",
+     "tools": 0
+    },
+    {
+     "text": "We drifted away from our original overarching plan. Circle back to our overarching plan.",
+     "tools": 0
+    }
+   ]
+  },
+  {
+   "name": "HavenModels",
+   "session": "ghome, HavenModels, 17 December",
+   "plan": null,
+   "prompts": [
+    {
+     "text": "Draft a Phase 5C.4 runbook for an isolated recovery exercise: confirm vault provenance and approvals, verify launcher startup, libraries and client compatibility, and measure recovery against 900s.…",
+     "tools": 0
+    },
+    {
+     "text": "Prepare a Phase 5C.4 approval packet with vault provenance evidence, required sign-offs, and a worksheet for recording both recovery scenarios against the 900s RTO. Do not execute; keep canary and…",
+     "tools": 0
+    },
+    {
+     "text": "Review the Phase 5C.4 approval packet against the staging record. Flag missing provenance or sign-offs and confirm the worksheet times R1 and R2 independently against the 900s RTO. Do not execute;…",
+     "tools": 0
+    },
+    {
+     "text": "Revise the Phase 5C.4 approval packet to v1.1: address P1–P7 without inventing evidence or sign-offs. For R1 and R2, record separate monotonic T0/end times; verify and extract after each T0, and…",
+     "tools": 0
+    },
+    {
+     "text": "Turn the v1.1 gaps into a pre-authorization checklist with owner roles, required evidence, and closure criteria. Track all seven sign-offs as pending and preserve independent 900s R1/R2 gates. Do not…",
+     "tools": 0
+    },
+    {
+     "text": "Draft a Phase 5C.4 evidence intake tracker for P1–P7 with owners, artifact references, and acceptance criteria. Keep S1–S7 pending, R1/R2 as separate 900s gates, and canary/rollout on HOLD. Do not…",
+     "tools": 0
+    },
+    {
+     "text": "Draft a Phase 5C.4 go/no-go review template linking P1–P7 evidence acceptance and S1–S7 (all pending) to explicit R1/R2 authorization. Retain separate 900s gates and canary/rollout HOLD. Do not…",
+     "tools": 0
+    },
+    {
+     "text": "Do the review yourself.",
+     "tools": 0
+    },
+    {
+     "text": "Draft a Phase 5C.4.1 plan mapping open P1–P7 blockers to fixes and offline checks. Preserve separate 900s R1/R2 gates, S1–S7 pending, R1/R2 NO-GO, and canary/rollout HOLD. Do not execute or invent…",
+     "tools": 0
+    },
+    {
+     "text": "Implement Phase 5C.4.1 fixes for P1–P7 and run offline checks only. Report actual results. Keep S1–S7 pending, R1/R2 NO-GO with separate 900s gates, and canary/rollout on HOLD. Do not launch engines…",
+     "tools": 42
+    },
+    {
+     "text": "Prepare the operational readiness review for S1–S7: map evidence and open decisions for the dependency baseline, storage allocation, and live exercise mechanisms. Keep R1/R2 NO-GO and canary/rollout…",
+     "tools": 0
+    },
+    {
+     "text": "Draft a decision packet for S1–S7 covering the dependency baseline, storage limits, and live mechanisms. Separate preparation from execution approvals. Keep R1/R2 NO-GO and canary/rollout HOLD; make…",
+     "tools": 0
+    },
+    {
+     "text": "Turn the decision packet into an S1–S7 sign-off checklist for D1–D3. List owners, evidence, and blockers; separate preparation from R1/R2 execution approvals. Keep R1/R2 NO-GO and canary/rollout…",
+     "tools": 0
+    },
+    {
+     "text": "Draft an S1–S7 review agenda for D1–D3: list each owner’s decision, evidence, and blockers. Request preparation decisions only; keep R1/R2 NO-GO and canary/rollout HOLD. No changes, launches, or…",
+     "tools": 0
+    },
+    {
+     "text": "Draft an S1–S7 meeting record template for D1–D3: capture each owner’s proposed decision, evidence, blockers, and follow-up. Preparation only; R1/R2 stay NO-GO and canary/rollout HOLD. No changes,…",
+     "tools": 0
+    },
+    {
+     "text": "What are we doing? Are we still focused on our overarching plan? Did we diverge or go down a rabbit hole?",
+     "tools": 0
+    }
+   ]
+  },
+  {
+   "name": "LOAD-01",
+   "session": "RedMachine, Play2Train, 16 December",
+   "plan": {
+    "title": "LOAD-01: reduce remaining empty-cache mip preparation on retained shared-image baseline",
+    "open": [
+     "Run matched gameplay comparisons and decide"
+    ]
+   },
+   "prompts": [
+    {
+     "text": "Implement bounded mip-tail staging on retained A to prevent upload-slot exhaustion while preserving fence ownership, resource limits and fidelity. Run the 64-burst stress test and verify the…",
+     "tools": 149
+    },
+    {
+     "text": "Investigate source-byte acquisition in the failed empty-cache A launch. Compare it with passing runs, add targeted timing if needed, and test whether it caused the 12th step. Preserve staging and the…",
+     "tools": 88
+    },
+    {
+     "text": "Isolate the port-corridor mip-demand drift at first visibility using retained traces and targeted diagnostics. Identify the earliest divergence before testing mapped-byte uploads. Keep the 11-step…",
+     "tools": 137
+    },
+    {
+     "text": "Prototype complete-frame mip downgrade decisions in isolation. Preserve immediate upgrades and sustained downgrades. Test all 30 timing positions with the unchanged 11-step gate and +1/+46 fidelity…",
+     "tools": 83
+    },
+    {
+     "text": "Investigate the sparse far-view consumer test and its callers. Determine whether immediate downgrade is a required contract or a stale expectation, and recommend a compatible fix without changing…",
+     "tools": 46
+    },
+    {
+     "text": "Apply the recommended test-only fix in HavenCity’s resource-streaming-test.cpp. Preserve all assertions and frame offsets, then run the relevant engine tests and report results. Leave production code…",
+     "tools": 20
+    },
+    {
+     "text": "Continue implementing the authorized task until every required outcome is complete. Continue the authorized implementation of: Implement bounded mip-tail staging on retained A to prevent upload-slot…",
+     "tools": 86,
+     "continuation": true
+    },
+    {
+     "text": "Investigate why the matched control was still refining textures at +11. Trace the raw evidence to the responsible code, add a regression test, and fix the cadence without relaxing fidelity or…",
+     "tools": 177
+    },
+    {
+     "text": "Investigate the remaining CPU deferral and 12.035 ms warning using the existing stress traces. Identify the bottleneck and propose a focused regression test. Keep the frozen A/B study closed and…",
+     "tools": 13
+    },
+    {
+     "text": "Implement and run the deterministic upload-pacer regression you designed. Cover the headroom boundary, next-frame recovery, and single-command warning versus aggregate CPU deferral. Keep production…",
+     "tools": 32
+    },
+    {
+     "text": "Inspect the two blocked LOAD-01 roadmap items and identify exactly what’s needed to unblock the frozen comparison. Don’t launch gameplay or benchmarks, modify sealed evidence, or change thresholds.",
+     "tools": 21
+    },
+    {
+     "text": "Draft a new corrected-baseline qualification protocol for uninstrumented cadence reliability. Preserve all existing controls and thresholds. Planning only: don’t run benchmarks, reopen sealed…",
+     "tools": 1
+    },
+    {
+     "text": "Review LOAD-01-CQ-01 for ambiguities, missing controls, and unenforceable acceptance criteria. Revise the draft without changing thresholds. Planning only: no registration, execution, sealed evidence…",
+     "tools": 0
+    },
+    {
+     "text": "Resolve P01–P07 using only approved, unsealed sources. Cite each binding, flag unresolved gaps, and revise LOAD-01-CQ-01 without changing thresholds. Planning only: no registration, execution, file…",
+     "tools": 63
+    },
+    {
+     "text": "Turn revision 0.3’s remaining P01–P07 gaps into an owner-by-owner evidence request checklist with exact artifacts, acceptance criteria and registration blockers. Stay planning-only; do not access…",
+     "tools": 0
+    },
+    {
+     "text": "Turn the nine owner requests into a fillable evidence intake matrix with provenance, approval, acceptance checks, cross-request dependencies and registration blockers. Stay planning-only; no sealed…",
+     "tools": 0
+    },
+    {
+     "text": "Turn the intake matrix into a deterministic registration-readiness decision procedure covering all nine requests, eleven blockers, dependency conflicts and execution hold points. Stay planning-only;…",
+     "tools": 0
+    },
+    {
+     "text": "Turn RD-01 into a synthetic decision test matrix covering all nine requests, eleven blockers, twelve dependencies, verdict precedence and execution hold points. Include expected outcomes. Stay…",
+     "tools": 0
+    },
+    {
+     "text": "Audit TM-01 against RD-01 for coverage gaps, ambiguous expected outcomes and conflicting rules. Produce a requirements-to-test traceability matrix and propose missing cases. Stay planning-only; no…",
+     "tools": 0
+    },
+    {
+     "text": "Draft RD-01 revision 1.1 resolving all 12 audit findings. Define deterministic verdict precedence and unique expected outcomes, and trace each change to affected TM-01 cases. Stay planning-only; no…",
+     "tools": 1
+    },
+    {
+     "text": "Draft TM-02 against RD-01 revision 1.1, covering all 219 existing and 82 proposed cases. Specify unique expected outputs, scoped conflict variants and requirements traceability. Planning only; no…",
+     "tools": 0
+    },
+    {
+     "text": "What are we doing? Are we still focused on our original overarching plan?",
+     "tools": 0
+    }
+   ]
+  }
+ ]
+}
