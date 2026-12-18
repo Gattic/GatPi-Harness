@@ -6,6 +6,7 @@ const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const { FileIntegrationStorage } = require("../../../src/file-integration-storage.js");
 const { EvidenceStore } = require("../../../src/evidence-binder.js");
+const { OPEN_OUTCOMES_SHOWN, driftNotice } = require("../../../src/plan-focus.js");
 
 const ROADMAP_VERSION = 3;
 const MUTATION_ENVELOPE_VERSION = 1;
@@ -14,6 +15,11 @@ const ROADMAP_LIFECYCLE_STATUSES = Object.freeze(["active", "closed", "shelved",
 const COMPLETE_STATUSES = new Set(["done", "verified"]);
 const FINAL_STATUSES = new Set(["done", "verified", "verified-unsubstantiated", "skipped", "archived"]);
 const NONACTIONABLE_STATUSES = new Set(["blocked", "paused", "shelved"]);
+// Work added after the plan's start may sit this many levels below the planned
+// item it serves: supporting work, then one helper.
+const MAX_ADDED_DEPTH = 2;
+const MAX_PARKED = 100;
+const PARKED_NOTE_CHARS = 300;
 const ROADMAP_ERROR_CODES = Object.freeze({
   STALE_ITEM: "ROADMAP_STALE_ITEM",
   INVALID_OPERATION: "ROADMAP_INVALID_OPERATION",
@@ -23,6 +29,7 @@ const ROADMAP_ERROR_CODES = Object.freeze({
   INVALID_EVIDENCE: "ROADMAP_INVALID_EVIDENCE",
   STALE_EVIDENCE: "ROADMAP_STALE_EVIDENCE",
   LIFECYCLE_CONFLICT: "ROADMAP_LIFECYCLE_CONFLICT",
+  DEPTH_EXCEEDED: "ROADMAP_DEPTH_EXCEEDED",
   PERSISTENCE_FAILED: "ROADMAP_PERSISTENCE_FAILED",
 });
 
@@ -139,6 +146,9 @@ function normalizeItem(input, index = 0, options = {}) {
     title,
     status,
     source: raw.source || "manual",
+    // The plan's start creates its outcomes and goals. Work added afterwards
+    // supports them and counts neither as an outcome nor as plan progress.
+    origin: raw.origin === "added" ? "added" : "planned",
     sourceArtifactId: raw.sourceArtifactId || raw.artifactId || undefined,
     sourceStepId: raw.sourceStepId || undefined,
     artifactIds: Array.isArray(raw.artifactIds)
@@ -194,8 +204,24 @@ function normalizeRoadmap(input, options = {}) {
     adoptedFrom: input.adoptedFrom?.roadmapId ? { sessionId: cleanText(input.adoptedFrom.sessionId) || null, roadmapId: cleanText(input.adoptedFrom.roadmapId), adoptedAt: input.adoptedFrom.adoptedAt || undefined } : undefined,
     items,
   };
+  if (!roadmapPath.length) {
+    // Plan anchor: only the root names its plan file, holds parked notes and
+    // counts the operator's prompts since a planned item was last settled.
+    state.planPath = cleanText(input.planPath) || undefined;
+    state.parked = Array.isArray(input.parked)
+      ? input.parked.flatMap((entry) => {
+        const text = cleanText(entry?.text).slice(0, PARKED_NOTE_CHARS);
+        return text ? [{ text, outcome: cleanText(entry.outcome) || undefined, at: entry.at || nowIso() }] : [];
+      }).slice(-MAX_PARKED)
+      : [];
+    state.promptsSincePlannedMove = Math.max(0, Math.floor(Number(input.promptsSincePlannedMove) || 0));
+  }
   ensureActiveItem(state);
   return state;
+}
+
+function withOrigin(item, origin) {
+  return typeof item === "string" ? { title: item, origin } : { ...item, origin };
 }
 
 function createRoadmap(title, items = [], options = {}) {
@@ -205,9 +231,10 @@ function createRoadmap(title, items = [], options = {}) {
     scope: options.scope || "project",
     source: options.source || "manual",
     sourceArtifactId: options.sourceArtifactId,
+    planPath: options.planPath,
     createdAt: nowIso(),
     updatedAt: nowIso(),
-    items,
+    items: options.origin === "added" ? items.map((item) => withOrigin(item, "added")) : items,
   }, { path: options.path || [], regenerateIds: options.regenerateIds });
   ensureActiveItem(state);
   return state;
@@ -230,13 +257,15 @@ function normalizeMilestones(milestones = []) {
 
 function createPlanRoadmap(title, milestones = [], options = {}) {
   const source = options.source || "manual-plan";
+  const origin = options.origin === "added" ? "added" : "planned";
   const items = normalizeMilestones(milestones).map((milestone) => ({
     title: milestone.title,
     source,
+    origin,
     subtasks: [{
       title: `${milestone.title} goals`,
       source,
-      items: milestone.goals.map((goal) => ({ title: goal, source })),
+      items: milestone.goals.map((goal) => ({ title: goal, source, origin })),
     }],
   }));
   return createRoadmap(title, items, { ...options, source });
@@ -555,11 +584,23 @@ function addItem(state, title, options = {}) {
     : options.activeRoadmap && context.activePath.length ? { roadmap: context.roadmap, path: context.roadmapPath } : options.activeRoadmap ? null : { roadmap: next, path: [] };
   if (!target) throw roadmapError(options.roadmapId ? ROADMAP_ERROR_CODES.MISSING_PARENT : ROADMAP_ERROR_CODES.PARENT_REQUIRED, options.roadmapId ? `Roadmap parent not found: ${options.roadmapId}` : "No actionable roadmap scope is active; select a roadmap explicitly or resume it before adding work.");
   if (target.roadmap.lifecycle?.status !== "active") throw roadmapError(ROADMAP_ERROR_CODES.LIFECYCLE_CONFLICT, "Cannot add work to a closed, shelved, or archived roadmap; resume it first.");
-  const item = normalizeItem({ ...options, id: options.id || nextItemId(target.roadmap.items, target.path), title, status: options.status || "pending" }, target.roadmap.items.length, { path: target.path });
+  const scopeNote = scopeChangeNote(options);
+  // A root without items has no plan yet, so its first items are the plan.
+  const planned = Boolean(scopeNote) || (target.roadmap === next && (next.items.length === 0 || options.emptyRoot === true));
+  const item = normalizeItem({ ...options, id: options.id || nextItemId(target.roadmap.items, target.path), title, status: options.status || "pending", origin: planned ? "planned" : "added", notes: scopeNote ? [scopeNote] : undefined }, target.roadmap.items.length, { path: target.path });
   for (const evidenceId of options.evidenceIds || (options.evidenceId ? [options.evidenceId] : [])) addEvidenceBinding(item, evidenceId, { ...options, provenance: options.provenance || "manual" });
   target.roadmap.items.push(item);
   if (!target.roadmap.activeItemId) ensureActiveItem(target.roadmap);
   return stamp(next, target.roadmap);
+}
+
+// An explicit scope change makes new work part of the plan. It is the user's
+// decision, so the note must quote the instruction that made it.
+function scopeChangeNote(options = {}) {
+  if (options.scopeChange !== true) return null;
+  const note = cleanText(options.note);
+  if (!note) throw roadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "scopeChange requires a note that quotes the user's instruction to change the plan.");
+  return `Scope change: ${note}`;
 }
 
 function addItems(state, titles, options = {}) {
@@ -567,8 +608,10 @@ function addItems(state, titles, options = {}) {
     .map((entry) => cleanText(typeof entry === "string" ? entry : entry?.title))
     .filter(Boolean);
   if (!list.length) throw roadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "Adding roadmap items requires at least one title.");
+  // One call's titles share an origin: the first item of an empty root must not demote the rest.
+  const emptyRoot = !normalizeRoadmap(state)?.items.length;
   let next = state;
-  for (const title of list) next = addItem(next, title, options);
+  for (const title of list) next = addItem(next, title, emptyRoot ? { ...options, emptyRoot: true } : options);
   return next;
 }
 
@@ -586,6 +629,12 @@ function addSubtaskRoadmap(state, title, items = [], options = {}) {
   }
   if (!parent) throw roadmapError(ROADMAP_ERROR_CODES.PARENT_REQUIRED, "No actionable roadmap item is available to own this subtask roadmap; provide parentId after resuming or selecting valid scope.");
   if (parent.roadmap.lifecycle?.status !== "active" || !isItemActionable(parent.item)) throw roadmapError(ROADMAP_ERROR_CODES.PARENT_REQUIRED, `Roadmap parent is not actionable: ${options.parentId || parent.item.id}`);
+  const scopeNote = scopeChangeNote(options);
+  if (!scopeNote && options.force !== true) {
+    // Milestones nest two levels at once: the milestone, then its goals.
+    const depth = addedDepth(parent) + (options.milestones ? 2 : 1);
+    if (depth > MAX_ADDED_DEPTH) throw roadmapError(ROADMAP_ERROR_CODES.DEPTH_EXCEEDED, `Supporting work goes one level below the planned item it serves and a helper one level below that; this would be level ${depth} below ${plannedAncestorLabel(parent)}. Park it with action=park or ask the user. force=true is the user's explicit override.`);
+  }
   if (parent.item.status !== "active") activateLocation(parent);
   const subtaskPath = [...parent.path, parent.item.subtasks.length + 1];
   const subtaskOptions = {
@@ -594,12 +643,26 @@ function addSubtaskRoadmap(state, title, items = [], options = {}) {
     scope: next.scope,
     path: subtaskPath,
     regenerateIds: true,
+    origin: scopeNote ? "planned" : "added",
   };
   const subtask = options.milestones
     ? createPlanRoadmap(title, options.milestones, subtaskOptions)
     : createRoadmap(title, items, subtaskOptions);
   parent.item.subtasks.push(subtask);
+  if (scopeNote) parent.item.notes = [...(parent.item.notes || []), scopeNote].slice(-20);
   return stamp(next, subtask);
+}
+
+/** How many levels of added work end at this item: 0 for a planned item. */
+function addedDepth(location) {
+  const chain = [location.item, ...location.ancestors.map((ancestor) => ancestor.item).reverse()];
+  const planned = chain.findIndex((item) => item.origin !== "added");
+  return planned < 0 ? chain.length : planned;
+}
+function plannedAncestorLabel(location) {
+  const chain = [location, ...[...location.ancestors].reverse()];
+  const planned = chain.find((entry) => entry.item.origin !== "added");
+  return planned ? `planned item ${planned.path.join(".")}` : "the plan";
 }
 
 function startRoadmap(state, title, items = [], options = {}) {
@@ -608,6 +671,11 @@ function startRoadmap(state, title, items = [], options = {}) {
     const requested = options.milestones ? normalizeMilestones(options.milestones) : items.map((item) => cleanText(typeof item === "string" ? item : item.title));
     const existing = options.milestones ? current.items.map((item) => ({ title: item.title, goals: (item.subtasks[0]?.items || []).map((goal) => goal.title) })) : current.items.map((item) => item.title);
     if (requested.length && JSON.stringify(requested) !== JSON.stringify(existing)) throw roadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "Continuation cannot redefine existing scope; update explicit items or use an authorized replacement.");
+    const planPath = cleanText(options.planPath);
+    if (planPath && !current.planPath) {
+      current.planPath = planPath;
+      return stamp(current);
+    }
     return current;
   }
   if (options.replace || !current || current.items.length === 0 || current.lifecycle?.status !== "active" || isRoadmapSettledNormalized(current)) {
@@ -693,12 +761,13 @@ function applyItemStatus(location, ref, requestedStatus, options = {}) {
   if (options.note) item.notes = [...(item.notes || []), String(options.note)].slice(-20);
   if (options.artifactId) item.artifactIds = [...new Set([...(item.artifactIds || []), String(options.artifactId)])];
   item.transitions = [...(item.transitions || []), normalizeTransition({ from, to: status, provenance: status === "verified-unsubstantiated" ? "override" : options.provenance || (options.evidenceId ? "work-backed" : "manual"), evidenceBound: hasCurrentEvidence(item) })].slice(-20);
+  const plannedSettled = item.origin !== "added" && FINAL_STATUSES.has(status) && !FINAL_STATUSES.has(from);
   if (status === "active") activateLocation(location);
   else if (location.roadmap.activeItemId === item.id || FINAL_STATUSES.has(status) || NONACTIONABLE_STATUSES.has(status)) {
     if (location.roadmap.activeItemId === item.id) location.roadmap.activeItemId = undefined;
-    return { status, refresh: true };
+    return { status, refresh: true, plannedSettled };
   }
-  return { status, refresh: false };
+  return { status, refresh: false, plannedSettled };
 }
 
 function setStatus(state, ref, requestedStatus, options = {}) {
@@ -737,6 +806,7 @@ function setStatusMany(state, refs, requestedStatus, options = {}) {
     const applied = applyItemStatus(entry.location, entry.ref, requestedStatus, { ...options, validateEvidenceId });
     touched.add(entry.location.roadmap);
     if (applied.refresh) refresh = true;
+    if (applied.plannedSettled) next.promptsSincePlannedMove = 0;
   }
   if (refresh && options.autoAdvance !== false) refreshActiveHierarchy(next);
   for (const roadmap of touched) stamp(next, roadmap);
@@ -784,6 +854,9 @@ function setRoadmapLifecycle(state, status, options = {}) {
   return stamp(next, roadmap);
 }
 
+function hasBlockedWork(item) {
+  return item.status === "blocked" || item.subtasks.some((subtask) => flattenItems(subtask).some((row) => row.item.status === "blocked"));
+}
 function progressForNormalized(roadmap) {
   const flattened = flattenItems(roadmap);
   const context = activeContext(roadmap);
@@ -801,20 +874,25 @@ function progressForNormalized(roadmap) {
     else if (transition.provenance === "migration") provenance.migration++;
     else provenance.manual++;
   }
-  // Root items are the stable required-outcome denominator. Temporary helper
-  // descendants affect workflow counts, not the number of product outcomes.
+  // The plan's root items are the stable required-outcome denominator. Root
+  // items added later and helper descendants affect workflow counts, not the
+  // number of product outcomes.
+  const planned = roadmap.items.filter((item) => item.origin !== "added");
   const outcomes = {
-    total: roadmap.items.length,
-    complete: roadmap.items.filter((item) => COMPLETE_STATUSES.has(item.status)).length,
-    verified: roadmap.items.filter((item) => item.status === "verified" && hasCurrentEvidence(item)).length,
+    total: planned.length,
+    complete: planned.filter((item) => COMPLETE_STATUSES.has(item.status)).length,
+    verified: planned.filter((item) => item.status === "verified" && hasCurrentEvidence(item)).length,
     // A root outcome is substantiated once its current evidence binding still
     // validates; `done` records implementation progress, so the verification
     // gate must not require a redundant `verified` label on top of that proof.
-    substantiated: roadmap.items.filter((item) => COMPLETE_STATUSES.has(item.status) && hasCurrentEvidence(item)).length,
-    blocked: roadmap.items.filter((item) => item.status === "blocked" || item.subtasks.some((subtask) => flattenItems(subtask).some((row) => row.item.status === "blocked"))).length,
+    substantiated: planned.filter((item) => COMPLETE_STATUSES.has(item.status) && hasCurrentEvidence(item)).length,
+    blocked: planned.filter(hasBlockedWork).length,
   };
+  const plannedRows = flattened.filter(({ item }) => item.origin !== "added");
   return {
     outcomes,
+    planned: { total: plannedRows.length, complete: plannedRows.filter(({ item }) => COMPLETE_STATUSES.has(item.status)).length },
+    added: flattened.length - plannedRows.length,
     total: flattened.length,
     complete: flattened.filter(({ item }) => COMPLETE_STATUSES.has(item.status)).length,
     verified: flattened.filter(({ item }) => item.status === "verified" && hasCurrentEvidence(item)).length,
@@ -838,7 +916,7 @@ function progressForNormalized(roadmap) {
 }
 function getProgress(state) {
   const normalized = normalizeRoadmap(state);
-  if (!normalized) return { outcomes: { total: 0, complete: 0, verified: 0, blocked: 0 }, total: 0, complete: 0, verified: 0, unsupportedVerification: 0, evidenceBindings: 0, blocked: 0, paused: 0, shelved: 0, skipped: 0, active: null, activePath: [], activeRoadmap: null, pending: 0, unresolved: 0, actionable: 0, nonActionable: 0, maxDepth: 0, lifecycle: "none", transitionProvenance: {} };
+  if (!normalized) return { outcomes: { total: 0, complete: 0, verified: 0, blocked: 0 }, planned: { total: 0, complete: 0 }, added: 0, total: 0, complete: 0, verified: 0, unsupportedVerification: 0, evidenceBindings: 0, blocked: 0, paused: 0, shelved: 0, skipped: 0, active: null, activePath: [], activeRoadmap: null, pending: 0, unresolved: 0, actionable: 0, nonActionable: 0, maxDepth: 0, lifecycle: "none", transitionProvenance: {} };
   return progressForNormalized(normalized);
 }
 
@@ -850,7 +928,7 @@ function isRoadmapComplete(state) {
 }
 
 function isUserMessageInput(event = {}) {
-  return event?.source === "interactive" || event?.source === "rpc";
+  return event?.source === "interactive" || event?.source === "rpc" || event?.operator === true;
 }
 
 function roadmapInputDisposition(state, event = {}) {
@@ -868,20 +946,114 @@ function shouldClearCompletedRoadmapOnInput(state, event = {}) {
 
 // Display-only snapshot for local and remote viewers. Keep the nested detail
 // bounded independently of persisted state and disclose omitted entries.
-function roadmapSnapshot(state) {
+function roadmapSnapshot(state, signals = {}) {
   const normalized = normalizeRoadmap(state);
   if (!normalized) return null;
   const progress = progressForNormalized(normalized);
   return {
     title: normalized.title,
     lifecycle: progress.lifecycle,
-    complete: progress.complete,
-    total: progress.total,
+    // Progress is the plan's own items; work added along the way is not counted.
+    complete: progress.planned.complete,
+    total: progress.planned.total,
     blocked: progress.blocked,
+    focus: roadmapFocus(normalized, signals),
     milestones: normalized.items.map((item) => ({ title: item.title, status: item.status })),
     activePath: progress.activePath.map(({ item, path }) => ({ title: item.title, status: item.status, path: path.join(".") })),
     viewer: roadmapViewerSnapshot(normalized, progress),
   };
+}
+
+function isOpenOutcome(item) {
+  return item.origin !== "added" && !FINAL_STATUSES.has(item.status);
+}
+
+// What the session is for, in one bounded object: the open planned outcomes,
+// where work is now, and whether the session has left them. `signals` carries
+// the session-scoped paperwork run, which is not roadmap state.
+function roadmapFocus(state, signals = {}) {
+  const root = normalizeRoadmap(state);
+  if (!root) return null;
+  const progress = progressForNormalized(root);
+  const open = root.items.flatMap((item, index) => {
+    if (!isOpenOutcome(item)) return [];
+    const blocked = hasBlockedWork(item) ? [item, ...item.subtasks.flatMap((subtask) => flattenItems(subtask).map((row) => row.item))].find((entry) => entry.status === "blocked") : null;
+    const reason = blocked ? cleanText(blocked.notes?.at(-1) || (blocked === item ? "" : blocked.title)).slice(0, 80) : "";
+    return [{ path: String(index + 1), title: cleanText(item.title).slice(0, 120), status: blocked ? "blocked" : item.status, ...(reason ? { blocker: reason } : {}) }];
+  });
+  const live = root.lifecycle?.status === "active";
+  const activeRoot = progress.activePath[0]?.path.join(".");
+  // The way back is the outcome already in hand, else the first that is not blocked.
+  const next = open.find((outcome) => outcome.path === activeRoot && outcome.status !== "blocked") || open.find((outcome) => outcome.status !== "blocked") || open[0] || null;
+  const promptsSincePlannedMove = live && open.length ? root.promptsSincePlannedMove : 0;
+  const paperworkRun = Math.max(0, Math.floor(Number(signals.paperworkRun) || 0));
+  return {
+    title: root.title,
+    ...(root.planPath ? { planPath: root.planPath } : {}),
+    lifecycle: progress.lifecycle,
+    outcomes: { complete: progress.outcomes.complete, total: progress.outcomes.total, blocked: progress.outcomes.blocked },
+    open: open.slice(0, OPEN_OUTCOMES_SHOWN),
+    openTotal: open.length,
+    next: next ? { path: next.path, title: next.title } : null,
+    active: progress.activePath.slice(-4).map(({ item }) => cleanText(item.title).slice(0, 120)),
+    parked: root.parked.length,
+    promptsSincePlannedMove,
+    paperworkRun,
+    drift: driftNotice({ promptsSincePlannedMove, paperworkRun, open: open.map((outcome) => outcome.title) }),
+  };
+}
+
+// The clock behind the first drift signal: one operator prompt against a plan
+// that still has an open outcome. Returns the same state when it does not run.
+function countPlanPrompt(state) {
+  const next = normalizeRoadmap(state);
+  if (!next || next.lifecycle?.status !== "active" || !next.items.some(isOpenOutcome)) return state;
+  next.promptsSincePlannedMove += 1;
+  return next;
+}
+
+// A one-line note about something off the plan: kept beside the plan, outside
+// its items and totals, and reported when the plan is shown or closed.
+function parkNote(state, text, options = {}) {
+  const next = normalizeRoadmap(state);
+  if (!next) throw roadmapError(ROADMAP_ERROR_CODES.MISSING_PARENT, "No roadmap active. Start the plan's root roadmap before parking a note.");
+  const note = cleanText(text);
+  if (!note) throw roadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "Parking requires a one-line note: what, where, and why it may matter.");
+  if (note.length > PARKED_NOTE_CHARS) throw roadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, `A parked note is one line of at most ${PARKED_NOTE_CHARS} characters.`);
+  if (next.parked.length >= MAX_PARKED) throw roadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, `The parked list is full (${MAX_PARKED}). Report it to the user before parking more.`);
+  let outcome;
+  if (options.itemId) {
+    const location = locateItem(next, options.itemId);
+    if (!location) throw roadmapError(ROADMAP_ERROR_CODES.STALE_ITEM, `Roadmap item is stale or missing: ${options.itemId}`);
+    outcome = String(location.path[0]);
+  } else outcome = progressForNormalized(next).activePath[0]?.path.join(".");
+  next.parked.push({ text: note, outcome, at: nowIso() });
+  return stamp(next);
+}
+function parkedLines(roadmap, limit = MAX_PARKED) {
+  const parked = roadmap?.parked || [];
+  const lines = parked.slice(-limit).map((entry) => `- ${entry.outcome ? `[${entry.outcome}] ` : ""}${entry.text}`);
+  return parked.length > limit ? [`… ${parked.length - limit} earlier parked note(s)`, ...lines] : lines;
+}
+
+// Makes added work part of the plan. Only the user changes the plan's scope.
+function promoteItems(state, refs, options = {}) {
+  const scopeNote = scopeChangeNote(options);
+  if (!scopeNote) throw roadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "Promoting added work into the plan requires scopeChange=true and a note that quotes the user's instruction.");
+  const next = normalizeRoadmap(state);
+  const targets = [...new Set((Array.isArray(refs) ? refs : [refs]).map((ref) => cleanText(ref)).filter(Boolean))];
+  if (!targets.length) throw roadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "Promoting requires at least one item reference.");
+  const locations = targets.map((ref) => {
+    const location = locateItem(next, ref);
+    if (!location) throw roadmapError(ROADMAP_ERROR_CODES.STALE_ITEM, `Roadmap item is stale or missing: ${ref}`);
+    return location;
+  });
+  for (const location of locations) {
+    location.item.origin = "planned";
+    location.item.notes = [...(location.item.notes || []), scopeNote].slice(-20);
+    stamp(next, location.roadmap);
+  }
+  return next;
 }
 
 function roadmapViewerSnapshot(normalized, progress) {
@@ -915,6 +1087,7 @@ function summaryLine(state) {
   if (!normalized) return "No roadmap active";
   const progress = progressForNormalized(normalized);
   const parts = [`🧭 ${normalized.title}`, `outcomes ${progress.outcomes.complete}/${progress.outcomes.total}`, `workflow ${progress.complete}/${progress.total} done`];
+  if (progress.added) parts.push(`${progress.added} added`);
   if (progress.outcomes.blocked) parts.push(`${progress.outcomes.blocked} blocked outcomes`);
   if (progress.lifecycle !== "active") parts.push(`lifecycle: ${progress.lifecycle}`);
   if (progress.blocked) parts.push(`${progress.blocked} blocked`);
@@ -930,6 +1103,7 @@ function itemLine(item, label, options = {}) {
   const indent = "  ".repeat(options.depth || 0);
   const prefix = options.includeIds === false ? GLYPHS[item.status] || "☐" : `${GLYPHS[item.status] || "☐"} #${label}`;
   const links = [];
+  if (item.origin === "added") links.push("added");
   if (item.sourceArtifactId) links.push(`src:${item.sourceArtifactId}`);
   if (item.artifactIds?.length) links.push(`art:${item.artifactIds.length}`);
   if (item.evidenceIds?.length) links.push(`ev:${item.evidenceIds.length}`);
@@ -963,6 +1137,8 @@ function formatWidgetLines(state, options = {}) {
   const rawMaxItems = Number(options.maxItems || 6);
   const maxItems = Number.isFinite(rawMaxItems) ? Math.max(1, rawMaxItems) : 6;
   const lines = [summaryLine(normalized)];
+  const drift = roadmapFocus(normalized, options).drift;
+  if (drift) lines.push(`⚠ ${drift}`);
   const entries = roadmapDisplayEntries(normalized);
   const activePath = progressForNormalized(normalized).activePath.at(-1)?.path;
   const activeIndex = activePath ? entries.findIndex((entry) => entry.type === "item" && samePath(entry.path, activePath)) : -1;
@@ -995,7 +1171,7 @@ function roadmapPage(state, options = {}) {
     entries = entries.filter((entry) => pathStartsWith(entry.path, focusPath));
   }
   const page = entries.slice(offset, offset + limit);
-  const lines = [summaryLine(normalized), `ID: ${normalized.id}`, `Source: ${normalized.source}${normalized.sourceArtifactId ? ` (${normalized.sourceArtifactId})` : ""}`, `Page: ${offset + 1}-${offset + page.length} of ${entries.length}${focusPath ? ` · focus ${focusPath.join(".")}` : ""}`, ""];
+  const lines = [summaryLine(normalized), `ID: ${normalized.id}`, `Source: ${normalized.source}${normalized.sourceArtifactId ? ` (${normalized.sourceArtifactId})` : ""}${normalized.planPath ? ` · plan ${normalized.planPath}` : ""}`, `Page: ${offset + 1}-${offset + page.length} of ${entries.length}${focusPath ? ` · focus ${focusPath.join(".")}` : ""}`, ""];
   for (const entry of page) {
     lines.push(entry.line);
     if (entry.type === "item" && entry.item.notes?.length) {
@@ -1006,6 +1182,7 @@ function roadmapPage(state, options = {}) {
   if (!page.length) lines.push("(no entries on this page)");
   const hasMore = offset + page.length < entries.length;
   if (hasMore) lines.push(`… ${entries.length - (offset + page.length)} later entries; request offset ${offset + page.length}`);
+  if (!focusPath && !hasMore && normalized.parked.length) lines.push("", `Parked (${normalized.parked.length}, outside the plan's totals):`, ...parkedLines(normalized));
   const rawMaxChars = Number(options.maxChars ?? 12000);
   const maxChars = Math.min(20000, Math.max(500, Number.isFinite(rawMaxChars) ? Math.floor(rawMaxChars) : 12000));
   let text = lines.join("\n");
@@ -1132,6 +1309,7 @@ function publicChangedItem(row) {
     path: row.path.join("."),
     title: cleanText(row.item.title).slice(0, 120),
     status: row.item.status,
+    ...(row.item.origin === "added" ? { origin: "added" } : {}),
     evidenceBindings: currentEvidenceBindings(row.item).length,
   };
 }
@@ -1144,19 +1322,22 @@ function roadmapMutationText(envelope) {
   const lines = [`roadmap ${envelope.operation}: ${target}`];
   const ids = Array.isArray(delta.appliedIds) && delta.appliedIds.length ? ` · ids ${delta.appliedIds.join(", ")}` : "";
   lines.push(`delta: ${delta.changedCount || 0} changed, ${delta.removedCount || 0} removed${ids}`);
-  for (const item of delta.changed || []) lines.push(`- ${item.path} ${item.status}${item.title ? ` ${item.title}` : ""}${item.evidenceBindings ? ` evidence=${item.evidenceBindings}` : ""}`);
+  for (const item of delta.changed || []) lines.push(`- ${item.path} ${item.status}${item.origin === "added" ? " [added]" : ""}${item.title ? ` ${item.title}` : ""}${item.evidenceBindings ? ` evidence=${item.evidenceBindings}` : ""}`);
   if (delta.changedRoadmap) lines.push(`roadmap ${delta.changedRoadmap.id} nested=${Boolean(delta.changedRoadmap.nested)}${delta.changedRoadmap.parentItemId ? ` parent=${delta.changedRoadmap.parentItemId}` : ""}`);
   const extras = [];
   if (progress.blocked) extras.push(`blocked ${progress.blocked}`);
   if (progress.nonActionable) extras.push(`non-actionable ${progress.nonActionable}`);
   if (progress.unsupportedVerification) extras.push(`unsubstantiated ${progress.unsupportedVerification}`);
   if (progress.evidenceBindings) extras.push(`evidence ${progress.evidenceBindings}`);
+  if (progress.added) extras.push(`added ${progress.added} (outside outcomes)`);
   lines.push(`progress: ${progress.complete ?? 0}/${progress.total ?? 0} complete · outcomes ${outcomes.complete ?? 0}/${outcomes.total ?? 0} · unresolved ${progress.unresolved ?? 0} · actionable ${progress.actionable ?? 0}${extras.length ? ` · ${extras.join(" · ")}` : ""}`);
   if (Array.isArray(envelope.activePath) && envelope.activePath.length) lines.push(`active: ${envelope.activePath.map((entry) => `${entry.path} ${entry.status}${entry.title ? ` ${entry.title}` : ""}`).join(" > ")}`);
+  if (envelope.parked?.count) lines.push(`parked: ${envelope.parked.count}`, ...(envelope.parked.lines || []));
   if (envelope.hint) lines.push(`hint: ${envelope.hint}`);
   return lines.join("\n");
 }
 
+const PARKED_REPORT_OPERATIONS = new Set(["park", "close", "shelve", "archive", "clear"]);
 function roadmapMutationEnvelope(previous, next, operation = "update", options = {}) {
   const before = normalizeRoadmap(previous);
   const after = normalizeRoadmap(next);
@@ -1191,7 +1372,10 @@ function roadmapMutationEnvelope(previous, next, operation = "update", options =
       blocked: progress.blocked,
       unsupportedVerification: progress.unsupportedVerification,
       evidenceBindings: progress.evidenceBindings,
+      added: progress.added,
     },
+    // Parked notes are reported when one is added and when the plan is put away.
+    parked: { count: (after || before)?.parked?.length || 0, lines: PARKED_REPORT_OPERATIONS.has(operation) ? parkedLines(after || before, 10) : [] },
     activePath: (progress.activePath || []).slice(-8).map((entry) => ({ id: entry.item.id, path: entry.path.join("."), title: cleanText(entry.item.title).slice(0, 100), status: entry.item.status })),
     fullState: false,
     hint: "Use action=show with focusId/offset/limit for bounded detail.",
@@ -1206,6 +1390,7 @@ function roadmapMutationEnvelope(previous, next, operation = "update", options =
   if (text.length > maxChars) {
     envelope.delta.changed = [];
     envelope.activePath = envelope.activePath.slice(-3);
+    envelope.parked.lines = [];
     text = roadmapMutationText(envelope);
   }
   if (text.length > maxChars) text = `${text.slice(0, Math.max(0, maxChars - 80)).replace(/\n[^\n]*$/, "")}\n… output truncated at ${maxChars} characters; use action=show for detail`;
@@ -1218,8 +1403,11 @@ function finalReportSummary(state) {
     schemaVersion: 1,
     roadmapId: normalized?.id || null,
     lifecycle: normalized?.lifecycle?.status || "none",
+    planPath: normalized?.planPath || null,
     outcomes: progress.outcomes,
+    parked: (normalized?.parked || []).map((entry) => ({ text: entry.text, outcome: entry.outcome || null })),
     counts: {
+      added: progress.added,
       total: progress.total,
       complete: progress.complete,
       substantiatedVerified: progress.verified,
@@ -1271,6 +1459,10 @@ module.exports = {
   addItems,
   addSubtaskRoadmap,
   startRoadmap,
+  parkNote,
+  promoteItems,
+  countPlanPrompt,
+  roadmapFocus,
   setActive,
   setStatus,
   setStatusMany,

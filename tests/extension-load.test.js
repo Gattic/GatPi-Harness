@@ -594,7 +594,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.equal(fs.readFileSync(statePath, "utf8"), savedState, "headless per-turn context does not mutate previous session state");
         await roadmapTool.execute("block", { action: "set_status", itemId: "1.1.1", status: "blocked", note: "External dependency" }, undefined, undefined, ctx);
         const blockedPrompt = await roadmapPrompt(ctx);
-        assert.match(blockedPrompt, /active: none/);
+        assert.match(blockedPrompt, /Open: External phase \(blocked: External dependency\)\nNow:  nothing active/, "the focus names the blocked outcome and that nothing is actionable");
         assert.match(blockedPrompt, /parentId|close.*shelve/, "blocked-only state must not suggest an automatic nesting parent");
         await roadmapTool.execute("shelve", { action: "shelve" }, undefined, undefined, ctx);
         const shelvedPrompt = await roadmapPrompt(ctx);
@@ -614,6 +614,28 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.match(largePrompt, /Item 500/, "bounded context retains the active scope rather than only the first page");
         await roadmapTool.execute("clear", { action: "clear" }, undefined, undefined, ctx);
         assert.match(await roadmapPrompt(ctx), /No roadmap active/, "cleared state is not reinjected from cache");
+
+        // Plan anchor through the tool: plan path, focus block, parking, depth bound and explicit scope changes.
+        assert.match(await roadmapPrompt(ctx), /no plan anchor.*\n.*names a plan file or one phase of a plan, start the root from the whole plan with planPath/, "without an anchor the agent is told to create it from the whole plan");
+        await roadmapTool.execute("anchor", { action: "start", title: "Anchored plan", planPath: "PLAN-11-plan-focus.md", milestones: [{ title: "Outcome A", goals: ["Goal A1"] }, { title: "Outcome B", goals: ["Goal B1"] }] }, undefined, undefined, ctx);
+        assert.match(await roadmapPrompt(ctx), /Plan focus[^\n]*\nPlan: Anchored plan \(PLAN-11-plan-focus\.md\) · outcomes 0\/2\nOpen: Outcome A; Outcome B\nNow:  Outcome A › Goal A1\n/, "the per-turn context names the plan, its open outcomes and where work is");
+        const parkedResult = await roadmapTool.execute("park", { action: "park", title: "Flaky unrelated test in tests/x; may hide a race", itemId: "2.1.1" }, undefined, undefined, ctx);
+        assert.match(parkedResult.content[0].text, /parked: 1\n- \[2\] Flaky unrelated test in tests\/x; may hide a race/);
+        assert.equal(parkedResult.details.progress.total, 4, "a parked note is not a roadmap item");
+        assert.match(await roadmapPrompt(ctx), /\nParked: 1\n/);
+        const supporting = await roadmapTool.execute("supporting", { action: "add_subtask", title: "Supporting", items: ["Support step"], parentId: "1.1.1" }, undefined, undefined, ctx);
+        assert.match(supporting.content[0].text, /\[added\] Support step/);
+        assert.equal(supporting.details.progress.outcomes.total, 2);
+        await roadmapTool.execute("helper", { action: "add_subtask", title: "Helper", items: ["Helper step"] }, undefined, undefined, ctx);
+        const tooDeep = await roadmapTool.execute("too-deep", { action: "add_subtask", title: "Third level", items: ["Deeper"] }, undefined, undefined, ctx);
+        assert.equal(tooDeep.details.error.code, "ROADMAP_DEPTH_EXCEEDED");
+        assert.match(tooDeep.content[0].text, /Park it with action=park or ask the user/);
+        const unquoted = await roadmapTool.execute("unquoted", { action: "add", title: "Outcome C", roadmapId: "", scopeChange: true }, undefined, undefined, ctx);
+        assert.equal(unquoted.details.error.code, "ROADMAP_INVALID_OPERATION", "a scope change without the user's quoted instruction is refused");
+        const promotedResult = await roadmapTool.execute("promote", { action: "promote", itemId: "1.1.1.1.1", scopeChange: true, note: "make the support step part of the plan" }, undefined, undefined, ctx);
+        assert.equal(promotedResult.details.ok, true);
+        assert.doesNotMatch(promotedResult.content[0].text, /1\.1\.1\.1\.1 \S+ \[added\]/, "a promoted item is planned");
+        await roadmapTool.execute("clear-anchor", { action: "clear" }, undefined, undefined, ctx);
 
         // Concurrent sessions in one directory own independent roadmaps and can
         // explicitly adopt earlier work instead of overwriting it.

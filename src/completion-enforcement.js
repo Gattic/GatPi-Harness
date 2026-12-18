@@ -245,9 +245,14 @@ function decideContinuation({
   return settle("no-stop-signal");
 }
 
-function buildContinuationPrompt(objective) {
+// `plan` names the plan anchor and its next open outcome ({ plan, outcome }).
+// With one, the continuation goes back to the plan; the operator's latest
+// instruction is kept beside it because it may narrow what to do next.
+function buildContinuationPrompt(objective, plan) {
   const scope = typeof objective === "string" ? objective.trim().slice(0, 400) : "";
-  const target = scope ? `Continue the authorized implementation of: ${scope}` : "Continue the authorized implementation.";
+  const target = plan?.plan && plan?.outcome
+    ? `Continue the plan ${plan.plan} with its next open outcome: ${plan.outcome}.${scope ? ` The latest instruction was: ${scope}` : ""}`
+    : scope ? `Continue the authorized implementation of: ${scope}` : "Continue the authorized implementation.";
   return [
     "Continue implementing the authorized task until every required outcome is complete.",
     target,

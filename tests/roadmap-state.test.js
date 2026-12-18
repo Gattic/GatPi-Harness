@@ -6,7 +6,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const {
   addItem,
+  addItems,
   addSubtaskRoadmap,
+  countPlanPrompt,
   createPlanRoadmap,
   createRoadmap,
   findItem,
@@ -19,7 +21,13 @@ const {
   isRoadmapSettled,
   linkItem,
   loadRoadmap,
+  parkNote,
   parseStartArgs,
+  promoteItems,
+  roadmapFocus,
+  roadmapInputDisposition,
+  roadmapMutationEnvelope,
+  setStatusMany,
   revalidateEvidenceBindings,
   roadmapMutationMetadata,
   roadmapSnapshot,
@@ -91,7 +99,20 @@ assert.equal(executablePlan.items[0].subtasks[0].title, "Phase 0 — Baseline go
 assert.equal(findItem(executablePlan, "1.1.1").title, "Freeze evidence", "milestone goals become nested roadmap items");
 assert.deepEqual(getActivePath(executablePlan).map(({ item }) => item.title), ["Phase 0 — Baseline", "Freeze evidence"]);
 const displayPlan = setStatus(executablePlan, "1.1.1", "done");
-const { viewer, ...displaySummary } = roadmapSnapshot(displayPlan);
+const { viewer, focus: displayFocus, ...displaySummary } = roadmapSnapshot(displayPlan);
+assert.deepEqual(displayFocus, {
+  title: "Roadmap remediation",
+  lifecycle: "active",
+  outcomes: { complete: 0, total: 2, blocked: 0 },
+  open: [{ path: "1", title: "Phase 0 — Baseline", status: "active" }, { path: "2", title: "Phase 1 — Implement", status: "pending" }],
+  openTotal: 2,
+  next: { path: "1", title: "Phase 0 — Baseline" },
+  active: ["Phase 0 — Baseline", "Set bars"],
+  parked: 0,
+  promptsSincePlannedMove: 0,
+  paperworkRun: 0,
+  drift: null,
+}, "snapshot publishes the open outcomes and drift state for the agent, the suggestion model and status consumers");
 assert.deepEqual(displaySummary, {
   title: "Roadmap remediation",
   lifecycle: "active",
@@ -296,4 +317,156 @@ assert.equal(mixedReport.verificationClaimAllowed, true, "done-with-evidence plu
 const revoked = finalReportSummary(revalidateEvidenceBindings(mixed, () => ({ ok: false, reason: "evidence-revoked" })));
 assert.equal(revoked.outcomes.substantiated, 0, "revoked evidence stops substantiating outcomes");
 assert.equal(revoked.verificationClaimAllowed, false, "revoked evidence cannot support a verification claim");
+
+// --- Plan anchor: the root is bound to its plan, and only the plan's own items are outcomes and progress.
+const { DRIFT_PROMPT_THRESHOLD, PAPERWORK_RUN_THRESHOLD, focusBlock } = require("../src/plan-focus.js");
+const planMilestones = [{ title: "M1 Transport", goals: ["Relay", "Receiver"] }, { title: "M2 Acceptance", goals: ["Simulated hosts", "Pilot"] }];
+let anchored = startRoadmap(null, "Implement PLAN-10", [], { milestones: planMilestones, planPath: "PLAN-10-cross-project-workspaces.md" });
+assert.equal(anchored.planPath, "PLAN-10-cross-project-workspaces.md", "start binds the root to its plan file");
+assert.equal(loadRoadmap(tmp, { sessionId: "anchor" }), null);
+assert.equal(saveRoadmap(tmp, anchored, { sessionId: "anchor" }).planPath, "PLAN-10-cross-project-workspaces.md");
+assert.equal(loadRoadmap(tmp, { sessionId: "anchor" }).planPath, "PLAN-10-cross-project-workspaces.md", "the plan path survives persistence");
+const legacyRoot = createPlanRoadmap("Legacy root", planMilestones);
+assert.equal(startRoadmap(legacyRoot, "Legacy root", [], { planPath: "PLAN-09.md" }).planPath, "PLAN-09.md", "continuing a root can name its plan file once");
+assert.equal(startRoadmap(anchored, "Implement PLAN-10", [], { planPath: "OTHER.md" }).planPath, "PLAN-10-cross-project-workspaces.md", "a continuation does not rebind the plan");
+assert.equal(roadmapInputDisposition(anchored, { source: "interactive", text: "a new prompt" }), "retain-actionable", "a root with open outcomes is never cleared by a prompt");
+assert.equal(roadmapInputDisposition(setStatusMany(anchored, ["1", "2"], "done", { cascade: true }), { source: "extension", operator: true, text: "next" }), "clear-complete", "an operator prompt sent from pi-dash is user input");
+assert.equal(roadmapInputDisposition(setStatusMany(anchored, ["1", "2"], "done", { cascade: true }), { source: "extension", text: "harness continuation" }), "ignore");
+
+// A later start nests under the open plan as added work instead of replacing it.
+const nestedStart = startRoadmap(anchored, "Phase prompt", ["Investigate"], {});
+assert.equal(nestedStart.id, anchored.id, "a later start does not replace a root with open outcomes");
+assert.equal(findItem(nestedStart, "1.1.1.1.1").origin, "added", "work a later start brings is added, not planned");
+assert.equal(getProgress(nestedStart).outcomes.total, 2);
+
+// Planned and added.
+anchored = addItems(anchored, ["Seventh root item"], { roadmapId: anchored.id });
+anchored = addItems(anchored, ["Extra goal A", "Extra goal B"], { roadmapId: "2.1" });
+assert.equal(findItem(anchored, "3").origin, "added");
+assert.equal(findItem(anchored, "2.1.3").origin, "added");
+assert.equal(findItem(anchored, "2.1.1").origin, "planned");
+let anchoredProgress = getProgress(anchored);
+assert.deepEqual(anchoredProgress.outcomes, { total: 2, complete: 0, verified: 0, substantiated: 0, blocked: 0 }, "added root items are not outcomes");
+assert.deepEqual(anchoredProgress.planned, { total: 6, complete: 0 });
+assert.equal(anchoredProgress.added, 3);
+assert.equal(anchoredProgress.total, 9, "workflow counts still include added work");
+assert.match(formatRoadmapText(anchored), /outcomes 0\/2 · workflow 0\/9 done · 3 added/);
+assert.match(formatRoadmapText(anchored), /#3 Seventh root item \(added\)/, "added work is marked where it is shown");
+assert.match(roadmapMutationEnvelope(createPlanRoadmap("Implement PLAN-10", planMilestones), anchored, "add").text, /\[added\].*\n(?:.*\n)*progress: .*added 3 \(outside outcomes\)/, "the agent is told its additions are outside the outcomes");
+assert.throws(() => addItems(anchored, ["Scope without a quote"], { roadmapId: anchored.id, scopeChange: true }), (error) => error.code === ROADMAP_ERROR_CODES.INVALID_OPERATION && /quotes the user's instruction/.test(error.message));
+const scoped = addItems(anchored, ["M3 Operations guide"], { roadmapId: anchored.id, scopeChange: true, note: "also write the operations guide" });
+assert.equal(findItem(scoped, "4").origin, "planned");
+assert.deepEqual(findItem(scoped, "4").notes, ["Scope change: also write the operations guide"]);
+assert.equal(getProgress(scoped).outcomes.total, 3, "an explicit scope change adds an outcome");
+assert.throws(() => promoteItems(anchored, ["3"], { note: "no flag" }), /scopeChange=true/);
+const promoted = promoteItems(anchored, ["3"], { scopeChange: true, note: "make the seventh item part of the plan" });
+assert.equal(findItem(promoted, "3").origin, "planned");
+assert.equal(getProgress(promoted).outcomes.total, 3, "promotion is an explicit scope change");
+assert.equal(findItem(anchored, "3").origin, "added", "promotion does not mutate the caller's state");
+assert.deepEqual(addItems(createRoadmap("Plan written in two calls"), ["A", "B"]).items.map((item) => item.origin), ["planned", "planned"], "the first items of an empty root are its plan");
+assert.equal(createPlanRoadmap("Stored before origins existed", planMilestones).items[0].origin, "planned", "existing roadmaps keep every item as planned");
+
+// The prompt clock runs only while an outcome is open and stops at a planned completion.
+let clocked = anchored;
+for (let prompt = 0; prompt < DRIFT_PROMPT_THRESHOLD - 1; prompt++) clocked = countPlanPrompt(clocked);
+assert.equal(roadmapFocus(clocked).drift, null, "below the threshold nothing is flagged");
+clocked = setStatus(clocked, "2.1.3", "done");
+assert.equal(clocked.promptsSincePlannedMove, DRIFT_PROMPT_THRESHOLD - 1, "completing added work is not plan progress");
+clocked = setStatus(clocked, "2", "blocked", { note: "second machine" });
+assert.equal(clocked.promptsSincePlannedMove, DRIFT_PROMPT_THRESHOLD - 1, "blocking an outcome is not plan progress");
+clocked = countPlanPrompt(clocked);
+let clockedFocus = roadmapFocus(clocked);
+assert.equal(clockedFocus.drift, `${DRIFT_PROMPT_THRESHOLD} prompts since a planned item was completed · open: M1 Transport +1`);
+assert.deepEqual(clockedFocus.open[1], { path: "2", title: "M2 Acceptance", status: "blocked", blocker: "second machine" });
+assert.deepEqual(clockedFocus.next, { path: "1", title: "M1 Transport" }, "the way back skips the blocked outcome");
+assert.equal(formatWidgetLines(clocked)[1], `⚠ ${clockedFocus.drift}`, "the widget shows the drift line under the summary");
+assert.equal(saveRoadmap(tmp, clocked, { sessionId: "clock" }).promptsSincePlannedMove, DRIFT_PROMPT_THRESHOLD, "the clock survives a restart");
+clocked = setStatus(clocked, "1.1.1", "done");
+assert.equal(clocked.promptsSincePlannedMove, 0, "a planned goal reaching a final status resets the clock");
+assert.equal(roadmapFocus(clocked).drift, null);
+assert.equal(roadmapFocus(clocked, { paperworkRun: PAPERWORK_RUN_THRESHOLD }).drift, `${PAPERWORK_RUN_THRESHOLD} document prompts in a row answered without a tool call · open: M1 Transport +1`, "the paperwork run is the second signal");
+const settledPlan = setStatusMany(createPlanRoadmap("Done plan", planMilestones), ["1", "2"], "done", { cascade: true });
+assert.equal(countPlanPrompt(settledPlan), settledPlan, "the clock does not run once every outcome is settled");
+const shelvedPlan = setRoadmapLifecycle(anchored, "shelved");
+assert.equal(countPlanPrompt(shelvedPlan), shelvedPlan, "the clock does not run on a shelved plan");
+
+// Depth: supporting work one level below the planned item it serves, a helper one below that.
+let deep = createPlanRoadmap("Depth plan", planMilestones);
+deep = addSubtaskRoadmap(deep, "Supporting", ["Support step"], { parentId: "1.1.1" });
+deep = addSubtaskRoadmap(deep, "Helper", ["Helper step"], { parentId: "1.1.1.1.1" });
+assert.equal(findItem(deep, "1.1.1.1.1.1.1").origin, "added");
+assert.throws(() => addSubtaskRoadmap(deep, "Too deep", ["Third level"], { parentId: "1.1.1.1.1.1.1" }), (error) => error.code === ROADMAP_ERROR_CODES.DEPTH_EXCEEDED && /level 3 below planned item 1\.1\.1\. Park it with action=park or ask the user/.test(error.message));
+assert.throws(() => addSubtaskRoadmap(deep, "Two levels at once", [], { parentId: "1.1.1.1.1", milestones: [{ title: "Phase", goals: ["Goal"] }] }), (error) => error.code === ROADMAP_ERROR_CODES.DEPTH_EXCEEDED, "a nested milestone plan counts both of its levels");
+assert.equal(getProgress(addSubtaskRoadmap(deep, "User override", ["Third level"], { parentId: "1.1.1.1.1.1.1", force: true })).maxDepth, 5, "force is the explicit override");
+const replanned = addSubtaskRoadmap(deep, "User-directed phase", ["New planned step"], { parentId: "1.1.1.1.1.1.1", scopeChange: true, note: "do the extra phase under the helper" });
+assert.equal(findItem(replanned, "1.1.1.1.1.1.1.1.1").origin, "planned", "a quoted scope change is planned work at any depth");
+assert.throws(() => startRoadmap(setActive(deep, "1.1.1.1.1.1.1"), "Phase prompt", ["Investigate"], {}), (error) => error.code === ROADMAP_ERROR_CODES.DEPTH_EXCEEDED, "a later start cannot nest below the helper level either");
+
+// Park: one line beside the plan, outside its items and totals.
+let parked = parkNote(anchored, "  Bridge logs truncate long tool names;\n  src/bridge, may hide failures  ", { itemId: "2.1.1" });
+parked = parkNote(parked, "Relay retries are unbounded");
+assert.deepEqual(parked.parked.map(({ text, outcome }) => [text, outcome]), [["Bridge logs truncate long tool names; src/bridge, may hide failures", "2"], ["Relay retries are unbounded", "1"]]);
+assert.equal(getProgress(parked).total, getProgress(anchored).total, "parked notes are not roadmap items");
+assert.equal(roadmapFocus(parked).parked, 2);
+assert.match(formatRoadmapText(parked), /Parked \(2, outside the plan's totals\):\n- \[2\] Bridge logs truncate long tool names; src\/bridge, may hide failures\n- \[1\] Relay retries are unbounded/);
+assert.deepEqual(finalReportSummary(parked).parked, [{ text: "Bridge logs truncate long tool names; src/bridge, may hide failures", outcome: "2" }, { text: "Relay retries are unbounded", outcome: "1" }], "the closeout report lists parked notes");
+assert.match(roadmapMutationEnvelope(parked, setRoadmapLifecycle(parked, "shelved"), "shelve").text, /parked: 2\n- \[2\] Bridge logs/, "putting the plan away reports what was parked");
+assert.equal(loadRoadmap(tmp, { sessionId: "parked" }), null);
+assert.equal(saveRoadmap(tmp, parked, { sessionId: "parked" }).parked.length, 2, "parked notes survive persistence");
+assert.throws(() => parkNote(anchored, "   "), /one-line note/);
+assert.throws(() => parkNote(anchored, "x".repeat(301)), /at most 300 characters/);
+assert.throws(() => parkNote(null, "note"), (error) => error.code === ROADMAP_ERROR_CODES.MISSING_PARENT);
+
+// The focus block: what the agent and the suggestion model are shown.
+let focused = setStatusMany(anchored, ["1"], "done", { cascade: true });
+focused = setStatus(focused, "2.1.2", "blocked", { note: "second machine" });
+focused = parkNote(focused, "Relay retries are unbounded");
+for (let prompt = 0; prompt < 14; prompt++) focused = countPlanPrompt(focused);
+assert.equal(focusBlock(roadmapFocus(focused)), [
+  "Plan: Implement PLAN-10 (PLAN-10-cross-project-workspaces.md) · outcomes 1/2",
+  "Open: M2 Acceptance (blocked: second machine)",
+  "Now:  M2 Acceptance › Simulated hosts",
+  "Parked: 1 · last planned item completed 14 prompts ago",
+  "⚠ 14 prompts since a planned item was completed · open: M2 Acceptance",
+].join("\n"));
+const wide = createRoadmap("Wide plan", Array.from({ length: 30 }, (_, index) => `Outcome ${index + 1} ${"with a long descriptive title ".repeat(4)}`));
+assert.ok(focusBlock(roadmapFocus(wide)).length <= 600, "the focus block stays within its budget");
+assert.equal(roadmapFocus(wide).open.length, 6);
+assert.equal(roadmapFocus(wide).openTotal, 30);
+assert.equal(roadmapFocus(null), null);
+
+// Replay of the roadmap_update calls recorded in the PLAN-10 session: the plan's outcomes stay at 6.
+const recorded = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "roadmap", "plan-10-call-sequence.json"), "utf8")).calls;
+const evidenceValidator = (id) => ({ ok: true, evidence: { fingerprint: `fp_${id}` } });
+function replayCall(state, call) {
+  const roadmapId = call.roadmapId === "root" ? state.id : call.roadmapId;
+  if (call.action === "start") return startRoadmap(state, call.title, call.items || [], { milestones: call.milestones, parentId: call.parentId });
+  if (call.action === "add_subtask") return addSubtaskRoadmap(state, call.title, call.items || [], { parentId: call.parentId });
+  if (call.action === "add") return addItems(state, [call.title], { activeRoadmap: true, roadmapId });
+  if (call.action === "active") return setActive(state, call.itemId);
+  if (call.action === "set_status") return setStatusMany(state, [call.itemId, ...(call.itemIds || [])].filter(Boolean), call.status, { cascade: call.cascade === true, autoAdvance: true, evidenceId: call.evidence ? "evidence_recorded" : undefined, validateEvidenceId: evidenceValidator });
+  throw new Error(`unreplayed roadmap action: ${call.action}`);
+}
+let plan10 = null;
+let plan10PlannedCompletions = 0;
+for (const call of recorded) {
+  if (call.refused) {
+    assert.throws(() => replayCall(plan10, call), (error) => Object.values(ROADMAP_ERROR_CODES).includes(error.code), `the call refused in the session is still refused: ${call.action}`);
+    continue;
+  }
+  const before = getProgress(plan10).planned.complete;
+  plan10 = replayCall(plan10, call);
+  if (getProgress(plan10).planned.complete > before) plan10PlannedCompletions += 1;
+  assert.equal(getProgress(plan10).outcomes.total, 6, `outcomes stay at 6 after ${call.action} ${call.itemId || call.title || ""}`);
+}
+const plan10Progress = getProgress(plan10);
+assert.deepEqual([plan10Progress.outcomes.total, plan10Progress.outcomes.complete, plan10Progress.outcomes.blocked], [6, 5, 1], "PLAN-10 ends with five of six outcomes complete and M6 blocked");
+assert.equal(plan10.items.length, 7, "the seventh root item is kept");
+assert.equal(plan10.items[6].origin, "added", "the seventh root item is recorded as added");
+const m6Goals = plan10.items[5].subtasks[0].items;
+assert.deepEqual(m6Goals.map((goal) => goal.origin), ["planned", "planned", "planned", ...Array(11).fill("added")], "every goal added to M6 after the plan's start is recorded as added");
+assert.deepEqual(plan10Progress.planned, { total: 19, complete: 17 }, "the plan's own 6 milestones and 13 goals are the only progress");
+assert.equal(plan10Progress.added, 18, "eleven M6 goals, six goals under M2 and M3, and the seventh root item were added along the way");
+assert.equal(plan10PlannedCompletions, 10, "ten of the 80 applied calls completed a planned item; the rest moved added work or status only");
+assert.deepEqual(roadmapFocus(plan10).open.map(({ title, status }) => [title, status]), [["M6 · Integration and acceptance", "blocked"]], "the focus still names the one open outcome");
 console.log("roadmap-state tests passed");

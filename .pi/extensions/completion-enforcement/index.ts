@@ -19,6 +19,8 @@ const {
 } = require(ENFORCEMENT_MODULE);
 const { classifyTaskModality, resolveTaskObjective, taskObjectiveFromSession } = require(join(LIB_ROOT, "src", "task-modality.js"));
 const { instrumentExtensionCommands, notify } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
+const { createOperatorPromptTracker } = require(join(LIB_ROOT, "src", "operator-prompt.js"));
+const { planTarget } = require(join(LIB_ROOT, "src", "plan-focus.js"));
 
 // Field evidence: implementation turns ended after partial increments and
 // invented an "execution-budget checkpoint" that pi does not impose. This
@@ -147,7 +149,7 @@ export default function completionEnforcement(pi: ExtensionAPI) {
         }
         if (sessionId !== undefined && typeof ctx.sessionManager?.getSessionId === "function" && ctx.sessionManager.getSessionId() !== sessionId) return;
         state.continuations += 1;
-        Promise.resolve(pi.sendUserMessage(buildContinuationPrompt(state.objective))).then(
+        Promise.resolve(pi.sendUserMessage(buildContinuationPrompt(state.objective, planTarget(planFocus)))).then(
           () => {
             state.status.continuationsSent += 1;
             notify(ctx, `Completion enforcement: continuing implementation (${state.continuations}/${maxContinuations}); "${reason}" is not an evidenced stop.`, "info");
@@ -165,6 +167,13 @@ export default function completionEnforcement(pi: ExtensionAPI) {
     timer.unref?.();
     state.timer = timer;
   };
+
+  const operatorPrompts = createOperatorPromptTracker(pi.events);
+  // The roadmap's plan focus, when the session has a live plan with an open outcome.
+  let planFocus: any = null;
+  pi.events.on("roadmap:changed", (snapshot: any) => {
+    planFocus = snapshot?.focus?.lifecycle === "active" ? snapshot.focus : null;
+  });
 
   pi.on("session_start", (_event: any, ctx: any) => {
     reset();
@@ -187,10 +196,13 @@ export default function completionEnforcement(pi: ExtensionAPI) {
 
   pi.on("input", (event: any) => {
     const text = typeof event?.text === "string" ? event.text.trim() : "";
-    // Extension-authored prompts (including this extension's continuation)
+    // Harness-authored prompts (including this extension's continuation)
     // repeat the user's authorized task; they must not replace its objective or
-    // reset the modality to "unclassified".
-    if (!text || event?.source === "extension") return { action: "continue" as const };
+    // reset the modality to "unclassified". A prompt the operator sends from
+    // pi-dash also arrives as source "extension", but it is the user's latest
+    // instruction and replaces the objective like a typed one.
+    const harnessAuthored = event?.source === "extension" && !operatorPrompts.isOperatorInput(event);
+    if (!text || harnessAuthored) return { action: "continue" as const };
     // Slash commands (skills, templates) expand into prompts that are not the
     // user's task statement; they must not replace the tracked objective. Until
     // a real instruction arrives, enforcement stays inert for the command turn

@@ -31,7 +31,7 @@ const ROADMAP_SOURCE_FILES = [
 ];
 const ROADMAP_CONFIG_FILES = [".pi/topologies/planner-coder-verifier.json", ".pi/topologies/autonomous-coding-workflow.json", ".pi/topologies/docs-update.json"];
 const ROADMAP_COHORT_ENV_KEYS = ["PI_ROADMAP", "PI_ROADMAP_TELEMETRY", "PI_ROLE_RUNTIME_VERSION", "PI_ROLE_MUTATION", "PI_ROLE_SIDECAR", "PI_ROLE_ROLLOUT_STAGE", "PI_ROLE_FIELD_PILOT", "PI_TOPOLOGY_AUTO_ROUTE", "PI_TOPOLOGY_CONFIG_DIRS"];
-const ROADMAP_OPERATIONS = new Set(["show", "export", "report", "start", "replace", "add_subtask", "add", "set_status", "active", "link", "import_reasoning", "adopt", "close", "shelve", "resume", "archive", "clear", "input_opportunity"]);
+const ROADMAP_OPERATIONS = new Set(["show", "export", "report", "start", "replace", "add_subtask", "add", "set_status", "active", "link", "import_reasoning", "adopt", "park", "promote", "close", "shelve", "resume", "archive", "clear", "input_opportunity"]);
 const ROADMAP_OUTCOMES = new Set(["succeeded", "domain-negative", "infrastructure-failed", "not-applicable"]);
 const SESSION_KINDS = new Set(["interactive", "headless-smoke", "deterministic-fixture", "unknown"]);
 const REQUEST_VALIDITY = new Set(["valid", "invalid", "not-applicable"]);

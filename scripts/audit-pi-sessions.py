@@ -30,6 +30,7 @@ def parse_args():
     parser.add_argument("--output")
     parser.add_argument("--exclude-session", action="append", default=[], help="Session id or JSONL path; repeatable")
     parser.add_argument("--since-at", help="Only count timestamped rows at or after this ISO-8601 boundary")
+    parser.add_argument("--plan-min-bytes", type=int, default=3_000_000, help="Smallest session file counted for plan adherence")
     parser.add_argument("--source-version", default="unknown")
     parser.add_argument("--config-version", default="unknown")
     return parser.parse_args()
@@ -131,6 +132,35 @@ def git_history(extension_name):
         return {"birthAt": None, "lastChangedAt": None}
 
 
+# Plan adherence, counted the way docs/plan-focus.md's December 2026 baseline was: by keyword, per
+# calendar month, over session files of --plan-min-bytes or more. Each prompt is read as its first 700
+# characters with injected context cut off. Changing a pattern makes later months incomparable.
+PLAN_COUNTERS_VERSION = "plan-adherence-v1"
+INJECTED_CONTEXT_MARKER = "## Cognitive integration boundary context"
+DRIFT_QUESTION = re.compile(r"still (focused|working) on|did we (diverge|drift|go down|get stuck)|or did we (diverge|drift)|rabbit hole|we drifted|goal seem to have drifted|why are we doing all this|circle back to our overarching|stay focused on our|focus back to our original", re.I)
+DRIFT_QUESTION_MAX_CHARS = 400
+PAPERWORK_PROMPT = re.compile(r"\b(draft|prepare|turn|revise|audit|re-audit|review|provide|apply|recover)\b.{0,160}\b(packet|checklist|template|matrix|decision record|memo|sign-?off|approval request|intake|runbook|readiness|go/no-go|agenda|meeting record|tracker|protocol|preregistration|revision \d|candidate|ledger|attestation|worksheet)\b", re.I | re.S)
+ROADMAP_PATH = re.compile(r"\d+(?:\.\d+)*")
+
+
+def fresh_plan_month():
+    return {
+        "prompts": 0, "driftQuestions": 0, "driftQuestionSessions": set(),
+        "paperworkPrompts": 0, "paperworkPromptsWithoutTools": 0, "longestPaperworkRun": 0,
+        "roadmapSessions": set(), "roadmapSessionsNestedFourOrMore": set(), "deepestRoadmapNesting": 0,
+    }
+
+
+def roadmap_nesting(args):
+    """Roadmap levels a call reaches: 1 for an item of the root roadmap, 2 for one nested under it."""
+    paths = [str(args.get(key)) for key in ("itemId", "parentId") if args.get(key)]
+    return max(((len(value.split(".")) + 2) // 2 for value in paths if ROADMAP_PATH.fullmatch(value)), default=0)
+
+
+def finalize_plan_month(month):
+    return {key: len(value) if isinstance(value, set) else value for key, value in month.items()}
+
+
 def fresh_metric():
     return {
         "calls": 0, "results": 0, "errors": 0,
@@ -185,6 +215,8 @@ auto_owner = {
 }
 
 session_rows = []
+plan_months = collections.defaultdict(fresh_plan_month)
+plan_sessions = set()
 replacement_shell = collections.Counter()
 all_tool_calls = collections.Counter()
 all_tool_errors = collections.Counter()
@@ -221,6 +253,11 @@ for file in files:
     smoke_prompt = True
     prompt_seen = False
     shell_hits = collections.Counter()
+    plan_counted = stat.st_size >= ARGS.plan_min_bytes
+    # The paperwork prompt still waiting for its turn's first tool call, and the run it belongs to.
+    paperwork_open = None
+    paperwork_run = 0
+    paperwork_run_month = None
 
     try:
         fh = file.open("r", encoding="utf-8", errors="replace")
@@ -260,6 +297,26 @@ for file in files:
                 user_turns += 1
                 txt = text_content(msg.get("content"))
                 user_chars += len(txt)
+                if plan_counted and at:
+                    month = plan_months[at[:7]]
+                    cut = txt.find(INJECTED_CONTEXT_MARKER)
+                    prompt = (txt[:cut] if cut > 0 else txt).strip()[:700]
+                    month["prompts"] += 1
+                    plan_sessions.add(sid)
+                    if len(prompt) < DRIFT_QUESTION_MAX_CHARS and DRIFT_QUESTION.search(prompt):
+                        month["driftQuestions"] += 1
+                        month["driftQuestionSessions"].add(sid)
+                    if paperwork_open:
+                        paperwork_open["paperworkPromptsWithoutTools"] += 1
+                    paperwork_open = None
+                    if PAPERWORK_PROMPT.search(prompt):
+                        month["paperworkPrompts"] += 1
+                        paperwork_run = paperwork_run + 1 if paperwork_run_month == at[:7] else 1
+                        paperwork_run_month = at[:7]
+                        month["longestPaperworkRun"] = max(month["longestPaperworkRun"], paperwork_run)
+                        paperwork_open = month
+                    else:
+                        paperwork_run = 0
                 if txt.strip():
                     prompt_seen = True
                     normalized = re.sub(r"\s+", " ", txt.strip().lower())
@@ -280,6 +337,14 @@ for file in files:
                         call_names[call_id] = name
                     tool_calls_total += 1
                     all_tool_calls[name] += 1
+                    paperwork_open = None
+                    if plan_counted and at and name == "roadmap_update":
+                        month = plan_months[at[:7]]
+                        month["roadmapSessions"].add(sid)
+                        levels = roadmap_nesting(part.get("arguments") if isinstance(part.get("arguments"), dict) else {})
+                        month["deepestRoadmapNesting"] = max(month["deepestRoadmapNesting"], levels)
+                        if levels >= 4:
+                            month["roadmapSessionsNestedFourOrMore"].add(sid)
                     if name in tool_owner:
                         session_custom_calls[name] += 1
                         session_custom_call_days[name][(at or started or "unknown")[:10]] += 1
@@ -315,6 +380,8 @@ for file in files:
                         session_custom_error_days[name][(at or latest or started or "unknown")[:10]] += 1
                         session_error_cats[name][error_category(msg.get("content"))] += 1
 
+    if paperwork_open:
+        paperwork_open["paperworkPromptsWithoutTools"] += 1
     if SINCE_AT and cohort_rows == 0:
         continue
     is_temp = cwd.startswith("/tmp/") or "/--tmp-" in str(file)
@@ -481,6 +548,12 @@ result = {
          "mappedExtension": auto_owner.get(name)}
         for name, count in custom_types.most_common()
     ],
+    "planAdherence": {
+        "countersVersion": PLAN_COUNTERS_VERSION,
+        "minSessionBytes": ARGS.plan_min_bytes,
+        "sessions": len(plan_sessions),
+        "byMonth": {name: finalize_plan_month(month) for name, month in sorted(plan_months.items())},
+    },
     "interactiveShellReplacementSignals": dict(replacement_shell.most_common()),
     "allToolCallsTop": dict(all_tool_calls.most_common(100)),
     "allToolErrors": dict(all_tool_errors.most_common()),

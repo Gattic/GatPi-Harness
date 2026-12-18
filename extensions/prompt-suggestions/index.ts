@@ -12,12 +12,18 @@ type SessionManagerLike = {
 
 type ModelIdleChecker = () => boolean;
 type SuggestionListener = (suggestion: string | null) => void;
+/** The roadmap's plan focus as published on roadmap:changed. */
+type PlanFocus = { lifecycle?: string; open?: unknown[]; next?: { title?: string } | null; drift?: string | null };
+/** What a suggestion is held to: the plan focus, and whether the operator just typed a request for a document. */
+type SuggestionPlan = { focus: PlanFocus | null; typedDocumentRequest: boolean };
 
 const require = createRequire(import.meta.url);
 const { refinementPolicy, DEFAULT_POLICY: REFINEMENT_POLICY_DEFAULTS } = require("../../src/prompt-suggestion-policy.js");
-const { DEFAULT_CONTEXT_CHARS, LATEST_REPLY_CHARS, MAX_CONTEXT_CHARS, MAX_DIRECTION_CHARS, PUBLIC_MESSAGE_CHARS, configPath, formatModelRef, inspectModelConfig, parseModelRef, promptTextIsSafe, readModelConfig, redactPromptText, requestModelSuggestion, writeModelConfig } = require("../../src/prompt-suggestion-model.js");
+const { DEFAULT_CONTEXT_CHARS, LATEST_REPLY_CHARS, MAX_CONTEXT_CHARS, MAX_DIRECTION_CHARS, MAX_PLAN_FOCUS_CHARS, PUBLIC_MESSAGE_CHARS, configPath, formatModelRef, inspectModelConfig, parseModelRef, promptTextIsSafe, readModelConfig, redactPromptText, requestModelSuggestion, writeModelConfig } = require("../../src/prompt-suggestion-model.js");
 const { createExtensionTelemetry, instrumentExtensionCommands } = require("../../src/pi-extension-kit.js");
 const { readPromptSuggestionTelemetryEvents } = require("../../src/extension-telemetry.js");
+const { focusBlock, isOffPlanDocument, isPaperworkPrompt } = require("../../src/plan-focus.js");
+const { createOperatorPromptTracker } = require("../../src/operator-prompt.js");
 
 // These operator overrides use the same KeyId syntax as Pi's keyboard bindings.
 const DEFAULT_ACCEPT_KEY = (process.env.PI_PROMPT_SUGGESTION_ACCEPT_KEY as KeyId | undefined) || "tab";
@@ -52,12 +58,15 @@ const SUGGESTION_CHANGED_EVENT = "prompt-suggestion:changed";
 const SUGGESTION_REQUEST_EVENT = "prompt-suggestion:request";
 // Status clients read the machine-wide suggestion model, or save another, through this event.
 const SUGGESTION_MODEL_EVENT = "prompt-suggestion:model";
+// The roadmap extension publishes its snapshot, including the plan focus, on this event.
+const ROADMAP_CHANGED_EVENT = "roadmap:changed";
+const NO_PLAN: SuggestionPlan = { focus: null, typedDocumentRequest: false };
 
 type PromptTelemetry = (source: "local" | "model" | "none", action: "generated" | "refined" | "skipped" | "shown" | "accepted" | "dismissed" | "retried" | "timed-out" | "failed", outcome: string, latencyMs?: number, reasonCode?: string) => void;
 type PromptSuggestionOutcome = "succeeded" | "blocked" | "not-applicable" | "cancelled" | "timed-out" | "infrastructure-failed";
 type PromptSuggestionResult = { ok: true; suggestion: string; outcome: "succeeded"; reasonCode: "ready" } | { ok: false; suggestion: null; outcome: Exclude<PromptSuggestionOutcome, "succeeded">; reasonCode: string };
 type ModelRegistryLike = { find(provider: string, modelId: string): unknown; complete(model: unknown, context: unknown, options?: unknown): Promise<{ stopReason?: string; errorMessage?: string; content?: unknown }>; hasConfiguredAuth?(model: unknown): boolean; getAvailable?(): unknown[] };
-type PromptSuggestionRequestOptions = { signal?: AbortSignal; registry?: ModelRegistryLike; config?: { provider: string; modelId: string }; direction?: string | null };
+type PromptSuggestionRequestOptions = { signal?: AbortSignal; registry?: ModelRegistryLike; config?: { provider: string; modelId: string }; direction?: string | null; plan?: SuggestionPlan };
 type SuggestionModelReply = { ok: true; model: string | null } | { ok: false; error: string };
 
 /** Saves `ref` (provider/modelId) as the machine-wide prompt suggestion model: where it was saved, or why it was refused. */
@@ -190,7 +199,26 @@ export function extractExplicitNextStep(text: string): string | null {
   return blockLines.length ? cleanPromptSuggestion(blockLines.join("\n"), MAX_SUGGESTION_CHARS, false) : null;
 }
 
-export function bestNextStepPromptSuggestion(sessionManager: SessionManagerLike): string | null {
+/** The focus block of a live plan with something open or flagged; null leaves suggestions as they are without a plan. */
+function planFocusText(plan: SuggestionPlan): string | null {
+  const focus = plan.focus;
+  if (!focus || focus.lifecycle !== "active" || (!focus.open?.length && !focus.drift)) return null;
+  // Redaction flattens whitespace, so each line is redacted on its own to keep the block's shape.
+  const text = focusBlock(focus).split("\n").map((line: string) => redactPromptText(line, MAX_PLAN_FOCUS_CHARS).trim()).filter(Boolean).join("\n");
+  return text && promptTextIsSafe(text, MAX_PLAN_FOCUS_CHARS) ? text : null;
+}
+
+/** The local way back to the plan: its next open outcome. */
+function planFallback(plan: SuggestionPlan): string | null {
+  const title = planFocusText(plan) ? String(plan.focus?.next?.title || "").trim() : "";
+  return title ? cleanPromptSuggestion(`Continue with ${title}`) : null;
+}
+
+function staysOnPlan(suggestion: string, plan: SuggestionPlan): boolean {
+  return !isOffPlanDocument(suggestion, { planText: planFocusText(plan) || "", typedDocumentRequest: plan.typedDocumentRequest });
+}
+
+export function bestNextStepPromptSuggestion(sessionManager: SessionManagerLike, plan: SuggestionPlan = NO_PLAN): string | null {
   const entries = (sessionManager.getBranch?.() ?? sessionManager.getEntries?.() ?? []) as Array<Record<string, unknown>>;
   const messages = entries
     .map((entry) => (entry && typeof entry === "object" ? (entry as { message?: unknown }).message : undefined))
@@ -199,12 +227,14 @@ export function bestNextStepPromptSuggestion(sessionManager: SessionManagerLike)
   if (!messages.some((message) => message.role === "user")) return null;
   if (!messages.some((message) => message.role === "assistant" || message.role === "toolResult")) return null;
 
+  const fallback = planFallback(plan);
   const last = [...messages].reverse().find((message) => ["assistant", "toolResult", "bashExecution"].includes(String(message.role)));
-  if (!last) return "Continue with the best next step";
+  if (!last) return fallback ?? "Continue with the best next step";
 
   const content = textFromContent(last.content ?? (last as { output?: unknown }).output ?? "", 2400);
-  const explicit = extractExplicitNextStep(content);
-  if (explicit) return explicit;
+  // After drift the suggestion is the way back to the plan, not the reply's own proposal.
+  const explicit = plan.focus?.drift && fallback ? null : extractExplicitNextStep(content);
+  if (explicit && staysOnPlan(explicit, plan)) return explicit;
 
   const lower = content.toLowerCase();
   const looksVerified = /\b(all checks passed|tests? passed|validation passed|smoke checks passed|verified|fixed)\b/.test(lower);
@@ -215,13 +245,13 @@ export function bestNextStepPromptSuggestion(sessionManager: SessionManagerLike)
     return "Fix the failing behavior and verify it with tests";
   }
   if (/\b(todo|follow[- ]?up|remaining|not yet|still need|next)\b/.test(lower)) {
-    return "Continue with the next unfinished task";
+    return fallback ?? "Continue with the next unfinished task";
   }
   if (/\?\s*$/.test(content.trim())) {
     return "Answer the open question and continue";
   }
 
-  return "Continue with the best next step";
+  return fallback ?? "Continue with the best next step";
 }
 
 function sessionMessages(sessionManager: SessionManagerLike): Array<Record<string, unknown>> {
@@ -289,11 +319,14 @@ function recentSubagentToolResults(sessionManager: SessionManagerLike): boolean 
 
 export async function requestPromptModelSuggestion(sessionManager: SessionManagerLike, cwd: string, options: PromptSuggestionRequestOptions = {}): Promise<PromptSuggestionResult> {
   try {
-    const packet = promptSuggestionPacket(sessionManager, cwd, options.direction);
+    const plan = options.plan ?? NO_PLAN;
+    const packet = promptSuggestionPacket(sessionManager, cwd, options.direction, plan);
     const loaded = options.config ? { ok: true as const, config: options.config } : readModelConfig();
     if (!loaded.ok) throw Object.assign(new Error(loaded.error), { code: `PROMPT_SUGGESTION_${loaded.reasonCode.replace(/-/g, "_").toUpperCase()}`, reasonCode: loaded.reasonCode });
     const result = await requestModelSuggestion({ registry: options.registry, config: loaded.config, packet, signal: options.signal, maxContextChars: REFINE_MAX_CONTEXT_CHARS });
     const suggestion = cleanPromptSuggestion(result.value);
+    // The operator's own direction may ask for a document; an unprompted model suggestion may not.
+    if (suggestion && !packet.direction && !staysOnPlan(suggestion, plan)) return { ok: false, suggestion: null, outcome: "blocked", reasonCode: "off-plan-document" };
     return suggestion
       ? { ok: true, suggestion, outcome: "succeeded", reasonCode: "ready" }
       : { ok: false, suggestion: null, outcome: "infrastructure-failed", reasonCode: "invalid-suggestion" };
@@ -326,7 +359,7 @@ function currentRefinementPolicy(cwd: string) {
   return refinementPolicy(events, { mode: REFINE_MODE, minAttempts: REFINE_MIN_ATTEMPTS, minAcceptanceRate: REFINE_MIN_ACCEPTANCE_RATE, maxFailureRate: REFINE_MAX_FAILURE_RATE });
 }
 
-function promptSuggestionPacket(sessionManager: SessionManagerLike, cwd: string, direction?: string | null): Record<string, unknown> {
+function promptSuggestionPacket(sessionManager: SessionManagerLike, cwd: string, direction: string | null | undefined, plan: SuggestionPlan): Record<string, unknown> {
   // The direction is the operator's own intent; it is scanner-redacted and bounded
   // before it leaves the process, like the session excerpt.
   const shaped = typeof direction === "string" ? redactPromptText(direction, MAX_DIRECTION_CHARS).trim() : "";
@@ -334,6 +367,7 @@ function promptSuggestionPacket(sessionManager: SessionManagerLike, cwd: string,
     publicRecentContext: publicSessionExcerpt(sessionManager),
     skillContext: skillSuggestionContext(cwd).trim() || null,
     direction: shaped || null,
+    planFocus: planFocusText(plan),
   };
 }
 
@@ -361,9 +395,10 @@ class PromptSuggestionEditor extends CustomEditor {
   private lastRefinementFailureReason: string | null = null;
   private readonly onSuggestionChange: SuggestionListener;
   private readonly registry: ModelRegistryLike | undefined;
+  private readonly getPlan: () => SuggestionPlan;
   private publishedSuggestion: string | null = null;
 
-  constructor(tui: TUI, theme: EditorTheme, keybindings: any, sessionManager: SessionManagerLike, cwd: string, registry: ModelRegistryLike | undefined, private readonly getCommands: ExtensionAPI["getCommands"], isIdle: ModelIdleChecker = () => true, telemetry: PromptTelemetry = () => {}, onSuggestionChange: SuggestionListener = () => {}, options?: EditorOptions) {
+  constructor(tui: TUI, theme: EditorTheme, keybindings: any, sessionManager: SessionManagerLike, cwd: string, registry: ModelRegistryLike | undefined, private readonly getCommands: ExtensionAPI["getCommands"], isIdle: ModelIdleChecker = () => true, telemetry: PromptTelemetry = () => {}, onSuggestionChange: SuggestionListener = () => {}, getPlan: () => SuggestionPlan = () => NO_PLAN, options?: EditorOptions) {
     super(tui, theme, keybindings, options);
     // If running on a locally patched Pi that already has core prompt suggestions,
     // disable the core implementation so the extension remains the single source
@@ -380,6 +415,17 @@ class PromptSuggestionEditor extends CustomEditor {
     this.isIdleRef = isIdle;
     this.telemetry = telemetry;
     this.onSuggestionChange = onSuggestionChange;
+    this.getPlan = getPlan;
+  }
+
+  /** True when the submitted prompt is the offered suggestion, unchanged. */
+  isOfferedSuggestion(text: string): boolean {
+    return this.publishedSuggestion !== null && text === this.publishedSuggestion;
+  }
+
+  /** A status client such as pi-dash submitted the offered suggestion; the terminal records its own accept key. */
+  recordRemoteAcceptance(): void {
+    this.telemetry(this.emptyPromptSuggestionSource || "none", "accepted", "succeeded");
   }
 
   // The session's suggested next prompt, independent of this editor's typed
@@ -472,7 +518,8 @@ class PromptSuggestionEditor extends CustomEditor {
     // A direction request cannot use that local prompt: it would ignore the
     // operator's intent, so only the configured model can produce it.
     const localStartedAt = Date.now();
-    const localSuggestion = direction ? null : bestNextStepPromptSuggestion(this.sessionManager);
+    const plan = this.getPlan();
+    const localSuggestion = direction ? null : bestNextStepPromptSuggestion(this.sessionManager, plan);
     const localLatencyMs = Date.now() - localStartedAt;
     this.telemetry("local", "generated", localSuggestion ? "succeeded" : "not-applicable", localLatencyMs);
     if (localSuggestion) {
@@ -505,7 +552,7 @@ class PromptSuggestionEditor extends CustomEditor {
     this.pendingEmptyPromptState = state;
     this.tuiRef.requestRender();
     const refinementStartedAt = Date.now();
-    void requestPromptModelSuggestion(this.sessionManager, this.cwd, { signal: controller.signal, registry: this.registry, config: loaded.config, direction }).then((result) => {
+    void requestPromptModelSuggestion(this.sessionManager, this.cwd, { signal: controller.signal, registry: this.registry, config: loaded.config, direction, plan }).then((result) => {
       const refinementLatencyMs = Date.now() - refinementStartedAt;
       if (this.emptyPromptAbort !== controller) {
         this.telemetry("model", "skipped", "cancelled", refinementLatencyMs);
@@ -719,13 +766,18 @@ export default function promptSuggestionsExtension(pi: ExtensionAPI) {
   // The running session's models, against which a remotely chosen suggestion model is checked.
   let modelRegistry: ModelRegistryLike | undefined;
   pi = instrumentExtensionCommands(pi, { extension: "prompt-suggestions", version: EXTENSION_VERSION }) as ExtensionAPI;
+  const operatorPrompts = createOperatorPromptTracker(pi.events);
+  const plan: SuggestionPlan = { focus: null, typedDocumentRequest: false };
+  pi.events.on(ROADMAP_CHANGED_EVENT, (data) => {
+    plan.focus = (data as { focus?: PlanFocus } | null)?.focus ?? null;
+  });
 
   pi.on("session_start", (_event, ctx) => {
     modelRegistry = ctx.modelRegistry as ModelRegistryLike | undefined;
     ctx.ui.setEditorComponent((tui, theme, keybindings) => {
       editor?.dispose();
       const telemetry = createExtensionTelemetry({ cwd: ctx.cwd, extension: "prompt-suggestions", version: EXTENSION_VERSION });
-      editor = new PromptSuggestionEditor(tui, theme, keybindings, ctx.sessionManager, ctx.cwd, ctx.modelRegistry as ModelRegistryLike | undefined, () => pi.getCommands(), () => ctx.isIdle(), (source, action, outcome, latencyMs, reasonCode) => { telemetry.promptSuggestion(source, action, outcome, latencyMs, reasonCode); }, (suggestion) => { pi.events.emit(SUGGESTION_CHANGED_EVENT, suggestion); });
+      editor = new PromptSuggestionEditor(tui, theme, keybindings, ctx.sessionManager, ctx.cwd, ctx.modelRegistry as ModelRegistryLike | undefined, () => pi.getCommands(), () => ctx.isIdle(), (source, action, outcome, latencyMs, reasonCode) => { telemetry.promptSuggestion(source, action, outcome, latencyMs, reasonCode); }, (suggestion) => { pi.events.emit(SUGGESTION_CHANGED_EVENT, suggestion); }, () => plan);
       editor.setModelWorking(!ctx.isIdle());
       return editor;
     });
@@ -733,7 +785,14 @@ export default function promptSuggestionsExtension(pi: ExtensionAPI) {
 
   // A command may explicitly send a model prompt. Input runs after command
   // dispatch but before compaction, closing that path's preflight gap too.
-  pi.on("input", () => {
+  pi.on("input", (event) => {
+    const text = String(event?.text ?? "").trim();
+    if (text && !text.startsWith("/") && operatorPrompts.isOperatorInput(event)) {
+      const accepted = editor?.isOfferedSuggestion(text) === true;
+      if (accepted && event.source === "extension") editor?.recordRemoteAcceptance();
+      // Only a prompt the operator typed can ask for a document; an accepted suggestion cannot license the next one.
+      plan.typedDocumentRequest = !accepted && isPaperworkPrompt(text);
+    }
     editor?.consumeSuggestions();
   });
 
@@ -754,6 +813,7 @@ export default function promptSuggestionsExtension(pi: ExtensionAPI) {
     editor?.dispose();
     editor = null;
     modelRegistry = undefined;
+    plan.typedDocumentRequest = false;
   });
 
   // Remote clients request the same retry as Ctrl+R, optionally shaped by a direction;

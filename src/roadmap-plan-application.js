@@ -27,6 +27,8 @@ function applyRoadmapPlan({ cwd = process.cwd(), roadmapPlan, parentId, runId } 
     sourceArtifactId: runId,
     parentId,
     milestones: roadmapPlan.milestones,
+    // A reviewed topology plan is applied as launched; the depth bound governs the model's own nesting.
+    force: true,
   });
   const saved = saveRoadmap(cwd, next);
   const changed = roadmapMutationMetadata(current, saved);

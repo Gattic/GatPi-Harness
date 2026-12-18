@@ -278,6 +278,11 @@ assert.match(prompt, /no harness execution budget/i, "the continuation names the
 assert.match(prompt, /evidenced blocker or an explicit user decision/, "the continuation names the only legitimate stop conditions");
 assert.match(prompt, /Implement the parser plan in full\./, "the continuation preserves the authorized scope");
 assert(buildContinuationPrompt("x".repeat(1_000)).length < 800, "the continuation prompt stays bounded");
+const planPrompt = buildContinuationPrompt("Review the relay logs.", { plan: "Implement PLAN-10 (PLAN-10-cross-project-workspaces.md)", outcome: "M6 · Integration and acceptance" });
+assert.match(planPrompt, /^Continue implementing the authorized task until every required outcome is complete\. Continue the plan Implement PLAN-10 \(PLAN-10-cross-project-workspaces\.md\) with its next open outcome: M6 · Integration and acceptance\. The latest instruction was: Review the relay logs\./, "with a plan anchor the continuation names the plan and its next open outcome, then the latest instruction");
+assert.doesNotMatch(planPrompt, /authorized implementation of:/, "the latest prompt is not presented as the whole task when a plan exists");
+assert.match(buildContinuationPrompt("", { plan: "Implement PLAN-10", outcome: "M6" }), /Continue the plan Implement PLAN-10 with its next open outcome: M6\. There is no harness/, "the plan alone is enough to continue");
+assert.match(buildContinuationPrompt("Implement the parser plan in full.", null), /Continue the authorized implementation of: Implement the parser plan in full\./, "without a plan anchor the latest instruction is the scope");
 
 // --- Read-only requests stay read-only -------------------------------------
 
@@ -396,6 +401,8 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
     const commands = [];
     const sent = [];
     const notifications = [];
+    const listeners = new Map();
+    const emit = (event, data) => { for (const listener of listeners.get(event) || []) listener(data); };
     const api = {
       on: (event, handler) => hooks.push({ event, handler }),
       registerCommand: (name) => commands.push(name),
@@ -408,7 +415,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
       setActiveTools: noop,
       sendUserMessage: (text) => sent.push(text),
       sendMessage: noop,
-      events: { on: noop, off: noop, emit: noop },
+      events: { on: (event, listener) => listeners.set(event, [...(listeners.get(event) || []), listener]), off: noop, emit },
       system: { addSystemPrompt: noop },
       appendSystemPrompt: noop,
     };
@@ -443,7 +450,9 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
       hook("agent_settled")(event, ctx);
       await tick();
     };
-    return { hooks, commands, sent, notifications, ctx, session, hook, input, settle, settleBranch };
+    // pi-dash announces the operator's prompt on the bus, then submits it through sendUserMessage.
+    const dashInput = (text) => { emit("operator-prompt:submitted", { text }); return input(text, "extension"); };
+    return { hooks, commands, sent, notifications, ctx, session, hook, input, dashInput, emit, settle, settleBranch };
   }
 
   const assistantEntry = (id, text, stopReason = "stop") => ({ type: "message", id, message: { role: "assistant", content: [{ type: "text", text }], stopReason } });
@@ -562,6 +571,42 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
     await base.settle("a6", "Root outcomes: 1/6 complete, 0 blocked.");
     assert.equal(base.sent.length, 8);
     assert.match(base.sent[7], /Implement the parser and make all tests pass\./, "extension prompts do not replace the user's objective");
+
+    // --- Prompts the operator sends from pi-dash are the latest instruction --
+    // Recorded 2026-12-16: four pi-dash prompts did not replace the objective,
+    // so the next continuation resumed a document drafted two hours earlier.
+    const dash = mount();
+    dash.hook("session_start")({}, dash.ctx);
+    dash.input("Implement the PLAN-10-cross-project-workspaces.md in full.");
+    dash.input("Draft the complete corrected inspection candidate inline, addressing all 10 findings.");
+    await dash.settle("dash-1", fabricatedBudget);
+    assert.match(dash.sent[0], /Draft the complete corrected inspection candidate inline/, "the typed implementation prompt is the tracked objective");
+    for (const text of [
+      "We drifted away from our original overarching plan. Circle back to our overarching plan.",
+      "Resume PLAN-10. Identify the remaining blocked outcome and the shortest path to completion.",
+      "Specify the minimum excerpt I need to paste to establish the blocked PLAN-10 outcome.",
+    ]) dash.dashInput(text);
+    await dash.settle("dash-2", fabricatedBudget);
+    assert.equal(dash.sent.length, 1, "after the operator's planning prompts the older drafting task is not continued");
+    dash.dashInput("Implement the remaining M6 work.");
+    await dash.settle("dash-3", fabricatedBudget);
+    assert.equal(dash.sent.length, 2);
+    assert.match(dash.sent[1], /Continue the authorized implementation of: Implement the remaining M6 work\./, "the continuation uses the latest prompt, never an older one");
+    dash.input("Draft the complete corrected inspection candidate inline, addressing all 10 findings.", "extension");
+    await dash.settle("dash-4", fabricatedBudget);
+    assert.match(dash.sent[2], /Implement the remaining M6 work\./, "an unannounced extension prompt is harness-authored and keeps the objective");
+
+    // --- With a plan anchor the continuation returns to the plan ------------
+    const planFocus = { title: "Implement PLAN-10 cross-project workspaces in Harness and Fleet", planPath: "PLAN-10-cross-project-workspaces.md", lifecycle: "active", next: { path: "6", title: "M6 · Integration and acceptance" } };
+    dash.emit("roadmap:changed", { title: planFocus.title, focus: planFocus });
+    dash.dashInput("Implement the remaining M6 work.");
+    await dash.settle("dash-5", fabricatedBudget);
+    assert.match(dash.sent[3], /Continue the plan Implement PLAN-10 cross-project workspaces in Harness and Fleet \(PLAN-10-cross-project-workspaces\.md\) with its next open outcome: M6 · Integration and acceptance\. The latest instruction was: Implement the remaining M6 work\./, "the continuation names PLAN-10 and its open outcome");
+    dash.emit("roadmap:changed", { title: planFocus.title, focus: { ...planFocus, lifecycle: "shelved" } });
+    dash.dashInput("Implement the remaining M6 work.");
+    await dash.settle("dash-6", fabricatedBudget);
+    assert.match(dash.sent[4], /Continue the authorized implementation of: Implement the remaining M6 work\./, "a shelved plan is not an anchor");
+    dash.emit("roadmap:changed", null);
 
     // --- A zero bound disables continuations and says so -------------------
     const zero = mount({ max: "0" });

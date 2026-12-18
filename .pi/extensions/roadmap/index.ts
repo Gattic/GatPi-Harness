@@ -13,6 +13,7 @@ const {
   ROADMAP_ERROR_CODES,
   RoadmapError,
   clearRoadmap,
+  countPlanPrompt,
   createPlanRoadmap,
   createRoadmap,
   findItem,
@@ -27,7 +28,10 @@ const {
   linkItem,
   linkItems,
   loadRoadmap,
+  parkNote,
   parseStartArgs,
+  promoteItems,
+  roadmapFocus,
   roadmapMutationEnvelope,
   roadmapStateMetrics,
   saveRoadmap,
@@ -42,6 +46,8 @@ const {
   summaryLine,
 } = require("./roadmap-state.js");
 const { EvidenceStore } = require("../../../src/evidence-binder.js");
+const { createOperatorPromptTracker } = require("../../../src/operator-prompt.js");
+const { driftNotice, focusBlock, isPaperworkPrompt } = require("../../../src/plan-focus.js");
 const {
   ROADMAP_COHORT_VERSION,
   createRoadmapFieldReport,
@@ -56,10 +62,13 @@ const ENABLED = process.env.PI_ROADMAP !== "0";
 const ROADMAP_USAGE_GUIDELINE = "Use roadmap_update proactively for substantive multi-step work (investigation, implementation, verification); do not wait for an explicit tracking request. Simple answers and one-step tasks need no roadmap.";
 const ROADMAP_PROGRESS_GUIDELINE = "Keep roadmap_update current within the current task's scope at material transitions and before the final response: mark completed work done; leave unstarted work pending and mark blocked/paused only for actual blockers or pauses. Use verified only with current evidenceId; never infer completion from a plan or delegated result. Continue the canonical parent and report root outcomes separately from recursive workflow counts.";
 const ROADMAP_BATCH_GUIDELINE = "Settle several items per call: set_status accepts itemIds and cascade=true completes pending/active nested descendants deepest-first.";
+const ROADMAP_FOCUS_GUIDELINE = "The root roadmap is the plan. Start it from the whole plan, with planPath naming the plan file, never from one phase or one prompt. Items the start creates are planned; work added later is recorded as added and counts neither as an outcome nor as progress. Supporting work goes one level below the planned item it serves and a helper one level below that; deeper nesting is refused. Park anything else in one line with action=park (title, and itemId for the outcome it relates to). Only the user changes scope: scopeChange=true with their instruction quoted in note adds planned work, or promotes added work with action=promote.";
+// A user's own slash command is their scope decision, so it is planned work and is not depth-bounded.
+const USER_COMMAND_SCOPE = { scopeChange: true, force: true, note: "the user's roadmap command" };
 const rawWidgetMaxItems = Number(process.env.PI_ROADMAP_WIDGET_ITEMS || 6);
 const WIDGET_MAX_ITEMS = Number.isFinite(rawWidgetMaxItems) ? Math.max(1, rawWidgetMaxItems) : 6;
 const STATUS_VALUES = ["pending", "active", "done", "verified", "verified-unsubstantiated", "blocked", "paused", "shelved", "skipped", "archived"] as const;
-const ACTION_VALUES = ["show", "export", "report", "start", "replace", "add_subtask", "add", "set_status", "active", "link", "adopt", "import_reasoning", "close", "shelve", "resume", "archive", "clear"] as const;
+const ACTION_VALUES = ["show", "export", "report", "start", "replace", "add_subtask", "add", "set_status", "active", "link", "adopt", "import_reasoning", "park", "promote", "close", "shelve", "resume", "archive", "clear"] as const;
 const PROVENANCE_VALUES = ["manual", "work-backed", "batch", "backfill", "override"] as const;
 const MILESTONE_SCHEMA = Type.Object({
   title: Type.String({ minLength: 1, description: "Phase or milestone title" }),
@@ -124,7 +133,7 @@ function colorLine(line: string, theme: any) {
   return line;
 }
 
-function renderRoadmapWidget(ctx: any, state: RoadmapState | null) {
+function renderRoadmapWidget(ctx: any, state: RoadmapState | null, signals: { paperworkRun: number }) {
   if (!ctx?.hasUI || !ctx.ui?.setWidget) return;
   if (!state) {
     ctx.ui.setWidget("roadmap", undefined);
@@ -133,11 +142,12 @@ function renderRoadmapWidget(ctx: any, state: RoadmapState | null) {
   }
   const progress = getProgress(state);
   const active = progress.active ? ` · ${short(progress.active.title, 40)}` : "";
-  ctx.ui.setStatus?.("roadmap", `🧭 ${progress.complete}/${progress.total}${progress.blocked ? ` !${progress.blocked}` : ""}${active}`);
+  // Progress is the plan's own items; work added along the way is not counted.
+  ctx.ui.setStatus?.("roadmap", `🧭 ${progress.planned.complete}/${progress.planned.total}${progress.blocked ? ` !${progress.blocked}` : ""}${active}`);
   ctx.ui.setWidget("roadmap", (_tui: any, theme: any) => ({
     invalidate() {},
     render(width: number) {
-      return formatWidgetLines(state, { maxItems: WIDGET_MAX_ITEMS }).map((line: string) => truncateToWidth(colorLine(line, theme), width));
+      return formatWidgetLines(state, { maxItems: WIDGET_MAX_ITEMS, paperworkRun: signals.paperworkRun }).map((line: string) => truncateToWidth(colorLine(line, theme), width));
     },
   }), { placement: "aboveEditor" });
 }
@@ -201,6 +211,13 @@ export default function roadmapExtension(pi: ExtensionAPI) {
   let sessionToken = createRoadmapSessionToken();
   let cohortVersion = ROADMAP_COHORT_VERSION;
   let previousToolError = false;
+  const operatorPrompts = createOperatorPromptTracker(pi.events);
+  // Second drift signal: consecutive document prompts whose turns ran no tool.
+  // It is session-scoped and short-lived, so it is not persisted with the plan.
+  let paperworkRun = 0;
+  let paperworkPending = false;
+  let toolsSincePrompt = 0;
+  const signals = () => ({ paperworkRun });
 
   function sessionKind(ctx: any) { return ctx?.hasUI === true ? "interactive" : ctx?.hasUI === false ? "headless-smoke" : "unknown"; }
   function sessionScope(ctx: any) {
@@ -242,8 +259,14 @@ export default function roadmapExtension(pi: ExtensionAPI) {
   // Every state change is rendered locally and published for status
   // consumers on the extension bus (e.g. the pi-dash session dashboard).
   function present(ctx: any, current: RoadmapState | null) {
-    renderRoadmapWidget(ctx, current);
-    pi.events.emit("roadmap:changed", roadmapSnapshot(current));
+    renderRoadmapWidget(ctx, current, signals());
+    pi.events.emit("roadmap:changed", roadmapSnapshot(current, signals()));
+  }
+
+  function setPaperworkRun(ctx: any, next: number) {
+    if (next === paperworkRun) return;
+    paperworkRun = next;
+    present(ctx, state);
   }
 
   function syncScope(ctx: any) {
@@ -294,11 +317,25 @@ export default function roadmapExtension(pi: ExtensionAPI) {
     sessionToken = createRoadmapSessionToken();
     cohortVersion = roadmapCohortVersion(ctx.cwd);
     previousToolError = false;
+    paperworkRun = 0;
+    paperworkPending = false;
+    toolsSincePrompt = 0;
     state = loadRoadmap(ctx.cwd);
     present(ctx, state);
   });
 
-  pi.on("tool_result" as any, async (_event: any, ctx: any) => { ensureLoaded(ctx); });
+  pi.on("tool_result" as any, async (_event: any, ctx: any) => {
+    ensureLoaded(ctx);
+    // Any tool call is work: it ends a run of document-only turns.
+    toolsSincePrompt += 1;
+    setPaperworkRun(ctx, 0);
+  });
+
+  pi.on("agent_settled" as any, async (event: any, ctx: any) => {
+    const counted = paperworkPending && toolsSincePrompt === 0 && !event?.aborted;
+    paperworkPending = false;
+    if (counted) setPaperworkRun(ctx, paperworkRun + 1);
+  });
 
   pi.on("before_agent_start", (event: any, ctx: any) => {
     // Roadmap owns parent planning guidance independently of routing/reasoning.
@@ -306,14 +343,17 @@ export default function roadmapExtension(pi: ExtensionAPI) {
     if (!pi.getActiveTools().includes("roadmap_update")) return;
     const current = ensureLoaded(ctx);
     const candidates = current ? [] : roadmapStoreCandidates(ctx.cwd).filter((entry: any) => !entry.settled).slice(0, 3);
+    const paperwork = driftNotice({ paperworkRun });
     const context = current ? [
-      "Persisted roadmap state (may belong to earlier work):",
-      roadmapPage(current, { focusId: getProgress(current).active?.id, limit: 6, maxChars: 1600 }).text,
-      "For continuing work, use this existing roadmap; do not start a duplicate. Use roadmap_update action=show for more detail and resume shelved scope only when continuing it.",
-      "If no actionable parent exists, choose an explicit parentId or close/shelve the old scope before starting unrelated work; never guess a parent or replace without explicit authorization.",
+      "Plan focus (the persisted roadmap; it may belong to earlier work):",
+      focusBlock(roadmapFocus(current, signals())),
+      "Work on an open outcome. Before other work, name the outcome it unblocks, or park it in one line with action=park. For continuing work, use this existing roadmap; do not start a duplicate. Use roadmap_update action=show for detail and resume shelved scope only when continuing it.",
+      "Changing plans is explicit: close or shelve this roadmap, or replace it when the user says so. If no actionable parent exists, choose an explicit parentId; never guess a parent.",
     ].join("\n") : [
-      "No roadmap active for this session. For multi-step work, call roadmap_update action=start with milestones before implementation; each milestone is a task and its goals are nested items.",
+      "No roadmap active for this session, so it has no plan anchor. For multi-step work, call roadmap_update action=start with milestones before implementation; each milestone is a task and its goals are nested items.",
+      "If the prompt names a plan file or one phase of a plan, start the root from the whole plan with planPath, mark the phases already finished done, then work on this prompt's part under its outcome.",
       candidates.length ? `Earlier roadmaps in this directory: ${candidates.map((entry: any) => `${entry.roadmapId} "${short(entry.title, 48)}" (${entry.complete}/${entry.total} complete, ${entry.actionable} actionable)`).join("; ")}. Continue one with roadmap_update action=adopt roadmapId=<id> instead of starting a duplicate.` : "",
+      paperwork ? `⚠ ${paperwork}` : "",
     ].filter(Boolean).join("\n");
     // Read-only, bounded turn context: the model still authors the plan and
     // performs status transitions. Do not import a generic reasoning scaffold.
@@ -327,7 +367,16 @@ export default function roadmapExtension(pi: ExtensionAPI) {
     if (!ctx?.hasUI) return { action: "continue" };
     const current = ensureLoaded(ctx);
     recordRoadmapTelemetry(ctx.cwd, { cohortVersion, sessionToken, sessionKind: sessionKind(ctx), operation: "input_opportunity", outcome: "not-applicable", eligible: roadmapOpportunityEligible(event?.text), adopted: Boolean(current), settled: Boolean(current && roadmapStateMetrics(current).settled), ...roadmapStateMetrics(current) });
-    if (shouldClearCompletedRoadmapOnInput(current, event)) commit(ctx, null, { reason: "completed-on-next-input" });
+    // Harness-authored continuations are not the operator's prompts; they neither clear a finished plan nor count against an open one.
+    const text = String(event?.text || "").trim();
+    if (!operatorPrompts.isOperatorInput(event) || !text || text.startsWith("/")) return { action: "continue" };
+    paperworkPending = isPaperworkPrompt(text);
+    toolsSincePrompt = 0;
+    if (shouldClearCompletedRoadmapOnInput(current, { text, operator: true })) commit(ctx, null, { reason: "completed-on-next-input" });
+    else {
+      const counted = countPlanPrompt(current);
+      if (counted !== current) commit(ctx, counted);
+    }
     return { action: "continue" };
   });
 
@@ -335,7 +384,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
     description: "Show the active hybrid roadmap checklist",
     handler: async (_args: string, ctx: any) => {
       const current = ensureLoaded(ctx);
-      renderRoadmapWidget(ctx, current);
+      renderRoadmapWidget(ctx, current, signals());
       notify(ctx, formatRoadmapText(current), current ? "info" : "warning");
     },
   });
@@ -351,7 +400,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
       try {
         const parsed = parseStartArgs(stripKnownFlags(args || ""));
         const current = ensureLoaded(ctx);
-        const next = startRoadmap(current, parsed.title, parsed.items, { source: "manual", parentId: parseFlag(args, "parent") });
+        const next = startRoadmap(current, parsed.title, parsed.items, { source: "manual", parentId: parseFlag(args, "parent"), ...USER_COMMAND_SCOPE });
         const nested = Boolean(current && current.id === next.id);
         commit(ctx, next);
         notify(ctx, `${nested ? "Nested subtask roadmap" : "Started root roadmap"} at ${stateFile(ctx.cwd)}\n${summaryLine(next)}`, "info");
@@ -364,7 +413,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
     handler: async (args: string, ctx: any) => {
       try {
         const parsed = parseStartArgs(stripKnownFlags(args || ""));
-        const next = addSubtaskRoadmap(requireState(ctx), parsed.title, parsed.items, { source: "manual", parentId: parseFlag(args, "parent") });
+        const next = addSubtaskRoadmap(requireState(ctx), parsed.title, parsed.items, { source: "manual", parentId: parseFlag(args, "parent"), ...USER_COMMAND_SCOPE });
         commit(ctx, next);
         notify(ctx, `Nested subtask roadmap.\n${summaryLine(next)}`, "info");
       } catch (error: any) { notify(ctx, error?.message || String(error), "warning"); }
@@ -393,6 +442,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
           artifactId: parseFlag(args, "artifact"),
           evidenceIds: parseFlag(args, "evidence") ? [parseFlag(args, "evidence")] : [],
           validateEvidenceId: validateEvidenceId(ctx),
+          ...USER_COMMAND_SCOPE,
         });
         commit(ctx, next);
         notify(ctx, summaryLine(next), "info");
@@ -604,6 +654,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
       ROADMAP_USAGE_GUIDELINE,
       ROADMAP_PROGRESS_GUIDELINE,
       ROADMAP_BATCH_GUIDELINE,
+      ROADMAP_FOCUS_GUIDELINE,
       "Roadmaps are session-bound; with none active, action=show lists earlier roadmaps in the directory and action=adopt roadmapId=<id> continues one instead of starting a duplicate.",
       "Before executing a genuinely new plan, call start (or explicitly authorized replace) with milestones; each phase/milestone must be a roadmap task and each milestone's goals must be items in its nested subtask roadmap. A continuation or compaction is not a new plan: resume the canonical root. Keep permanent tracking at milestone/goal depth; inspect/build/test steps belong in notes and evidence.",
       "Report root outcomes completed/total and blocked outcomes separately from recursive workflow counts; a passing phase is progress, not completion. Only an explicit scope decision changes the outcome inventory.",
@@ -613,7 +664,9 @@ export default function roadmapExtension(pi: ExtensionAPI) {
     ],
     parameters: Type.Object({
       action: StringEnum(ACTION_VALUES),
-      title: Type.Optional(Type.String({ description: "Roadmap title for start/replace/add_subtask, or item title for add" })),
+      title: Type.Optional(Type.String({ description: "Roadmap title for start/replace/add_subtask, item title for add, or the one-line note for park" })),
+      planPath: Type.Optional(Type.String({ description: "With start/replace: the plan file this root roadmap implements" })),
+      scopeChange: Type.Optional(Type.Boolean({ description: "The user changed the plan's scope: add/add_subtask create planned work, promote makes added items planned. Requires note quoting the user's instruction" })),
       items: Type.Optional(Type.Array(Type.String({ description: "Initial flat roadmap items for action=start/replace/add_subtask" }))),
       milestones: Type.Optional(Type.Array(MILESTONE_SCHEMA, { minItems: 1, maxItems: 20, description: "Executable plan hierarchy: milestones become tasks and goals become nested roadmap items" })),
       itemId: Type.Optional(Type.String({ description: "Recursive item id or numeric path such as 2.1.3" })),
@@ -627,7 +680,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
       evidenceId: Type.Optional(Type.String({ description: "Current verifier evidence id to bind to the item fingerprint" })),
       provenance: Type.Optional(StringEnum(PROVENANCE_VALUES)),
       allowUnsubstantiated: Type.Optional(Type.Boolean({ description: "Explicit override; records verified-unsubstantiated rather than proof" })),
-      force: Type.Optional(Type.Boolean({ description: "Explicitly allow a lifecycle transition that otherwise requires settled scope" })),
+      force: Type.Optional(Type.Boolean({ description: "The user's explicit override: allow a lifecycle transition that otherwise requires settled scope, or nesting below the helper level" })),
       focusId: Type.Optional(Type.String({ description: "Item or subroadmap focus for show/export" })),
       offset: Type.Optional(Type.Number({ minimum: 0, description: "Entry offset for bounded show/export" })),
       limit: Type.Optional(Type.Number({ minimum: 1, maximum: 200, description: "Maximum entries for bounded show/export" })),
@@ -657,17 +710,21 @@ export default function roadmapExtension(pi: ExtensionAPI) {
         const previous = state;
         if (action === "start") {
           if (!params.title) throw new RoadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "roadmap_update action=start requires title");
-          commit(ctx, startRoadmap(state, params.title, params.items || [], { source: params.milestones ? "planner-plan" : "manual", parentId: params.parentId, milestones: params.milestones }));
+          commit(ctx, startRoadmap(state, params.title, params.items || [], { source: params.milestones ? "planner-plan" : "manual", parentId: params.parentId, milestones: params.milestones, planPath: params.planPath, scopeChange: params.scopeChange, note: params.note, force: params.force }));
         } else if (action === "replace") {
           if (!params.title) throw new RoadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "roadmap_update action=replace requires title");
-          commit(ctx, params.milestones ? createPlanRoadmap(params.title, params.milestones, { source: "planner-plan" }) : createRoadmap(params.title, params.items || [], { source: "manual" }));
+          commit(ctx, params.milestones ? createPlanRoadmap(params.title, params.milestones, { source: "planner-plan", planPath: params.planPath }) : createRoadmap(params.title, params.items || [], { source: "manual", planPath: params.planPath }));
         } else if (action === "add_subtask") {
           if (!params.title) throw new RoadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "roadmap_update action=add_subtask requires title");
-          commit(ctx, addSubtaskRoadmap(requireState(ctx), params.title, params.items || [], { source: params.milestones ? "planner-plan" : "manual", parentId: params.parentId, milestones: params.milestones }));
+          commit(ctx, addSubtaskRoadmap(requireState(ctx), params.title, params.items || [], { source: params.milestones ? "planner-plan" : "manual", parentId: params.parentId, milestones: params.milestones, scopeChange: params.scopeChange, note: params.note, force: params.force }));
         } else if (action === "add") {
           const titles = [params.title, ...(params.items || [])].filter(Boolean);
           if (!titles.length) throw new RoadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "roadmap_update action=add requires title or items");
-          commit(ctx, addItems(requireState(ctx), titles, { activeRoadmap: true, roadmapId: params.roadmapId, artifactId: params.artifactId, evidenceIds: params.evidenceId ? [params.evidenceId] : [], validateEvidenceId: validateEvidenceId(ctx) }));
+          commit(ctx, addItems(requireState(ctx), titles, { activeRoadmap: true, roadmapId: params.roadmapId, artifactId: params.artifactId, evidenceIds: params.evidenceId ? [params.evidenceId] : [], validateEvidenceId: validateEvidenceId(ctx), scopeChange: params.scopeChange, note: params.note }));
+        } else if (action === "park") {
+          commit(ctx, parkNote(requireState(ctx), params.title, { itemId: params.itemId }));
+        } else if (action === "promote") {
+          commit(ctx, promoteItems(requireState(ctx), [params.itemId, ...(params.itemIds || [])].filter(Boolean), { scopeChange: params.scopeChange, note: params.note }));
         } else if (action === "adopt") {
           if (!params.roadmapId) throw new RoadmapError(ROADMAP_ERROR_CODES.INVALID_OPERATION, "roadmap_update action=adopt requires roadmapId");
           commit(ctx, adoptRoadmap(ctx.cwd, params.roadmapId));
