@@ -42,9 +42,11 @@ assert(source.includes('pi.on("input"'), "roadmap should inspect user sends for 
 assert(source.includes('pi.on("before_agent_start"'), "roadmap should own standalone per-turn guidance independently of topology");
 assert(source.includes('Use roadmap_update proactively for substantive multi-step work'), "roadmap should not wait for explicit tracking requests");
 assert(source.includes('pi.getActiveTools().includes("roadmap_update")'), "roadmap context must respect active tool restrictions");
-assert(source.includes('shouldClearCompletedRoadmapOnInput(current, event)'), "roadmap should clear completed checklists on the next user send");
+assert(source.includes('shouldClearCompletedRoadmapOnInput(current, { text, operator: true })'), "roadmap should clear completed checklists on the next user send");
+assert(source.includes('if (!operatorPrompts.isOperatorInput(event) || !text || text.startsWith("/")) return { action: "continue" };'), "only the operator's own prompts, typed or sent from pi-dash, clear a finished plan or count against an open one");
+assert(source.includes('const counted = countPlanPrompt(current);'), "each operator prompt runs the plan's drift clock");
 assert(source.includes('{ placement: "aboveEditor" }'), "roadmap widget should sit above the editor");
-assert(source.includes('pi.events.emit("roadmap:changed", roadmapSnapshot(current))'), "roadmap should publish every presented state on the extension bus");
+assert(source.includes('pi.events.emit("roadmap:changed", roadmapSnapshot(current, signals()))'), "roadmap should publish every presented state, with its plan focus, on the extension bus");
 assert(!/^\s+renderRoadmapWidget\(ctx, state\);$/m.test(source), "state changes should go through present() so they are published");
 assert(source.includes('overlay: true'), "roadmap-panel should use an overlay");
 assert(source.includes('formatRoadmapText(current)'), "roadmap command should show text fallback");
@@ -53,6 +55,9 @@ assert(source.includes('stateFile(ctx.cwd)'), "roadmap should report durable JSO
 assert(source.includes('StringEnum(ACTION_VALUES)'), "roadmap_update action should be an enum");
 assert(source.includes('StringEnum(STATUS_VALUES)'), "roadmap_update status should be an enum");
 assert(source.includes('"add_subtask"') && source.includes('"replace"'), "roadmap_update should expose safe nesting and explicit replacement actions");
+assert(source.includes('"park"') && source.includes('"promote"'), "roadmap_update should expose parking and explicit promotion of added work");
+assert(source.includes('planPath: Type.Optional') && source.includes('scopeChange: Type.Optional'), "roadmap_update should bind the root to its plan and mark explicit scope changes");
+assert(source.includes('focusBlock(roadmapFocus(current, signals()))'), "the per-turn context is the plan focus, not the active-leaf page");
 assert(source.includes('parentId: Type.Optional') && source.includes('roadmapId: Type.Optional'), "roadmap_update should accept recursive item and roadmap targets");
 assert(source.includes('milestones: Type.Optional') && source.includes('MILESTONE_SCHEMA'), "roadmap_update should accept an atomic executable-plan hierarchy");
 assert(source.includes('each phase/milestone must be a roadmap task'), "tool guidance should map plan milestones to tasks and goals to nested roadmaps");

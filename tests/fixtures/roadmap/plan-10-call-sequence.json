@@ -1,0 +1,500 @@
+{
+ "source": "roadmap_update calls recorded in the PLAN-10 session of 2026-12-16 to 2026-12-18, in order; show/export/report calls omitted, titles clipped, nested roadmap ids replaced by their paths",
+ "calls": [
+  {
+   "action": "start",
+   "title": "Implement PLAN-10 cross-project workspaces in Harness and Fleet",
+   "milestones": [
+    {
+     "title": "M1 · Harness: portable identities and scoped resolution",
+     "goals": [
+      "Operator setup, preview, import, root binding and revocation",
+      "Resolve confirmed checkout identities and test isolation"
+     ]
+    },
+    {
+     "title": "M2 · Harness: dependencies and scoped search",
+     "goals": [
+      "Resolve versioned npm edges and choose checkout targets",
+      "Deliver paged, attributed ripgrep search with bounded partial results"
+     ]
+    },
+    {
+     "title": "M3 · Harness: CodeGraph and Semgrep",
+     "goals": [
+      "Join exports and consumer imports with graph and test evidence",
+      "Run isolated per-checkout scans and check provider parity and degradation"
+     ]
+    },
+    {
+     "title": "M4 · Fleet + Harness: transport and presence",
+     "goals": [
+      "Implement paired restricted SSH client/relay and receiver policy",
+      "Group copies, presence, differences and overlap without changing session routing"
+     ]
+    },
+    {
+     "title": "M5 · Harness: governed sharing",
+     "goals": [
+      "Approval-bound publication, withdrawal and audience checks",
+      "Shared recall with attribution, version filtering, conflict handling and isolation tests"
+     ]
+    },
+    {
+     "title": "M6 · Integration and acceptance",
+     "goals": [
+      "Exercise both directions with disposable simulated hosts, failure cases and reconnect",
+      "Run repository gates, review, document operations and record O1–O5 evidence",
+      "Run the approved synthetic two-machine pilot"
+     ]
+    }
+   ]
+  },
+  {
+   "action": "set_status",
+   "itemId": "1.1.1",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "1",
+    "2.1.2"
+   ],
+   "status": "done",
+   "cascade": true
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "2",
+    "3"
+   ],
+   "status": "done",
+   "cascade": true
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "4",
+    "5"
+   ],
+   "status": "done",
+   "cascade": true
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.3",
+   "status": "blocked"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "6.1.1",
+    "6.1.2"
+   ],
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "add_subtask",
+   "refused": true,
+   "parentId": "6",
+   "title": "Prepare the local ↔ ghome live acceptance runbook (offline only)",
+   "items": [
+    "Check candidate commands and isolation requirements using lo",
+    "Document approval gates, exact procedures, expected evidence",
+    "Validate command syntax and coverage offline without running"
+   ]
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "Prepare and syntax-check an offline live acceptance runbook for this mac"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.4",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.4",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.4",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "6.1.3",
+    "6"
+   ],
+   "status": "blocked"
+  },
+  {
+   "action": "add",
+   "refused": true,
+   "parentId": "6",
+   "title": "Step A · Local product corrections and regression sources for P1–P6 (no"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "Step A · Local product corrections and regression sources for P1–P6 (no"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.5",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.5",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "Step B · Isolated local regressions, simulator, quality gates and candid"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.6",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.6",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.6",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.6",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "add",
+   "parentId": "6",
+   "roadmapId": "root",
+   "title": "M6 · Review held runbook and draft staged two-owner approval checklist ("
+  },
+  {
+   "action": "set_status",
+   "itemId": "7",
+   "status": "archived"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "Review M6 runbook and draft staged two-owner approval checklist (documen"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.7",
+   "status": "done"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "M6 · Adjudicate stages 0–8 from local evidence; record reviewer decision"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.8",
+   "status": "done"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "M6 · Walk through Stage 0 and record attributable owner answers in the c"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.9",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.9",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "M6 · Rerun the isolated offline two-host simulation and report fresh evi"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "M6 · Propose fail-safe trial controls for delayed ghome recovery, includ"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.10",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.10",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.11",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.11",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "M6 · Design and implement an offline independent containment lab"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "M6 · Validate offline containment faults, deadlines and recovery hold; r"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.12",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.12",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.13",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.13",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.13",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.13",
+   "status": "verified",
+   "evidence": true
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "add",
+   "roadmapId": "6.1",
+   "title": "M6 · Read-only review of O1–O5 implementation, recorded tests, gaps and"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.14",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6",
+   "status": "blocked"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.14",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemId": "6.1.9",
+   "status": "paused"
+  },
+  {
+   "action": "add",
+   "roadmapId": "2.1",
+   "title": "O1 findings 1–2: distinguish installed, locked and declared dependencies"
+  },
+  {
+   "action": "add",
+   "roadmapId": "3.1",
+   "title": "Local O2 findings 3–4: limit positive joins to current public exports an"
+  },
+  {
+   "action": "add",
+   "roadmapId": "3.1",
+   "title": "O1/local O2 finding 5: packaged Pi registered-tool workflow, operator in"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "2",
+    "3"
+   ],
+   "status": "active"
+  },
+  {
+   "action": "active",
+   "itemId": "2.1.3"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "2.1.3",
+    "3.1.3"
+   ],
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemId": "2",
+   "status": "done"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "3.1.4",
+    "3"
+   ],
+   "status": "done"
+  },
+  {
+   "action": "add",
+   "roadmapId": "3.1",
+   "title": "O1/local O2 release gate: rerun the full deterministic Harness suite on"
+  },
+  {
+   "action": "active",
+   "itemId": "3.1.5"
+  },
+  {
+   "action": "set_status",
+   "itemId": "3.1.5",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "3.1.5",
+    "3"
+   ],
+   "status": "done"
+  },
+  {
+   "action": "add",
+   "roadmapId": "3.1",
+   "title": "Fix the workspace Pi prerequisite diagnostic, pass both affected tests,"
+  },
+  {
+   "action": "active",
+   "itemId": "3.1.6"
+  },
+  {
+   "action": "set_status",
+   "itemId": "3.1.6",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "3.1.6",
+    "3"
+   ],
+   "status": "done"
+  },
+  {
+   "action": "add",
+   "roadmapId": "3.1",
+   "title": "O1/local O2: establish the Harness distribution from the passing source"
+  },
+  {
+   "action": "active",
+   "itemId": "3.1.7"
+  },
+  {
+   "action": "set_status",
+   "itemId": "3.1.7",
+   "status": "active"
+  },
+  {
+   "action": "set_status",
+   "itemIds": [
+    "3.1.7",
+    "3"
+   ],
+   "status": "done"
+  }
+ ]
+}

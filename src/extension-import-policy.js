@@ -66,6 +66,8 @@ const EXTENSION_IMPORT_ALLOWLIST = Object.freeze([
   "src/extension-telemetry.js",
   "src/prompt-suggestion-policy.js",
   "src/prompt-suggestion-model.js",
+  "src/plan-focus.js",
+  "src/operator-prompt.js",
   "src/swarm-child-channel.js",
   "src/swarm-contracts.js",
   "src/role-result-schemas.js",
