@@ -14,11 +14,19 @@ const DEFAULT_CONTEXT_CHARS = 6000;
 const MAX_OUTPUT_CHARS = 12000;
 const MAX_SKILL_CONTEXT_CHARS = 800;
 const MAX_DIRECTION_CHARS = 2000;
+const MAX_PLAN_FOCUS_CHARS = 800;
 const PUBLIC_MESSAGE_CHARS = 900;
 // The latest assistant reply usually ends with its outcome and next step, so it keeps more.
 const LATEST_REPLY_CHARS = 2400;
 
-const SYSTEM_PROMPT = `You are suggesting the user's next prompt in a command-line coding assistant. Return ONLY one concise, complete prompt for the best next step. It may be multiple lines when a structured prompt is genuinely more useful. Do not quote it. Aim for at most 240 characters, but always finish the prompt and never end it with an ellipsis. If there is no useful next step, return an empty string. When a direction for the next prompt is supplied, make the prompt follow it: it carries the user's intent, opinions, and constraints.`;
+const SYSTEM_PROMPT = `You are suggesting the user's next prompt in a command-line coding assistant. Return ONLY one concise, complete prompt for the best next step. It may be multiple lines when a structured prompt is genuinely more useful. Do not quote it. Aim for at most 240 characters, but always finish the prompt and never end it with an ellipsis. If there is no useful next step, return an empty string. Write it as the user's instruction to the assistant, never as a question to the user.
+
+Rules, in order of priority:
+1. When a direction for the next prompt is supplied, make the prompt follow it: it carries the user's intent, opinions, and constraints.
+2. When a plan focus is supplied, suggest the one concrete step of real work (implement, run, test, fix, measure) that most directly advances an open outcome it lists. When it reports drift (a line starting with a warning sign), suggest returning to the open outcome it names.
+3. Do not suggest drafting, preparing, auditing, reviewing or revising an approval, sign-off, readiness, intake, decision or evidence-request document, such as a packet, checklist, template, matrix, memo, record, runbook, tracker or worksheet, unless the plan focus lists that document or the user's latest message asked for it. Do not suggest re-auditing or another revision of something already reviewed or revised once. Suggest doing the work itself instead.
+4. The user is the only owner, approver and reviewer. Do not suggest contacting, assigning, routing to or waiting for other owners, approvers or sign-off roles. When work is blocked on a decision, suggest the instruction that makes the decision, or the next open work that does not depend on it.
+5. State only the work to do next. Never include restrictions, limits, holds, gate statuses or conditions, whether new or copied from earlier messages: the assistant already has them. Wording such as "Keep X on hold", "No commands or file changes", "planning only", "offline only", "without running Y", "inventing nothing" or "preserving all gates" must not appear in the prompt. Never add a restriction the user did not state and never make one stricter.`;
 
 const PROVIDER_PATTERN = /^[A-Za-z0-9_.-]{1,80}$/;
 const MODEL_ID_PATTERN = /^[A-Za-z0-9_.:/@+-]{1,200}$/;
@@ -113,7 +121,7 @@ function inspectModelConfig(registry, { env = process.env } = {}) {
 
 function validatePacket(packet, maxContextChars = MAX_CONTEXT_CHARS) {
   if (!packet || typeof packet !== "object" || Array.isArray(packet)) throw modelError("invalid-packet", "prompt suggestion packet must be an object");
-  const allowed = new Set(["publicRecentContext", "skillContext", "direction"]);
+  const allowed = new Set(["publicRecentContext", "skillContext", "direction", "planFocus"]);
   const extra = Object.keys(packet).filter((key) => !allowed.has(key));
   if (extra.length) throw modelError("invalid-packet", `prompt suggestion packet has unsupported fields: ${extra.join(",")}`);
   const bounded = (field, max) => {
@@ -127,6 +135,7 @@ function validatePacket(packet, maxContextChars = MAX_CONTEXT_CHARS) {
     publicRecentContext: bounded("publicRecentContext", contextMax),
     skillContext: bounded("skillContext", MAX_SKILL_CONTEXT_CHARS),
     direction: bounded("direction", MAX_DIRECTION_CHARS),
+    planFocus: bounded("planFocus", MAX_PLAN_FOCUS_CHARS),
   };
 }
 
@@ -172,11 +181,12 @@ async function requestModelSuggestion({ registry, config, packet, signal, maxCon
   if (bounded.publicRecentContext) scanPromptText(bounded.publicRecentContext, MAX_CONTEXT_CHARS);
   if (bounded.skillContext) scanPromptText(bounded.skillContext, MAX_SKILL_CONTEXT_CHARS);
   if (bounded.direction) scanPromptText(bounded.direction, MAX_DIRECTION_CHARS);
+  if (bounded.planFocus) scanPromptText(bounded.planFocus, MAX_PLAN_FOCUS_CHARS);
 
   const model = registry.find(config.provider, config.modelId);
   if (!model) throw modelError("model-unavailable", `configured prompt suggestion model is not available: ${formatModelRef(config)}`);
 
-  const userText = `Recent chat context:\n${bounded.publicRecentContext || "(none)"}${bounded.skillContext ? `\n\n${bounded.skillContext}` : ""}${bounded.direction ? `\n\nDirection for the next prompt:\n${bounded.direction}` : ""}`;
+  const userText = `Recent chat context:\n${bounded.publicRecentContext || "(none)"}${bounded.skillContext ? `\n\n${bounded.skillContext}` : ""}${bounded.planFocus ? `\n\nPlan focus:\n${bounded.planFocus}` : ""}${bounded.direction ? `\n\nDirection for the next prompt:\n${bounded.direction}` : ""}`;
   let response;
   try {
     response = await registry.complete(model, {
@@ -206,6 +216,7 @@ module.exports = {
   LATEST_REPLY_CHARS,
   MAX_CONTEXT_CHARS,
   MAX_DIRECTION_CHARS,
+  MAX_PLAN_FOCUS_CHARS,
   MAX_OUTPUT_CHARS,
   MAX_SKILL_CONTEXT_CHARS,
   PUBLIC_MESSAGE_CHARS,

@@ -68,6 +68,7 @@ const ROLE_MUTATION_MODE = ROLE_RUNTIME_CONFIG.mutationMode;
 const { normalizeRouterMode, decideRoleRoute, compactRouterDecision, authorizeWorkerShadowCanary, workerShadowCanaryScopeSafe, buildWorkerShadowCanaryTopology, ROUTER_CLASSIFIER_VERSION, WORKER_SHADOW_CANARY_MODEL, WORKER_SHADOW_CANARY_THINKING_LEVEL } = require(join(LIB_ROOT, "src", "role-router.js"));
 const { buildTaskScaffold, buildTaskDecomposition, classifyTaskModality, resolveTaskObjective, taskObjectiveFromSession, USER_TASK_ENTRY_TYPE } = require(join(LIB_ROOT, "src", "task-modality.js"));
 const { classifyObsidianIntent } = require(join(LIB_ROOT, "src", "obsidian-intent.js"));
+const { createOperatorPromptTracker } = require(join(LIB_ROOT, "src", "operator-prompt.js"));
 const { listBuiltInRoleTopologies, getBuiltInRoleTopology } = require(join(LIB_ROOT, "src", "role-topologies.js"));
 const { buildFanout } = require(join(LIB_ROOT, "src", "plan-fanout.js"));
 const { recipeSummary, listInstalled, recommendRecipes, installRecipe, lintRecipes, upgradePreview } = require(join(LIB_ROOT, "src", "topology-recipes.js"));
@@ -1969,6 +1970,7 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
   if (!ENABLED) return;
   pi = instrumentExtensionCommands(pi, { extension: "reasoning-runtime", version: EXTENSION_VERSION }) as ExtensionAPI;
   projectMemoryTelemetryEmitter = (event: any) => { try { pi.events?.emit?.("project-memory:telemetry", event); } catch {} };
+  const operatorPrompts = createOperatorPromptTracker(pi.events);
 
   pi.on("session_start", async (_event, ctx: any) => {
     const start = Date.now();
@@ -2031,8 +2033,11 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
   pi.on("input", async (event: any, ctx: any) => {
     if (!runtime) return { action: "continue" };
     startTypesafeTurn(runtime, event, ctx);
-    if (!event.streamingBehavior) runtime.extensionPrompt = event.source === "extension";
-    if (event.source === "extension") return { action: "continue" };
+    // A prompt the operator sends from pi-dash arrives as source "extension" too;
+    // it is their task statement, so only harness-authored prompts keep the previous objective.
+    const harnessPrompt = event.source === "extension" && !operatorPrompts.isOperatorInput(event);
+    if (!event.streamingBehavior) runtime.extensionPrompt = harnessPrompt;
+    if (harnessPrompt) return { action: "continue" };
     const inputText = String(event.text || "");
     runtime.skillMutationAuthorized = event.streamingBehavior ? Boolean(runtime.skillMutationAuthorized || explicitSkillGovernanceIntent(inputText)) : explicitSkillGovernanceIntent(inputText);
     const explicitSkillIds = runtime.boundary.skills?.resolveExplicitInvocation?.(inputText) || [];

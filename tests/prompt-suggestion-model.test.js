@@ -8,6 +8,7 @@ const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 const {
   MAX_DIRECTION_CHARS,
+  MAX_PLAN_FOCUS_CHARS,
   configPath,
   formatModelRef,
   inspectModelConfig,
@@ -102,6 +103,27 @@ assert.equal(parseModelRef("provider/model with space"), null);
     () => requestModelSuggestion({ registry, config: loaded.config, packet: { ...packet, direction: "x".repeat(MAX_DIRECTION_CHARS + 1) } }),
     (error) => error.reasonCode === "invalid-packet",
     "overlong directions are rejected",
+  );
+
+  // Suggestions stay on the plan: no unlisted process documents, no added or tightened restrictions.
+  const systemPrompt = calls[0].context.systemPrompt;
+  assert.match(systemPrompt, /Do not suggest drafting, preparing, auditing, reviewing or revising an approval, sign-off, readiness, intake, decision or evidence-request document/, "process documents are not suggested");
+  assert.match(systemPrompt, /unless the plan focus lists that document or the user's latest message asked for it/, "a document the plan lists or the user asked for stays allowed");
+  assert.match(systemPrompt, /Do not suggest re-auditing or another revision of something already reviewed or revised once/, "a revised document is not sent around again");
+  assert.match(systemPrompt, /The user is the only owner, approver and reviewer\. Do not suggest contacting, assigning, routing to or waiting for other owners, approvers or sign-off roles/, "no committee is suggested");
+  assert.match(systemPrompt, /Never include restrictions, limits, holds, gate statuses or conditions, whether new or copied from earlier messages/, "restrictions are not carried from one suggestion into the next");
+  assert.match(systemPrompt, /Never add a restriction the user did not state and never make one stricter/, "restrictions are neither added nor tightened");
+  assert.match(systemPrompt, /most directly advances an open outcome it lists/, "the plan focus selects the next step");
+  assert.match(systemPrompt, /When it reports drift[^.]*suggest returning to the open outcome it names/, "drift is answered by the way back");
+  assert.doesNotMatch(calls[0].context.messages[0].content[0].text, /Plan focus:/, "without a plan anchor the request is unchanged");
+
+  const planFocus = "Plan: PLAN-10 cross-project workspaces (PLAN-10-cross-project-workspaces.md) · outcomes 5/6\nOpen: M6 Integration and acceptance";
+  await requestModelSuggestion({ registry: recordingRegistry, config: loaded.config, packet: { ...packet, planFocus, direction: "keep it short" } });
+  assert.match(calls[2].context.messages[0].content[0].text, /Plan focus:\nPlan: PLAN-10 cross-project workspaces[^\n]*\nOpen: M6 Integration and acceptance\n\nDirection for the next prompt:\nkeep it short$/, "the plan focus reaches the model between the context and the direction");
+  await assert.rejects(
+    () => requestModelSuggestion({ registry, config: loaded.config, packet: { ...packet, planFocus: "x".repeat(MAX_PLAN_FOCUS_CHARS + 1) } }),
+    (error) => error.reasonCode === "invalid-packet",
+    "an overlong plan focus is rejected",
   );
 
   await assert.rejects(

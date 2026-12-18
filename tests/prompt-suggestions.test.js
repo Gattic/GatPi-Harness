@@ -11,7 +11,7 @@ assert.match(source, /requestModelSuggestion\(/, "prompt refinement should call 
 assert.match(source, /registry: options\.registry, config: loaded\.config/, "prompt refinement should pass the model registry and machine-wide configuration");
 assert.doesNotMatch(source, /PI_HERMES_MODEL|PI_HERMES_PROVIDER|PI_HERMES_PROMPT_TIMEOUT_MS|SHARED_HERMES_POLICY/, "the extension must not configure a Hermes provider or suggestion deadline");
 const requestBody = source.match(/async function requestPromptModelSuggestion[\s\S]*?\n}/)?.[0] || "";
-assert.match(requestBody, /try \{[\s\S]*const packet = promptSuggestionPacket\(sessionManager, cwd, options\.direction\)/, "prompt packet construction should be contained by the non-fatal request boundary");
+assert.match(requestBody, /try \{[\s\S]*const packet = promptSuggestionPacket\(sessionManager, cwd, options\.direction, plan\)/, "prompt packet construction should be contained by the non-fatal request boundary");
 assert.doesNotMatch(source, /requestPromptModelSuggestion\(promptSuggestionPacket\(/, "render-time code must not construct provider packets outside the non-fatal request boundary");
 assert.match(source, /readModelConfig\(\)/, "prompt refinement should read the machine-wide model configuration");
 assert.match(source, /readPromptSuggestionTelemetryEvents/, "prompt policy should preserve only explicitly compatible historical suggestion evidence");
