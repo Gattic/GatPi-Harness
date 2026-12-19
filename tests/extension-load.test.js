@@ -149,7 +149,11 @@ function stubPi(registered, events = { on: () => {}, off: () => {}, emit: () => 
           const scanner = writeFakeExecutable(path.join(fixture, ".pi", "scanner"), `
 const fs = require('node:fs');
 if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
-  fs.appendFileSync('.pi/scans', 'scan\\n');
+  if (process.argv.at(-1) === '-') {
+    fs.appendFileSync('.pi/probes', JSON.stringify(process.argv.slice(2)) + '\\n');
+    process.exit(0);
+  }
+  fs.appendFileSync('.pi/scans', JSON.stringify(process.argv.slice(2)) + '\\n');
   console.log(JSON.stringify({ results: [{ check_id: 'fixture.security', path: 'src/auth.js', start: { line: 1, col: 1 }, extra: { severity: 'WARNING', message: 'Review fixture finding' } }], errors: [] }));
 }
 `);
@@ -172,7 +176,11 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           assert.match(result.content[0].text, /Semgrep security checkpoint: findings/);
           assert.match(result.content[0].text, /fixture.security/);
           assert.equal(courier ? result.details.ok : result.details.evidence.ok, true, "optional findings do not overwrite baseline verifier outcomes");
-          assert.equal(fs.readFileSync(path.join(fixture, ".pi/scans"), "utf8").trim().split("\n").length, 1);
+          const calls = file => fs.readFileSync(path.join(fixture, ".pi", file), "utf8").trim().split("\n").map(line => JSON.parse(line));
+          assert.deepEqual(calls("scans").map(args => args.at(-1)), ["src/auth.js"], "exactly one project scan");
+          const probes = calls("probes");
+          assert.equal(probes.length, 1, "one cached stdin preflight");
+          assert(probes[0].includes("--strict") && !probes[0].includes("--validate"));
           if (!courier) {
             process.env.PI_SEMGREP_BIN = path.join(fixture, "missing-scanner");
             const required = await tool.execute("required-security", { operation: "run", profile: "changed", input: { ...input, requiredProviders: ["semgrep"] } }, undefined, undefined, { cwd: fixture });

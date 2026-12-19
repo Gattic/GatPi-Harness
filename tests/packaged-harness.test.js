@@ -9,6 +9,7 @@ const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 const { tmpFixture } = require("./helpers/tmp-fixture");
+const { packagedTree } = require("./helpers/packaged-harness");
 const { requirePiPackageRoot } = require("./helpers/pi-install");
 const { CAPABILITIES } = require("./helpers/capabilities");
 
@@ -20,23 +21,6 @@ const tmp = tmpFixture("pi-packaged-harness-");
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^PI_(ROLE|HARNESS|QUEUE|CODING_AGENT)/.test(key)));
 env.PI_CODING_AGENT_DIR = path.join(tmp, "agent");
 
-/** Tracked and new files under the manifest's paths, the way the package assembler takes them from a commit. */
-function shippedFiles() {
-  const listed = spawnSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ...manifest.files], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  assert.equal(listed.status, 0, listed.stderr);
-  const excluded = (file) => manifest.exclude.some((entry) => file === entry || file.startsWith(`${entry}/`));
-  return listed.stdout.split("\0").filter((file) => file && !excluded(file) && fs.existsSync(path.join(root, file)));
-}
-
-function packagedTree(name) {
-  const tree = path.join(tmp, name, "node_modules", "@gattic", "gatpi", "harness");
-  for (const file of shippedFiles()) {
-    fs.mkdirSync(path.dirname(path.join(tree, file)), { recursive: true });
-    fs.copyFileSync(path.join(root, file), path.join(tree, file));
-  }
-  return tree;
-}
-
 function filesUnder(dir) {
   return fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => path.join(entry.parentPath, entry.name)).sort();
 }
@@ -46,7 +30,7 @@ for (const file of [...manifest.files, ...manifest.exclude]) assert.ok(fs.exists
 for (const file of manifest.files) assert.doesNotMatch(file, /^(tests|docs|patches|wiki|examples|types|config\/site)(\/|$)/, `${file} is not development or deployment material`);
 for (const entry of manifest.exclude) assert.ok(manifest.files.some((file) => entry.startsWith(`${file}/`)), `${entry} is inside a shipped path`);
 
-const tree = packagedTree("first");
+const tree = packagedTree(path.join(tmp, "first"));
 assert.ok(!fs.existsSync(path.join(tree, "config", "site")), "the deployment's configuration is not shipped");
 assert.ok(!fs.existsSync(path.join(tree, "extensions", "pi-queue")) && !fs.existsSync(path.join(tree, "src", "pi-queue")), "the request queue is not shipped");
 
@@ -109,7 +93,7 @@ assert.equal(settings().theme, "dark");
 // Machine configuration belongs to the agent directory, not the replaced package.
 fs.writeFileSync(path.join(agentDir, "delegate-model.json"), JSON.stringify({ provider: "worker", idPrefix: "local-" }));
 fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({ providers: { worker: { models: [{ id: "local-2" }] } } }));
-const next = packagedTree("second");
+const next = packagedTree(path.join(tmp, "second"));
 assert.equal(install(next).status, 0);
 assert.deepEqual(settings().extensions, entries(next), "the first version's entries are replaced, not kept beside the second's");
 assert.equal(settings().defaultProvider, primary.defaultProvider);

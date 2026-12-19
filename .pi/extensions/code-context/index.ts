@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "node:path";
 const require = createRequire(import.meta.url);
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { createCodeContextService, codegraphMissingIndexHint } = require(join(LIB_ROOT, "src", "code-context-service.js"));
+const { workspaceFields } = require(join(LIB_ROOT, "src", "project-scope.js"));
 const { assessEligibility } = require(join(LIB_ROOT, "src", "codegraph-eligibility.js"));
 
 const Operation = StringEnum(["repoMap", "search", "symbolGet", "symbolRelations", "buildQuery", "changeImpact", "diagnostics"] as const);
@@ -82,6 +83,7 @@ export default function codeContextExtension(pi: ExtensionAPI) {
       "Use symbolGet detail=body only for a localized symbol/range. Use live LSP for semantic references/rename, CodeGraph for dependency questions, and Semgrep at risk-focused verification checkpoints; none is a mandatory prelude to every edit.",
     ],
     parameters: Type.Object({
+      ...workspaceFields(Type),
       operation: Type.Optional(Operation),
       path: Type.Optional(Type.String({ description: "Project path inside the current cwd." })),
       task: Type.Optional(Type.String()),
@@ -120,7 +122,9 @@ export default function codeContextExtension(pi: ExtensionAPI) {
     }),
     async execute(_id: string, params: any, signal: AbortSignal | undefined, _update: any, ctx: ToolContext) {
       const input = { ...mergeInput(params), contentVisible: !pending.get(_id)?.nested };
-      const result = await service.execute(ctx, input.operation || "repoMap", input, signal);
+      const progress = (row: any) => _update?.({ content: [{ type: "text", text: JSON.stringify(row) }], details: { partial: true, results: [row] } });
+      const result = await service.execute(ctx, input.operation || "repoMap", input, signal, progress);
+      if (input.targets !== undefined) return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
       return { content: [{ type: "text", text: service.render(result) }], details: result };
     },
   });

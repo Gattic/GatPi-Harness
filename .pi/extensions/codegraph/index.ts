@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
+const { workspaceFields, workspaceTool } = require("../../../src/project-scope.js");
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const {
   createCodegraphAdapter,
@@ -222,8 +223,8 @@ export default function codegraphExtension(pi: ExtensionAPI) {
     description: "Search CodeGraph symbols/nodes. Returns ranked symbol cards within a token budget; verbose=true returns raw JSON.",
     promptSnippet: "Search indexed symbols/nodes with CodeGraph",
     promptGuidelines: ["Use codegraph_query for an explicit graph-backed lookup or provider diagnosis; do not repeat sufficient code_context results."],
-    parameters: Type.Object({ search: Type.String({ description: "Symbol or text to search for." }), path: PathField, limit: Type.Optional(Type.Number({ description: "Maximum results; default 10, maximum 200." })), kind: Type.Optional(Type.String({ description: "Optional node kind filter, e.g. function, class, method, file." })), verbose: VerboseField, budgetTokens: BudgetField, timeoutMs: TimeoutField }),
-    async execute(_id: string, params: any, signal: AbortSignal | undefined, _update: any, ctx: any) { return adapter.query(ctx, params || {}, signal); },
+    parameters: Type.Object({ ...workspaceFields(Type), search: Type.String({ description: "Symbol or text to search for." }), path: PathField, limit: Type.Optional(Type.Number({ description: "Maximum results; default 10, maximum 200." })), kind: Type.Optional(Type.String({ description: "Optional node kind filter, e.g. function, class, method, file." })), verbose: VerboseField, budgetTokens: BudgetField, timeoutMs: TimeoutField }),
+    async execute(_id: string, params: any, signal: AbortSignal | undefined, _update: any, ctx: any) { return params?.targets !== undefined ? workspaceTool(ctx, "graph", params, signal, _update) : adapter.query(ctx, params || {}, signal); },
   });
 
   pi.registerTool({

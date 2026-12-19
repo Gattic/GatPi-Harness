@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
+const { workspaceFields, workspaceTool } = require("../../../src/project-scope.js");
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const {
   createSemgrepAdapter,
@@ -72,8 +73,8 @@ export default function semgrepExtension(pi: ExtensionAPI) {
     description: "Combine Semgrep findings with CodeGraph affected-test hints. Returns a bounded finding view plus advisory test hints; verbose=true returns the raw payload.",
     promptSnippet: "Scan changed files with Semgrep and map finding files to likely tests with CodeGraph",
     promptGuidelines: ["Use semgrep_codegraph for one combined security scan and impact lookup when a checkpoint has not already provided it; do not repeat codegraph_affected for the same files.", "Treat findings and graph test hints as advisory, not proof of safety or exhaustive coverage. Keep baseline verification; report missing providers explicitly."],
-    parameters: Type.Object({ path: PathField, files: FilesField, scanAll: Type.Optional(Type.Boolean({ description: "Scan the whole project instead of defaulting to changed files." })), config: ConfigField, configs: ConfigField, severity: SeverityField, include: GlobField, exclude: GlobField, depth: Type.Optional(Type.Number({ description: "CodeGraph dependency traversal depth; default 5." })), codegraphTimeoutMs: Type.Optional(Type.Number({ description: "Timeout for the CodeGraph affected-test supplement." })), verbose: VerboseField, budgetTokens: BudgetField, timeoutMs: TimeoutField }),
-    async execute(_id: string, params: any, signal: AbortSignal | undefined, _update: any, ctx: ToolContext) { return adapter.codegraph(ctx, params || {}, signal); },
+    parameters: Type.Object({ ...workspaceFields(Type), filesByTarget: Type.Optional(Type.Record(Type.String(), Type.Array(Type.String()), { description: "Explicit relative caller files per resolved checkout key; includes clean consumers." })), path: PathField, files: FilesField, scanAll: Type.Optional(Type.Boolean({ description: "Scan the whole project instead of defaulting to changed files." })), config: ConfigField, configs: ConfigField, severity: SeverityField, include: GlobField, exclude: GlobField, depth: Type.Optional(Type.Number({ description: "CodeGraph dependency traversal depth; default 5." })), codegraphTimeoutMs: Type.Optional(Type.Number({ description: "Timeout for the CodeGraph affected-test supplement." })), verbose: VerboseField, budgetTokens: BudgetField, timeoutMs: TimeoutField }),
+    async execute(_id: string, params: any, signal: AbortSignal | undefined, _update: any, ctx: ToolContext) { if (params?.filesByTarget && !params.targets) throw new Error("filesByTarget requires targets"); return params?.targets !== undefined ? workspaceTool(ctx, "scan", params, signal, _update) : adapter.codegraph(ctx, params || {}, signal); },
   });
 
   pi.registerTool({

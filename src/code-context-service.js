@@ -231,7 +231,7 @@ function createCodeContextService(options = {}) {
     const items = (result.details.diagnostics || []).map((row) => createDiagnostic({ provider: row.provider || row.source || result.details.backend || "diagnostics", revision, path: row.path || row.file, range: row.range || { startLine: row.line || 1, startColumn: row.column || 1, endLine: row.endLine || row.line || 1, endColumn: row.endColumn || Number(row.column || 1) + 1 }, severity: row.severity, code: row.code, message: row.message, freshness: result.details.freshness || "fresh", degradation: result.details.degradation, gatingSafe: result.details.gatingSafe === true, provenance: [{ provider: result.details.backend || "diagnostics", operation: "diagnostics" }] }));
     return createRetrievalEnvelope({ provider: result.details.backend || "diagnostics", itemType: "diagnostic", strategyId: "diagnostics", revision, freshness: result.details.freshness || "fresh", degradation: result.details.degradation, gatingSafe: result.details.gatingSafe === true, items });
   }
-  async function execute(ctx, operation, params = {}, signal) {
+  async function execute(ctx, operation, params = {}, signal, progress) {
     const root = path.resolve(ctx?.cwd || params.root || process.cwd());
     const rollout = resolveRolloutMode(root, requestedMode, { reportPath: options.benchmarkReport });
     const activeMode = rollout.effective;
@@ -240,6 +240,13 @@ function createCodeContextService(options = {}) {
     telemetry.emit("query.classified", { queryId, strategyId, operation, rolloutMode: activeMode, requestedMode: rollout.requested, rolloutAuthorized: rollout.authorized });
     if (operation === "repoMap") telemetry.emit("budget.planned", { queryId, strategyId, budgetTokens: params.budgetTokens || 1200, rolloutMode: activeMode });
     if (activeMode === "off") return createRetrievalEnvelope({ provider: "code-context", strategyId: "off", items: [], degradation: { code: "disabled", message: "PI_CODE_CONTEXT_MODE=off", retryable: false } });
+    if (params.targets !== undefined) {
+      if (operation !== "search") throw new Error("Workspace targets require search");
+      const reply = await require("./project-scope.js").workspaceQuery(root, "search", params, { signal, progress });
+      const freshness = reply.results.some(row => row.status === "stale") ? "stale" : reply.complete ? "fresh" : "unknown";
+      const items = reply.results.map(row => ({ id: row.key, provider: row.provider || "workspace", signature: `${row.key}: ${row.status}`, gatingSafe: false }));
+      return { ...reply, provider: "workspace", queryId: deterministicId("workspace", { queryId, workspace: reply.workspace, targets: items.map(item => item.id) }), freshness, gatingSafe: false, truncated: Boolean(reply.next || reply.results.some(row => row.truncated)), items };
+    }
     telemetry.emit("provider.started", { queryId, strategyId, provider: operation, rolloutMode: activeMode });
     const started = Date.now();
     try {

@@ -72,7 +72,7 @@ function dedupeAndRank(matches, query, mode, revision) {
   }
   return cards.sort((a, b) => Number(b.score) - Number(a.score) || a.path.localeCompare(b.path) || a.range.startLine - b.range.startLine || a.range.startColumn - b.range.startColumn || a.id.localeCompare(b.id));
 }
-function buildArgs(root, params, internalLimit) {
+function buildArgs(root, params, internalLimit, excluded = []) {
   const query = String(params.query || "");
   if (!query) throw new Error("query is required");
   const mode = params.mode || "fixed";
@@ -87,7 +87,8 @@ function buildArgs(root, params, internalLimit) {
     const globs = { javascript: "*.{js,jsx,mjs,cjs}", typescript: "*.{ts,tsx,mts,cts}", python: "*.py", cpp: "*.{c,cc,cpp,cxx,h,hh,hpp}", c: "*.{c,h}", cuda: "*.{cu,cuh}", go: "*.go", rust: "*.rs" }[language];
     if (globs) args.push("--glob", globs);
   }
-  args.push(query);
+  for (const dir of excluded) args.push("--glob", `!/${dir}/**`);
+  args.push("--no-config", "--", query);
   for (const searchPath of paths) args.push(normalizeSearchPath(root, searchPath));
   return { args, mode };
 }
@@ -108,7 +109,7 @@ function createLexicalSearchAdapter(overrides = {}) {
     const projectPath = path.resolve(root);
     const started = Date.now();
     const limit = clamp(params.limit, config.defaultLimit, 100);
-    const { args, mode } = buildArgs(projectPath, params, config.internalLimit);
+    const { args, mode } = buildArgs(projectPath, params, config.internalLimit, overrides.excludedDirectories);
     const run = await runRg(projectPath, args, { ...config, signal });
     const parsed = parseRgJson(run.stdout, projectPath);
     const revision = revisionId(workingTreeRevision(projectPath, { configuration: params.configuration }));

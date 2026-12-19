@@ -239,6 +239,18 @@ class ProjectMemoryAdapter {
   }
   metadata() { const selection = this.selection ? Object.fromEntries(Object.entries(this.selection).filter(([key]) => key !== "path")) : null; return { selection, readiness: this.readiness, selectionId: this.selection?.selectionId || null, projectKey: this.selection?.projectKey || null }; }
   status() { return this.enabled ? { ...this.metadata(), ...this.store.status() } : { ...noopResult("projectMemory.status"), ...this.metadata() }; }
+  publicationCandidates() {
+    if (!this.enabled || this.store.identity.root !== path.resolve(this.store.cwd)) return { outcome: "disabled", entries: [] };
+    const notes = Object.values(this.store.status().kinds);
+    if (notes.some(note => note.exists && !note.integrity?.ok)) return { outcome: "integrity", entries: [] };
+    const entries = this.store.list({ includeExpired: true });
+    const excluded = new Set(entries.flatMap(entry => [...entry.supersedes, ...entry.contradicts]));
+    const eligible = entries.filter(entry => ["decision", "constraint", "procedure", "risk"].includes(entry.kind)
+      && ["verified", "corroborated"].includes(entry.verification) && !entry.contradicts.length && !excluded.has(entry.id)
+      && (!entry.expiresAt || Date.parse(entry.expiresAt) > this.now())
+      && !scanMemoryContent(`${entry.title}\n${entry.content}`).findings.length);
+    return { outcome: "ready", entries: eligible.map(({ id, kind, title, content, verification, expiresAt, updatedAt }) => ({ id, kind, title, content, verification, expiresAt, updatedAt })) };
+  }
   save(input, options) { if (!this.enabled) return noopResult("projectMemory.save"); const result = this.store.upsert(input, options); if (result.applied) this.compile({ apply: true }); return result; }
   consider(input, options) { if (!this.enabled) return noopResult("projectMemory.consider"); const result = this.store.consider(input, options); if (result.applied) this.compile({ apply: true }); return result; }
   recall(query, options) { return this.enabled ? { ...this.metadata(), ...this.recaller.recall(query, options) } : { ...noopResult("projectMemory.recall"), items: [], candidates: 0, durationMs: 0, ...this.metadata() }; }

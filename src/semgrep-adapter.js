@@ -185,7 +185,7 @@ function buildScanArgs(projectPath, params = {}, config = configFromEnv()) {
 function runSemgrepSync(cwd, args, options = {}) {
   const config = configFromEnv(process.env, options);
   try {
-    const stdout = execFileSync(config.bin, args, { cwd, encoding: "utf8", timeout: options.timeoutMs || config.advisoryTimeoutMs, maxBuffer: config.maxBuffer, env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", SEMGREP_SEND_METRICS: config.metrics === "off" ? "off" : process.env.SEMGREP_SEND_METRICS }, stdio: ["ignore", "pipe", "pipe"] });
+    const stdout = execFileSync(config.bin, args, { cwd, encoding: "utf8", timeout: options.timeoutMs || config.advisoryTimeoutMs, maxBuffer: config.maxBuffer, env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", SEMGREP_ENABLE_VERSION_CHECK: "0", SEMGREP_SEND_METRICS: config.metrics === "off" ? "off" : process.env.SEMGREP_SEND_METRICS }, stdio: ["ignore", "pipe", "pipe"] });
     return { ok: true, code: 0, stdout: stripAnsi(stdout || ""), stderr: "", args, command: commandText(config.bin, args), cwd };
   } catch (error) {
     const stdout = stripAnsi(String(error?.stdout || ""));
@@ -244,7 +244,19 @@ function semgrepConfigReadiness(cwd = process.cwd(), options = {}) {
   if (!policy.ok) return { ...base, status: "blocked", errorCode: policy.errorCode, category: policy.category, guidance: [policy.message] };
   const binary = executableInfo(config.bin);
   if (!binary.found) return { ...base, status: "unavailable", errorCode: "SEMGREP_NOT_INSTALLED", category: "missing-binary", guidance: [friendlyMissingBinaryMessage(config)] };
-  const key = sha256({ bin: binary.path || config.bin, binaryHash: sha256(fs.readFileSync(binary.path)), configs: configIdentity(projectPath, configs), metrics }).slice(0, 24);
+  if (options.readOnly) {
+    // Semgrep --validate downloads p/semgrep-rule-lints even for a local file.
+    // The workspace pins its owner rule; validate it in the strict scan itself.
+    const [rule] = configs;
+    if (metrics !== "off" || configs.length !== 1 || !path.isAbsolute(rule) || !isInside(projectPath, rule)
+        || !/\.ya?ml$/i.test(rule) || !fs.lstatSync(rule, { throwIfNoEntry: false })?.isFile() || fs.realpathSync(rule) !== rule) {
+      return { ...base, status: "blocked", category: "policy", errorCode: "SEMGREP_LOCAL_RULE_REQUIRED" };
+    }
+    return { ...base, ready: true, status: "local-file" };
+  }
+  const identities = configIdentity(projectPath, configs);
+  const localYaml = configs.length > 0 && identities.every(item => item.contentHash && /\.ya?ml$/i.test(item.config));
+  const key = sha256({ bin: binary.path || config.bin, binaryHash: sha256(fs.readFileSync(binary.path)), configs: identities, metrics, probe: localYaml ? "strict-stdin" : "validate" }).slice(0, 24);
   const now = Date.now();
   if (!options.forceConfigProbe) {
     const memory = configProbeCache.get(`${projectPath}:${key}`);
@@ -258,7 +270,11 @@ function semgrepConfigReadiness(cwd = process.cwd(), options = {}) {
   }
   const args = ["scan"];
   for (const value of configs) args.push("--config", value);
-  args.push("--validate", `--metrics=${metrics}`);
+  // For ordinary local files keep the bounded, content-keyed preflight but
+  // compile the rules against empty stdin, not the project or a remote lint pack.
+  args.push(`--metrics=${metrics}`);
+  if (localYaml) args.push("--strict", "--disable-version-check", "-");
+  else args.push("--validate");
   const requestedProbeTimeout = Number(options.configProbeTimeoutMs || options.timeoutMs || config.configProbeTimeoutMs);
   const probeTimeoutMs = Math.min(config.configProbeTimeoutMs, Number.isFinite(requestedProbeTimeout) ? requestedProbeTimeout : config.configProbeTimeoutMs);
   const run = runSemgrepSync(projectPath, args, { ...options, timeoutMs: probeTimeoutMs });
@@ -586,7 +602,7 @@ function createSemgrepAdapter(overrides = {}) {
         timeout: timeoutMs,
         maxBuffer: config.maxBuffer,
         signal,
-        env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", SEMGREP_SEND_METRICS: config.metrics === "off" ? "off" : process.env.SEMGREP_SEND_METRICS },
+        env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", SEMGREP_ENABLE_VERSION_CHECK: "0", SEMGREP_SEND_METRICS: config.metrics === "off" ? "off" : process.env.SEMGREP_SEND_METRICS },
       }, (error, stdout = "", stderr = "") => {
         const result = { ok: !error, code: error ? (error.code || error.signal || error.status || 1) : 0, stdout: stripAnsi(String(stdout || "")), stderr: stripAnsi(String(stderr || "")), args, command: commandText(config.bin, args), cwd: projectPath || ctx.cwd };
         const output = `${result.stdout}\n${result.stderr}`.trim();
@@ -611,17 +627,19 @@ function createSemgrepAdapter(overrides = {}) {
   }
   async function executeStructuredScan(ctx, projectPath, params, signal) {
     const binary = executableInfo(config.bin);
-    const configReadiness = semgrepConfigReadiness(projectPath, { ...config, ...params, path: projectPath });
+    const configReadiness = semgrepConfigReadiness(projectPath, { ...config, ...params, path: projectPath, readOnly: overrides.readOnly === true });
     if (!configReadiness.ready) return { ok: false, skipped: false, reason: "config-not-ready", errorCode: configReadiness.errorCode || "SEMGREP_CONFIG_NOT_READY", scanStatus: "not-run", scan: null, infrastructureFailure: false, gatingSafe: false, configReadiness, readiness: readinessSummary(binary, configReadiness), findings: [], diagnostics: [], summary: summarizeFindings([]), parseError: null, run: null };
     // Native retrieval needs structured findings regardless of display mode.
     // Provider formatting must never turn unparsed text into a clean scan.
     const { args, wantsJson } = buildScanArgs(projectPath, { ...params, json: true }, config);
+    if (overrides.readOnly) args.splice(1, 0, "--strict", "--disable-version-check");
     let run;
     try { run = await runSemgrep(ctx, projectPath, args, signal, timeout(params.timeoutMs, config)); }
     catch (error) { run = { ok: false, code: error?.details?.code || error?.code || "ERR", stdout: error?.details?.stdout || "", stderr: error?.details?.stderr || "", args, command: error?.details?.command || commandText(config.bin, args), cwd: projectPath }; }
     const parsed = parseSemgrepOutput(run.stdout || run.stderr || "", projectPath, { maxFindings: config.maxFindings });
     const scan = classifySemgrepScan(run, parsed, { ...params, json: wantsJson });
-    const reliability = recordSemgrepReliability(projectPath, config, params, scan, { at: params.reliabilityAt });
+    const reliability = overrides.readOnly ? undefined : recordSemgrepReliability(projectPath, config, params, scan, { at: params.reliabilityAt });
+    if (overrides.readOnly) parsed.summary.scanned = (parsed.parsed?.paths?.scanned || []).map(file => normalizeFindingPath(projectPath, file));
     return { ok: scan.completed && !scan.infrastructureFailure, skipped: false, reason: scan.infrastructureFailure ? "infrastructure-failed" : null, errorCode: scan.infrastructureFailure ? "SEMGREP_SCAN_INFRASTRUCTURE_FAILED" : null, scanStatus: scan.status, scan, infrastructureFailure: scan.infrastructureFailure, gatingSafe: scan.gatingSafe, degradation: scan.infrastructureFailure ? { code: "semgrep_scan_infrastructure_failed", message: "Semgrep did not complete a reliable scan; inspect bounded run diagnostics.", retryable: true } : null, configReadiness, readiness: readinessSummary(binary, configReadiness, scan), reliability, findings: parsed.findings, diagnostics: parsed.diagnostics || [], summary: parsed.summary, parseError: parsed.parseError, run, wantsJson };
   }
   async function scan(ctx, params = {}, signal) {

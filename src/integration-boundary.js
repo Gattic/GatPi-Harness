@@ -227,6 +227,10 @@ module.exports = {
   roleResultContractLimits,
   createPiIntegrationBoundary,
   configureProjectMemoryServices,
+  workspaceMemory(cwd) {
+    const runtime = projectMemoryRuntimeConfig(cwd, process.env, { emit: false });
+    return new ProjectMemoryAdapter(runtime.adapter);
+  },
   projectMemoryRuntimeConfig,
   appendProjectMemoryDiagnostic,
   captureAttemptSummary,

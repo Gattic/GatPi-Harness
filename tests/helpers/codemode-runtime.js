@@ -26,7 +26,7 @@ async function createRuntime(options = {}) {
   const model = options.inference?.model || faux.getModel();
   const modelRuntime = options.inference?.modelRuntime || await sdk.ModelRuntime.create({ authPath: path.join(agentDir, "auth.json"), modelsPath: null, refreshOnCreate: false });
   if (faux) modelRuntime.registerProvider(model.provider, { baseUrl: model.baseUrl, apiKey: "synthetic-codemode-test", api: faux.api, models: faux.models });
-  const repo = path.resolve(__dirname, "../..");
+  const repo = options.harnessRoot || path.resolve(__dirname, "../..");
   const files = options.extensions || ["extensions/codemode/index.ts", ".pi/extensions/code-context/index.ts", ".pi/extensions/docs-lookup/index.ts", ".pi/extensions/test-runner/index.ts", ".pi/extensions/policy-enforcer/index.ts", ".pi/extensions/output-compactor/index.ts", "extensions/tool-surface-router/index.ts"];
   const resourceLoader = new sdk.DefaultResourceLoader({ cwd, agentDir, noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, additionalExtensionPaths: files.map(file => path.join(repo, file)), extensionFactories: options.extensionFactories || [] });
   await resourceLoader.reload();

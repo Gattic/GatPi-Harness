@@ -500,7 +500,7 @@ function envReport(env = process.env) {
 // The CLI runs `git status` itself. On a large index that holds index.lock for seconds,
 // and a CLI killed by the advisory timeout can leave the lock behind.
 function codegraphEnv() {
-  return { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", GIT_OPTIONAL_LOCKS: "0" };
+  return { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0", GIT_OPTIONAL_LOCKS: "0", CODEGRAPH_TELEMETRY: "0" };
 }
 
 function runCodegraphSync(cwd, args, options = {}) {

@@ -60,12 +60,17 @@ if (!args.includes('--validate')) console.log(JSON.stringify({ results: [], erro
     assert.equal(integrated.status, "clean", "completion checkpoint uses the real adapter despite background enrichment being off");
     assert.equal(integrated.config, ".semgrep.yml");
     const calls = fs.readFileSync(path.join(root, "calls.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
-    assert(calls.some(args => args.includes("--validate")));
+    const localProbes = rows => rows.filter(args => args.includes("--strict") && args.includes("--disable-version-check") && args.includes("--metrics=off") && args.at(-1) === "-");
+    assert(!calls.some(args => args.includes("--validate")), "local rule validation must not fetch registry metachecks");
+    assert.equal(localProbes(calls).length, 1);
     assert(calls.some(args => args.includes("src/auth.js") && args.includes("--metrics=off")));
+    runSecurityCheckpoint(root, ["src/auth.js"], { bin: path.join(root, "fake-semgrep"), config: ".semgrep.yml", codegraph: false });
+    const cached = fs.readFileSync(path.join(root, "calls.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(localProbes(cached).length, 1, "unchanged rules reuse local validation");
     fs.appendFileSync(path.join(root, ".semgrep.yml"), "# rule revision\n");
     runSecurityCheckpoint(root, ["src/auth.js"], { bin: path.join(root, "fake-semgrep"), config: ".semgrep.yml", codegraph: false });
     const updated = fs.readFileSync(path.join(root, "calls.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
-    assert.equal(updated.filter(args => args.includes("--validate")).length, 2, "local rule content changes invalidate config readiness");
+    assert.equal(localProbes(updated).length, 2, "local rule content changes invalidate config readiness");
   } finally { if (prior == null) delete process.env.PI_SEMGREP_ADVISORY; else process.env.PI_SEMGREP_ADVISORY = prior; }
   console.log("security checkpoint tests passed");
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
