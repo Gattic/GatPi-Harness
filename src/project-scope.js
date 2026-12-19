@@ -420,7 +420,27 @@ function describeScope(scope, options = {}) {
   };
 }
 
+function workspaceFields(Type) {
+  return {
+    workspace: Type.Optional(Type.String({ description: "Confirmed workspace ID, required if ambiguous." })),
+    targets: Type.Optional(Type.Union([Type.String(), Type.Array(Type.String())], { description: "Explicit: self, copies, dependencies, consumers, or host:checkout keys from project_scope resolve. No path." })),
+    after: Type.Optional(Type.String({ description: "Next workspace page token for this selection." })),
+    snapshots: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Expected checkout digests by key." })),
+  };
+}
+function workspaceQuery(cwd, operation, input, options) {
+  return require("./workspace/query").query(cwd, operation, input, options);
+}
+async function workspaceTool(ctx, operation, input, signal, update) {
+  const render = details => ({ content: [{ type: "text", text: JSON.stringify(details) }], details });
+  const progress = update && (row => update(render({ partial: true, results: [row] })));
+  return render(await workspaceQuery(ctx.cwd, operation, input, { signal, progress }));
+}
+function workspaceHeartbeat(cwd) { return require("./workspace/presence").heartbeat(cwd); }
+
 module.exports = {
+  workspaceFields, workspaceTool, workspaceQuery, workspaceHeartbeat,
+  pickWorkspace: ctx => require("./workspace/picker").pick(ctx),
   SCOPE_ENV,
   STATE_DIR,
   LOG_DIRS,

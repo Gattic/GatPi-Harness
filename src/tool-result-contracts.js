@@ -21,6 +21,7 @@ const TOOL_OUTPUT_SCHEMAS = Object.freeze({
       degradation, outcome, metrics: object, diagnostics: object, errors: strings,
       items: { type: "array", items: { type: "object", required: ["id", "provider"], properties: { id: string, provider: string, path: string, symbolId: string, signature: string, snippet: string, contentRef: string, freshness: string, gatingSafe: boolean, degradation, provenance: objects } } },
       selectedTests: strings, mustRun: objects, highConfidence: objects,
+      workspace: string, source: string, results: objects, remaining: strings, remainingCount: number, next: string, complete: boolean,
     },
   },
   docs_lookup: {

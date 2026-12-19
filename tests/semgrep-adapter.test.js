@@ -197,6 +197,29 @@ assert.equal(timedOutConfig.status, "timed-out");
 
 const adapter = createSemgrepAdapter({ bin: unavailableSemgrep, config: "p/cpp", metrics: "off", timeoutMs: 1000, codegraphAffectedTests: () => ({ ok: true, tests: ["tests/foo.test.js"] }) });
 (async () => {
+  const offlineLog = path.join(tmp, "offline-scans.jsonl");
+  const offlineBin = writeFakeExecutable(path.join(tmp, "offline-semgrep.js"), `
+const args = process.argv.slice(2);
+if (args[0] === '--version') { console.log('1.173.0'); process.exit(0); }
+require('node:fs').appendFileSync(${JSON.stringify(offlineLog)}, JSON.stringify(args) + '\\n');
+if (args.includes('--validate')) process.exit(7);
+console.log(JSON.stringify({ results: [], errors: [], paths: { scanned: ['src/foo.js'] } }));
+`, { distinct: true });
+  const offline = createSemgrepAdapter({ bin: offlineBin, readOnly: true, metrics: "off" });
+  const rule = path.join(tmp, "local.yml");
+  fs.writeFileSync(rule, "rules: []\n");
+  const local = await offline.scan({ cwd: tmp }, { config: rule, files: ["src/foo.js"] });
+  assert.equal(local.details.scanStatus, "clean");
+  assert.deepEqual(local.details.summary.scanned, ["src/foo.js"]);
+  for (const config of ["p/default", [rule, "p/default"]]) {
+    const blocked = await offline.scan({ cwd: tmp }, { config, files: ["src/foo.js"] });
+    assert.equal(blocked.details.scanStatus, "not-run");
+  }
+  const calls = fs.readFileSync(offlineLog, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(calls.length, 1, "local read-only scans must not run the registry-backed --validate preflight");
+  assert(calls[0].includes("--strict") && calls[0].includes("--metrics=off") && calls[0].includes("--disable-version-check"));
+  assert.equal(calls[0][calls[0].indexOf("--config") + 1], rule);
+
   const result = await adapter.codegraph({ cwd: tmp }, { files: ["src/foo.js"] });
   assert.equal(result.details.semgrep.ok, false, "tool adapter returns explicit config readiness instead of throwing");
   assert.equal(result.details.semgrep.scanStatus, "not-run");

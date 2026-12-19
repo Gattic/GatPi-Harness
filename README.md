@@ -137,6 +137,8 @@ See [docs/memory-rollout-gates-passive-telemetry.md](docs/memory-rollout-gates-p
 
 ## Documentation
 
+[Cross-project workspaces](docs/cross-project-workspaces.md) (opt-in pilot): bind related projects and copies, search approved targets, compare Fleet activity and share reviewed decisions.
+
 | Document | Contents |
 |---|---|
 | **[wiki/](wiki/README.md)** | Wiki index: installation, configuration, command reference, roles/topologies, skills, architecture, operations. |

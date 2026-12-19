@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 
 const require = createRequire(import.meta.url);
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const { SCOPE_ENV, projectScope, assertProjectScope, describeScope, stateInventory, readLogs, readStateFile } = require(join(LIB_ROOT, "src", "project-scope.js"));
+const { workspaceFields, workspaceTool, workspaceHeartbeat, pickWorkspace, SCOPE_ENV, projectScope, assertProjectScope, describeScope, stateInventory, readLogs, readStateFile } = require(join(LIB_ROOT, "src", "project-scope.js"));
 const { notify, instrumentExtensionCommands } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
 
 // A second directory is never discovered implicitly. The session project scope
@@ -19,7 +19,7 @@ const EXTENSION_VERSION = "project-scope-2026-11-06.1";
 const MAX_STATE_BYTES = 64 * 1024;
 
 type ToolContext = { cwd: string; ui?: any };
-const Operation = StringEnum(["list", "state", "logs", "read"] as const);
+const Operation = StringEnum(["list", "state", "logs", "read", "resolve", "presence"] as const);
 
 function boundedJson(value: any, maxChars = 24000) {
   const text = JSON.stringify(value, null, 2);
@@ -63,6 +63,9 @@ export default function projectScopeExtension(pi: ExtensionAPI) {
   pi = instrumentExtensionCommands(pi, { extension: "project-scope", version: EXTENSION_VERSION }) as ExtensionAPI;
   if (!ENABLED) return;
 
+  let stop: (() => void) | undefined;
+  pi.on("session_start", (_event: any, ctx: any) => { stop?.(); stop = workspaceHeartbeat(ctx.cwd); });
+  pi.on("session_shutdown", () => { stop?.(); });
   pi.registerTool({
     name: "project_scope",
     label: "Project scope",
@@ -70,10 +73,12 @@ export default function projectScopeExtension(pi: ExtensionAPI) {
     promptSnippet: "Read another in-scope project directory's .pi state, logs, and state files",
     promptGuidelines: [
       "Use project_scope list first to see which directories are in scope; a directory is in scope only when it is the working directory, named in PI_HARNESS_PROJECT_DIRS, or granted with /policy-approve-directory.",
+      "For explicit cross-project questions use resolve with targets first. Use presence to compare approved copies, not to infer locks or ownership.",
       "Use project_scope state before project_scope logs so you know which state directories actually exist and how large they are.",
       "project_scope is read-only; harness mutations still belong to the tool that owns that state (for example memory_curator for memories).",
     ],
     parameters: Type.Object({
+      ...workspaceFields(Type),
       operation: Type.Optional(Operation),
       path: Type.Optional(Type.String({ description: "Project directory in the session scope. Defaults to the working directory; a subdirectory resolves to its owning scope root." })),
       file: Type.Optional(Type.String({ description: "State file for operation=read, relative to the root's .pi directory." })),
@@ -84,11 +89,18 @@ export default function projectScopeExtension(pi: ExtensionAPI) {
       sinceMinutes: Type.Optional(Type.Number({ description: "Only include log files modified within the last N minutes." })),
     }),
     async execute(_id: string, params: any, _signal: AbortSignal | undefined, _update: any, ctx: ToolContext) {
-      const details = execute({ ...(params?.input || {}), ...params }, ctx);
+      const input = { ...(params?.input || {}), ...params };
+      if (input.operation === "resolve" || input.operation === "presence") return workspaceTool(ctx, input.operation === "resolve" ? "inventory" : "presence", input, _signal, _update);
+      if (input.targets !== undefined) throw new Error("Use resolve or presence with workspace targets");
+      const details = execute(input, ctx);
       return { content: [{ type: "text", text: boundedJson(details) }], details };
     },
   });
 
+  pi.registerCommand("workspace-add", {
+    description: "Review and bind an approved directory, package or copy to a local workspace",
+    handler: async (_args: string, ctx: any) => { await pickWorkspace(ctx); },
+  });
   pi.registerCommand("project-scope", {
     description: "Show the session project scope and another directory's .pi state: /project-scope [list|state|logs|read] [path] [file]",
     handler: async (args: string, ctx: any) => {
