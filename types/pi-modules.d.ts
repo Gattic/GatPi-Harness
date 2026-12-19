@@ -96,10 +96,15 @@ declare module "@earendil-works/pi-tui" {
   export type Key = any;
   export const Key: any;
   export type KeyId = any;
+  export type KeybindingsManager = any;
   export type EditorOptions = any;
   export type EditorTheme = any;
   export type Text = any;
   export const Text: any;
+  export type Input = any;
+  export const Input: any;
+  export const fuzzyFilter: any;
+  export const getSelectPageIndex: any;
   export const matchesKey: any;
   export const truncateToWidth: any;
   export const visibleWidth: any;

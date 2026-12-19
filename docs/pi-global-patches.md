@@ -142,8 +142,10 @@ PI_PROMPT_SUGGESTIONS_REFINE=off pi
 Choose the machine-wide suggestion model with:
 
 ```bash
-/prompt-suggestions-model provider/modelId
+/prompt-suggestions-model [provider/modelId or search]
 ```
+
+With no argument it opens the same searchable model picker as `/model`. An exact `provider/modelId` saves immediately; any other text filters the picker.
 
 Use `/prompt-suggestions` to inspect the active accept/retry keys, refinement policy, configured model, and cached suggestion source.
 

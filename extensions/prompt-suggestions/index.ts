@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { CustomEditor, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi, type EditorOptions, type EditorTheme, type KeyId, type TUI } from "@earendil-works/pi-tui";
+import { availableSuggestionModels, PromptSuggestionModelSelector, suggestionModelCompletions, suggestionModelRef } from "./model-selector";
 
 type SessionManagerLike = {
   getBranch?: () => unknown[];
@@ -858,22 +859,43 @@ export default function promptSuggestionsExtension(pi: ExtensionAPI) {
   });
 
   pi.registerCommand("prompt-suggestions-model", {
-    description: "Choose the machine-wide model used for prompt suggestions: /prompt-suggestions-model <provider/modelId>",
+    description: "Choose the machine-wide model used for prompt suggestions: /prompt-suggestions-model [provider/modelId or search]",
+    getArgumentCompletions: (prefix) => suggestionModelCompletions(modelRegistry, prefix),
     handler: async (args, ctx) => {
       const registry = ctx.modelRegistry as ModelRegistryLike | undefined;
       if (!registry?.find) { ctx.ui.notify("Pi's model registry is unavailable", "error"); return; }
-      let ref = String(args || "").trim();
+      const input = String(args || "").trim();
+      const reportSaved = (ref: string) => {
+        const saved = saveSuggestionModel(registry, ref);
+        if ("error" in saved) ctx.ui.notify(saved.error, "error");
+        else ctx.ui.notify(`Prompt suggestion model saved machine-wide: ${saved.model} (${saved.file})`, "info");
+      };
+      const parsed = parseModelRef(input);
+      if (parsed && registry.find(parsed.provider, parsed.modelId)) { reportSaved(input); return; }
+
+      const models = availableSuggestionModels(registry);
+      const searchUI = ctx.mode === "tui" && typeof ctx.ui.custom === "function";
+      if (searchUI) {
+        if (!models.length) { ctx.ui.notify("No models with working authentication are available", "error"); return; }
+        const loaded = readModelConfig();
+        const currentRef = loaded.ok ? formatModelRef(loaded.config) ?? undefined : undefined;
+        const selected = (await ctx.ui.custom((tui, theme, keybindings, done) =>
+          new PromptSuggestionModelSelector({ tui, theme, keybindings, models, currentRef, initialQuery: input, done }),
+        )) as string | null;
+        if (!selected) return;
+        reportSaved(selected);
+        return;
+      }
+
+      let ref = input;
       if (!ref) {
-        const available = (registry.getAvailable?.() ?? []) as Array<{ provider?: unknown; id?: unknown }>;
-        const options = [...new Set(available.map((model) => model?.provider && model?.id ? `${String(model.provider)}/${String(model.id)}` : "").filter(Boolean))].sort();
+        const options = models.map(suggestionModelRef);
         if (!options.length) { ctx.ui.notify("No models with working authentication are available", "error"); return; }
         ref = (await ctx.ui.select("Prompt suggestion model", options)) || "";
         if (!ref) return;
       }
       if (!parseModelRef(ref)) { ctx.ui.notify("Usage: /prompt-suggestions-model <provider/modelId>", "error"); return; }
-      const saved = saveSuggestionModel(registry, ref);
-      if ("error" in saved) ctx.ui.notify(saved.error, "error");
-      else ctx.ui.notify(`Prompt suggestion model saved machine-wide: ${saved.model} (${saved.file})`, "info");
+      reportSaved(ref);
     },
   });
 
