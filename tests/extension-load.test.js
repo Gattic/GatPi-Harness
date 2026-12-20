@@ -634,10 +634,13 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         const supporting = await roadmapTool.execute("supporting", { action: "add_subtask", title: "Supporting", items: ["Support step"], parentId: "1.1.1" }, undefined, undefined, ctx);
         assert.match(supporting.content[0].text, /\[added\] Support step/);
         assert.equal(supporting.details.progress.outcomes.total, 2);
-        await roadmapTool.execute("helper", { action: "add_subtask", title: "Helper", items: ["Helper step"] }, undefined, undefined, ctx);
+        const helper = await roadmapTool.execute("helper", { action: "add_subtask", title: "Helper", items: ["Helper step"] }, undefined, undefined, ctx);
+        assert.equal(helper.details.ok, true);
+        assert.match(helper.content[0].text, /\[added\] Helper step/);
         const tooDeep = await roadmapTool.execute("too-deep", { action: "add_subtask", title: "Third level", items: ["Deeper"] }, undefined, undefined, ctx);
-        assert.equal(tooDeep.details.error.code, "ROADMAP_DEPTH_EXCEEDED");
-        assert.match(tooDeep.content[0].text, /Park it with action=park or ask the user/);
+        assert.equal(tooDeep.details.ok, true, "extra nesting is flattened instead of refused");
+        assert(tooDeep.details.delta.changed.some((item) => item.path === "1.1.1.1.3" && item.origin === "added"), "the flattened item stays at level 3");
+        assert.match(tooDeep.content[0].text, /\[added\] Deeper/);
         const unquoted = await roadmapTool.execute("unquoted", { action: "add", title: "Outcome C", roadmapId: "", scopeChange: true }, undefined, undefined, ctx);
         assert.equal(unquoted.details.error.code, "ROADMAP_INVALID_OPERATION", "a scope change without the user's quoted instruction is refused");
         const promotedResult = await roadmapTool.execute("promote", { action: "promote", itemId: "1.1.1.1.1", scopeChange: true, note: "make the support step part of the plan" }, undefined, undefined, ctx);

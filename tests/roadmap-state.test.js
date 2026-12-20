@@ -390,17 +390,36 @@ assert.equal(countPlanPrompt(settledPlan), settledPlan, "the clock does not run 
 const shelvedPlan = setRoadmapLifecycle(anchored, "shelved");
 assert.equal(countPlanPrompt(shelvedPlan), shelvedPlan, "the clock does not run on a shelved plan");
 
-// Depth: supporting work one level below the planned item it serves, a helper one below that.
+// Depth: added work is flattened into the deepest roadmap that keeps every item at level 3 or below.
+let nestedPlan = createPlanRoadmap("Nested plan", planMilestones);
+nestedPlan = addSubtaskRoadmap(nestedPlan, "Nested phase", [], { parentId: "1.1.1", milestones: [{ title: "Phase two", goals: ["Goal two"] }] });
+assert.equal(findItem(nestedPlan, "1.1.3").title, "Phase two");
+assert.equal(findItem(nestedPlan, "1.1.3").origin, "added");
+assert.equal(findItem(nestedPlan, "1.1.3.1.1").origin, "added");
+assert.equal(getProgress(nestedPlan).maxDepth, 3, "nested milestones under a planned goal flatten into the goal roadmap");
 let deep = createPlanRoadmap("Depth plan", planMilestones);
 deep = addSubtaskRoadmap(deep, "Supporting", ["Support step"], { parentId: "1.1.1" });
 deep = addSubtaskRoadmap(deep, "Helper", ["Helper step"], { parentId: "1.1.1.1.1" });
-assert.equal(findItem(deep, "1.1.1.1.1.1.1").origin, "added");
-assert.throws(() => addSubtaskRoadmap(deep, "Too deep", ["Third level"], { parentId: "1.1.1.1.1.1.1" }), (error) => error.code === ROADMAP_ERROR_CODES.DEPTH_EXCEEDED && /level 3 below planned item 1\.1\.1\. Park it with action=park or ask the user/.test(error.message));
-assert.throws(() => addSubtaskRoadmap(deep, "Two levels at once", [], { parentId: "1.1.1.1.1", milestones: [{ title: "Phase", goals: ["Goal"] }] }), (error) => error.code === ROADMAP_ERROR_CODES.DEPTH_EXCEEDED, "a nested milestone plan counts both of its levels");
-assert.equal(getProgress(addSubtaskRoadmap(deep, "User override", ["Third level"], { parentId: "1.1.1.1.1.1.1", force: true })).maxDepth, 5, "force is the explicit override");
-const replanned = addSubtaskRoadmap(deep, "User-directed phase", ["New planned step"], { parentId: "1.1.1.1.1.1.1", scopeChange: true, note: "do the extra phase under the helper" });
-assert.equal(findItem(replanned, "1.1.1.1.1.1.1.1.1").origin, "planned", "a quoted scope change is planned work at any depth");
-assert.throws(() => startRoadmap(setActive(deep, "1.1.1.1.1.1.1"), "Phase prompt", ["Investigate"], {}), (error) => error.code === ROADMAP_ERROR_CODES.DEPTH_EXCEEDED, "a later start cannot nest below the helper level either");
+assert.equal(findItem(deep, "1.1.1.1.2").title, "Helper step", "helper work flattens into the supporting roadmap");
+assert.equal(findItem(deep, "1.1.1.1.2").origin, "added");
+assert.equal(getProgress(deep).maxDepth, 3);
+deep = addSubtaskRoadmap(deep, "Two levels at once", [], { parentId: "1.1.1.1.1", milestones: [{ title: "Phase", goals: ["Goal"] }] });
+assert.equal(findItem(deep, "1.1.3.1.1").title, "Goal");
+assert.equal(findItem(deep, "1.1.3.1.1").origin, "added");
+assert.equal(getProgress(deep).maxDepth, 3, "a nested milestone plan flattens into the nearest permitted roadmap");
+const forced = addSubtaskRoadmap(deep, "User override", ["Third level"], { parentId: "1.1.1.1.2", force: true });
+assert.equal(findItem(forced, "1.1.1.1.3").title, "Third level", "force does not bypass the three-level tree");
+assert.equal(getProgress(forced).maxDepth, 3);
+const replanned = addSubtaskRoadmap(forced, "User-directed phase", ["New planned step"], { parentId: "1.1.1.1.2", scopeChange: true, note: "do the extra phase under the helper" });
+assert.equal(findItem(replanned, "1.1.1.1.4").origin, "planned", "a quoted scope change stays planned while flattening");
+assert.equal(getProgress(replanned).maxDepth, 3);
+const started = startRoadmap(setActive(replanned, "1.1.1.1.2"), "Phase prompt", ["Investigate"], {});
+assert.equal(findItem(started, "1.1.1.1.5").title, "Investigate", "a later start flattens beside the deepest parent");
+assert.equal(getProgress(started).maxDepth, 3);
+const startedPlan = startRoadmap(setActive(started, "1.1.1.1.2"), "Nested start", [], { milestones: [{ title: "Started phase", goals: ["Started goal"] }] });
+assert.equal(findItem(startedPlan, "1.1.4").title, "Started phase", "a start with milestones flattens into the nearest permitted roadmap");
+assert.equal(findItem(startedPlan, "1.1.4.1.1").origin, "added");
+assert.equal(getProgress(startedPlan).maxDepth, 3);
 
 // Park: one line beside the plan, outside its items and totals.
 let parked = parkNote(anchored, "  Bridge logs truncate long tool names;\n  src/bridge, may hide failures  ", { itemId: "2.1.1" });

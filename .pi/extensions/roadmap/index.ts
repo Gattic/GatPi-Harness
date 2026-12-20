@@ -680,7 +680,7 @@ export default function roadmapExtension(pi: ExtensionAPI) {
       evidenceId: Type.Optional(Type.String({ description: "Current verifier evidence id to bind to the item fingerprint" })),
       provenance: Type.Optional(StringEnum(PROVENANCE_VALUES)),
       allowUnsubstantiated: Type.Optional(Type.Boolean({ description: "Explicit override; records verified-unsubstantiated rather than proof" })),
-      force: Type.Optional(Type.Boolean({ description: "The user's explicit override: allow a lifecycle transition that otherwise requires settled scope, or nesting below the helper level" })),
+      force: Type.Optional(Type.Boolean({ description: "The user's explicit override: allow a lifecycle transition that otherwise requires settled scope" })),
       focusId: Type.Optional(Type.String({ description: "Item or subroadmap focus for show/export" })),
       offset: Type.Optional(Type.Number({ minimum: 0, description: "Entry offset for bounded show/export" })),
       limit: Type.Optional(Type.Number({ minimum: 1, maximum: 200, description: "Maximum entries for bounded show/export" })),

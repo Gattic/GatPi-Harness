@@ -12,7 +12,7 @@ The root roadmap is the plan. Its root items are the plan's outcomes.
 |---|---|
 | Planned and added | Items created by `start` or `replace` are `planned`. Items added afterwards are `added`, unless the call carries `scopeChange` with a note quoting the user's request. Roadmaps saved before this field existed are read as all planned. |
 | Progress | Progress and outcome counts cover planned items only. Added work is shown, marked `(added)`, and never raises the count. |
-| Depth | Below a planned item: one supporting level and one helper level. An `add_subtask`, or a `start` under a parent, that would go deeper is refused with `ROADMAP_DEPTH_EXCEEDED`. `force: true` is the explicit override; the user's own `/roadmap-*` commands are not bounded. |
+| Depth | Every item stays at level 3 or below. An `add_subtask`, or a `start` under a parent, whose new work would land deeper is flattened into the nearest roadmap that fits, keeping its added or scope-changed status instead of creating another nested roadmap. |
 | Park | `park` records a one-line note about something off the plan. It is kept beside the plan, outside its items and totals, and is listed when the plan is shown and in the final report. |
 | Promote | `promote` turns added items into planned ones. It requires `scopeChange` and a quoting note. |
 | Plan file | `planPath` on `start` names the plan document the roadmap was made from. |
