@@ -15,9 +15,11 @@ const ROADMAP_LIFECYCLE_STATUSES = Object.freeze(["active", "closed", "shelved",
 const COMPLETE_STATUSES = new Set(["done", "verified"]);
 const FINAL_STATUSES = new Set(["done", "verified", "verified-unsubstantiated", "skipped", "archived"]);
 const NONACTIONABLE_STATUSES = new Set(["blocked", "paused", "shelved"]);
-// Work added after the plan's start may sit this many levels below the planned
-// item it serves: supporting work, then one helper.
-const MAX_ADDED_DEPTH = 2;
+// Root items are level 1, a milestone's goals level 2, and the deepest added
+// roadmap items level 3. Further nesting is flattened into the nearest roadmap
+// that keeps every item within three levels.
+const MAX_NESTING_DEPTH = 3;
+const MAX_ITEM_PATH_LENGTH = MAX_NESTING_DEPTH * 2 - 1;
 const MAX_PARKED = 100;
 const PARKED_NOTE_CHARS = 300;
 const ROADMAP_ERROR_CODES = Object.freeze({
@@ -29,7 +31,6 @@ const ROADMAP_ERROR_CODES = Object.freeze({
   INVALID_EVIDENCE: "ROADMAP_INVALID_EVIDENCE",
   STALE_EVIDENCE: "ROADMAP_STALE_EVIDENCE",
   LIFECYCLE_CONFLICT: "ROADMAP_LIFECYCLE_CONFLICT",
-  DEPTH_EXCEEDED: "ROADMAP_DEPTH_EXCEEDED",
   PERSISTENCE_FAILED: "ROADMAP_PERSISTENCE_FAILED",
 });
 
@@ -579,10 +580,13 @@ function activateLocation(location) {
 function addItem(state, title, options = {}) {
   const next = normalizeRoadmap(state) || createRoadmap(options.roadmapTitle || "Roadmap");
   const context = activeContext(next);
-  const target = options.roadmapId
+  let target = options.roadmapId
     ? locateRoadmap(next, options.roadmapId)
     : options.activeRoadmap && context.activePath.length ? { roadmap: context.roadmap, path: context.roadmapPath } : options.activeRoadmap ? null : { roadmap: next, path: [] };
   if (!target) throw roadmapError(options.roadmapId ? ROADMAP_ERROR_CODES.MISSING_PARENT : ROADMAP_ERROR_CODES.PARENT_REQUIRED, options.roadmapId ? `Roadmap parent not found: ${options.roadmapId}` : "No actionable roadmap scope is active; select a roadmap explicitly or resume it before adding work.");
+  if (target.path.length > MAX_ITEM_PATH_LENGTH - 1) {
+    target = locateRoadmap(next, `@${target.path.slice(0, MAX_ITEM_PATH_LENGTH - 1).join(".")}`) || { roadmap: next, path: [] };
+  }
   if (target.roadmap.lifecycle?.status !== "active") throw roadmapError(ROADMAP_ERROR_CODES.LIFECYCLE_CONFLICT, "Cannot add work to a closed, shelved, or archived roadmap; resume it first.");
   const scopeNote = scopeChangeNote(options);
   // A root without items has no plan yet, so its first items are the plan.
@@ -615,6 +619,44 @@ function addItems(state, titles, options = {}) {
   return next;
 }
 
+function appendFlatItems(roadmap, roadmapPath, entries, options = {}) {
+  const origin = options.origin === "added" ? "added" : "planned";
+  for (const entry of entries) {
+    const raw = typeof entry === "string" ? { title: entry, origin } : { ...(entry || {}), origin };
+    const item = normalizeItem({ ...raw, id: nextItemId(roadmap.items, roadmapPath) }, roadmap.items.length, { path: roadmapPath });
+    roadmap.items.push(item);
+  }
+}
+
+function appendPlanItems(roadmap, roadmapPath, milestones, options = {}) {
+  const source = options.source || "manual-plan";
+  const origin = options.origin === "added" ? "added" : "planned";
+  for (const milestone of normalizeMilestones(milestones)) {
+    const item = normalizeItem({
+      id: nextItemId(roadmap.items, roadmapPath),
+      title: milestone.title,
+      source,
+      origin,
+      subtasks: [{
+        title: `${milestone.title} goals`,
+        source,
+        items: milestone.goals.map((goal) => ({ title: goal, source, origin })),
+      }],
+    }, roadmap.items.length, { path: roadmapPath });
+    roadmap.items.push(item);
+  }
+}
+
+// Find the nearest roadmap that can hold the new work without exceeding the
+// nesting limit. A plain roadmap only adds one item level; a milestone plan
+// adds a milestone and its goals.
+function flattenTarget(state, parent, milestones) {
+  const maxRoadmapPathLength = MAX_ITEM_PATH_LENGTH - (milestones ? 3 : 1);
+  if (parent.roadmapPath.length <= maxRoadmapPathLength) return { roadmap: parent.roadmap, path: parent.roadmapPath };
+  const boundedPath = parent.path.slice(0, maxRoadmapPathLength);
+  return locateRoadmap(state, `@${boundedPath.join(".")}`) || { roadmap: state, path: [] };
+}
+
 function addSubtaskRoadmap(state, title, items = [], options = {}) {
   const next = normalizeRoadmap(state);
   if (!next) throw roadmapError(ROADMAP_ERROR_CODES.MISSING_PARENT, "No roadmap active. Start a root roadmap before adding a subtask roadmap.");
@@ -630,12 +672,18 @@ function addSubtaskRoadmap(state, title, items = [], options = {}) {
   if (!parent) throw roadmapError(ROADMAP_ERROR_CODES.PARENT_REQUIRED, "No actionable roadmap item is available to own this subtask roadmap; provide parentId after resuming or selecting valid scope.");
   if (parent.roadmap.lifecycle?.status !== "active" || !isItemActionable(parent.item)) throw roadmapError(ROADMAP_ERROR_CODES.PARENT_REQUIRED, `Roadmap parent is not actionable: ${options.parentId || parent.item.id}`);
   const scopeNote = scopeChangeNote(options);
-  if (!scopeNote && options.force !== true) {
-    // Milestones nest two levels at once: the milestone, then its goals.
-    const depth = addedDepth(parent) + (options.milestones ? 2 : 1);
-    if (depth > MAX_ADDED_DEPTH) throw roadmapError(ROADMAP_ERROR_CODES.DEPTH_EXCEEDED, `Supporting work goes one level below the planned item it serves and a helper one level below that; this would be level ${depth} below ${plannedAncestorLabel(parent)}. Park it with action=park or ask the user. force=true is the user's explicit override.`);
-  }
   if (parent.item.status !== "active") activateLocation(parent);
+  const origin = scopeNote ? "planned" : "added";
+  // Keep flat items and milestone plans within the same three-level tree.
+  const flattened = parent.path.length + (options.milestones ? 4 : 2) > MAX_ITEM_PATH_LENGTH;
+  if (flattened) {
+    const target = flattenTarget(next, parent, Boolean(options.milestones));
+    if (options.milestones) appendPlanItems(target.roadmap, target.path, options.milestones, { source: options.source || "manual-plan", origin });
+    else appendFlatItems(target.roadmap, target.path, items, { origin });
+    if (scopeNote) parent.item.notes = [...(parent.item.notes || []), scopeNote].slice(-20);
+    ensureActiveItem(target.roadmap);
+    return stamp(next, target.roadmap);
+  }
   const subtaskPath = [...parent.path, parent.item.subtasks.length + 1];
   const subtaskOptions = {
     source: options.source || "manual",
@@ -643,7 +691,7 @@ function addSubtaskRoadmap(state, title, items = [], options = {}) {
     scope: next.scope,
     path: subtaskPath,
     regenerateIds: true,
-    origin: scopeNote ? "planned" : "added",
+    origin,
   };
   const subtask = options.milestones
     ? createPlanRoadmap(title, options.milestones, subtaskOptions)
@@ -651,18 +699,6 @@ function addSubtaskRoadmap(state, title, items = [], options = {}) {
   parent.item.subtasks.push(subtask);
   if (scopeNote) parent.item.notes = [...(parent.item.notes || []), scopeNote].slice(-20);
   return stamp(next, subtask);
-}
-
-/** How many levels of added work end at this item: 0 for a planned item. */
-function addedDepth(location) {
-  const chain = [location.item, ...location.ancestors.map((ancestor) => ancestor.item).reverse()];
-  const planned = chain.findIndex((item) => item.origin !== "added");
-  return planned < 0 ? chain.length : planned;
-}
-function plannedAncestorLabel(location) {
-  const chain = [location, ...[...location.ancestors].reverse()];
-  const planned = chain.find((entry) => entry.item.origin !== "added");
-  return planned ? `planned item ${planned.path.join(".")}` : "the plan";
 }
 
 function startRoadmap(state, title, items = [], options = {}) {
