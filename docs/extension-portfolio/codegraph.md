@@ -30,6 +30,8 @@ Eligibility is resolved at the Git checkout root. The filesystem root, `$HOME`, 
 
 Sync is debounced quiet `sync -q` after observed mutations, on commit-plan applies, and through optional marker-tagged Git hooks (`scripts/install-codegraph-hooks.mjs`). Hooks only sync an already-initialized index, append one line to `.pi/codegraph/hooks.jsonl`, and always exit 0. Untracked `.pi/`, `.codegraph/`, and `.worktrees/` state never makes the graph stale. `/codegraph-prune` reports orphaned worktree indexes and oversized indexes; `--apply` is required to delete. `codegraph-init`, `codegraph-sync`, and `codegraph-degraded` feature signals stay local, and `code_context` emits one bounded missing-index hint per session instead of a silent lexical fallback. `PI_CODEGRAPH_AUTO_INIT=0` and `PI_CODEGRAPH_AUTO_SYNC=0` revert the automatic behavior.
 
+Trigger-eligible utility is measured per interactive session: a symbol, dependency, or affected-test question counts when the index is fresh, and is valued when a graph result is used without a subsequent duplicate lexical lookup (`grep`, `find`, or `code_context search`). The behavioral measurement stays separate from human usefulness reviews and never stores prompt text.
+
 ## Evidence boundary
 
 - Classified interactive sample: 0 sessions
