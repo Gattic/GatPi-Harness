@@ -9,7 +9,7 @@ const { pathValue, withProgramExtensions } = require("./executable-lookup.js");
 const HERMES_READINESS_SCHEMA_VERSION = 1;
 const HERMES_READINESS_POLICY_VERSION = "hermes-readiness-v4";
 const DEFAULT_HERMES_READINESS_POLICY = Object.freeze({
-  promptTimeoutMs: 10_000,
+  promptTimeoutMs: 60_000,
   controllerTimeoutMs: 30_000,
   authProbeTimeoutMs: 30_000,
   curationProbeTimeoutMs: 60_000,
