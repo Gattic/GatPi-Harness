@@ -14,10 +14,10 @@ fs.writeFileSync(bin, "#!/usr/bin/env node\nprocess.exit(0);\n"); fs.chmodSync(b
 const options = { bin, provider: "private-provider-name", model: "private-model-name", policy: { proofTtlMs: 1000, failureBackoffMs: 5000 } };
 const identity = identityFor(options);
 assert.equal(identity.eligible, true);
-assert.equal(timeoutFor("prompt", 999999, policyFromEnv()), 10000, "shared prompt timeout defaults to ten seconds");
+assert.equal(timeoutFor("prompt", 999999, policyFromEnv()), 60000, "shared prompt timeout defaults to the sixty-second ceiling");
 assert.equal(timeoutFor("controller", 999999, policyFromEnv()), 30000, "goal-controller timeout defaults above the observed 9.4-second p90");
-const configuredPromptPolicy = policyFromEnv({ PI_HERMES_PROMPT_TIMEOUT_MS: "60000" });
-assert.equal(timeoutFor("prompt", 999999, configuredPromptPolicy), 60000, "prompt timeout can be raised to the documented sixty-second ceiling");
+const configuredPromptPolicy = policyFromEnv({ PI_HERMES_PROMPT_TIMEOUT_MS: "30000" });
+assert.equal(timeoutFor("prompt", 999999, configuredPromptPolicy), 30000, "prompt timeout remains configurable below the ceiling");
 const configuredControllerPolicy = policyFromEnv({ PI_HERMES_CONTROLLER_TIMEOUT_MS: "45000" });
 assert.equal(timeoutFor("controller", 999999, configuredControllerPolicy), 45000, "goal-controller timeout has an independent configurable ceiling");
 assert.equal(readinessStatus(tmp, options).authReady, false);
