@@ -275,4 +275,6 @@ Batches 0–6 are implemented on `feat/codegraph-auto-index`:
 | 5 — observability/hygiene | `doctor` eligibility/autoInit/hooks/footprint; runtime-doctor line; `/codegraph-prune` | `tests/codegraph-adapter.test.js` |
 | 6 — usage/telemetry | `codegraph-init`/`codegraph-sync`/`codegraph-degraded` signals; one missing-index hint per session | `tests/codegraph-usage.test.js` |
 
-Defaults are flipped: `PI_CODEGRAPH_AUTO_INIT` and `PI_CODEGRAPH_AUTO_SYNC` are on unless set to `0`. The §7 gates that are testable locally are covered by the suites above; gates 5 (footprint per repository class) and 6 (30 classified interactive days) remain measurement work, not code work.
+Defaults are flipped: `PI_CODEGRAPH_AUTO_INIT` and `PI_CODEGRAPH_AUTO_SYNC` are on unless set to `0`. The §7 gates that are testable locally are covered by the suites above.
+
+Trigger-eligible utility instrumentation is implemented in `src/codegraph-utility.js` and reported per interactive session by `extension-portfolio` (`eligibleSessions`/`valuedSessions`, with observed valued, duplicate-lexical, and unused counts): a symbol, dependency, or affected-test question on a fresh index is possible, and is valued only when a graph-backed result is used without a subsequent duplicate lexical lookup (`grep`, `find`, or `code_context search`). The behavioral measurement stays separate from human usefulness reviews and stores no prompt text. Gate 5 (footprint per repository class) and the 30-day field cohort in gate 6 remain observation work, not code work.

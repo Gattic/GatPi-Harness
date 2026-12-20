@@ -16,11 +16,15 @@ const {
   createExtensionTelemetry,
   contextSessionKind,
 } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
+const { createCodegraphUtilityTracker } = require(join(LIB_ROOT, "src", "codegraph-utility.js"));
+const { sourceFingerprintForFile } = require(join(LIB_ROOT, "src", "extension-telemetry.js"));
 
 // Env knobs are parsed in src/codegraph-adapter.js: process.env.PI_CODEGRAPH process.env.PI_CODEGRAPH_BIN process.env.PI_CODEGRAPH_TIMEOUT_MS process.env.PI_CODEGRAPH_MAX_BUFFER process.env.PI_CODEGRAPH_MAX_LINES process.env.PI_CODEGRAPH_MAX_BYTES process.env.PI_CODEGRAPH_ALLOW_OUTSIDE process.env.PI_CODEGRAPH_AUTO_SYNC process.env.PI_CODEGRAPH_AUTO_SYNC_DEBOUNCE_MS process.env.PI_CODEGRAPH_AUTO_SYNC_MAX_PER_SESSION process.env.PI_CODEGRAPH_AUTO_INIT process.env.PI_CODEGRAPH_AUTO_INIT_MAX_FILES process.env.PI_CODEGRAPH_AUTO_INIT_MAX_DB_BYTES process.env.PI_CODEGRAPH_AUTO_INIT_TIMEOUT_MS process.env.PI_CODEGRAPH_AUTO_INIT_FAILURE_TTL_MS process.env.PI_CODEGRAPH_HOOK_TIMEOUT_MS process.env.PI_CODEGRAPH_ADVISORY process.env.PI_CODEGRAPH_ADVISORY_TIMEOUT_MS
 const adapter = createCodegraphAdapter();
 const ENABLED = adapter.config.enabled;
 const EXTENSION_VERSION = "codegraph-2026-12-08.1";
+const SOURCE_FILE = fileURLToPath(import.meta.url);
+const SOURCE_FINGERPRINT = sourceFingerprintForFile(SOURCE_FILE);
 
 const PathField = Type.Optional(Type.String({ description: "Project path. Defaults to the current Pi working directory. By default this must stay inside cwd; set PI_CODEGRAPH_ALLOW_OUTSIDE=1 to override." }));
 const TimeoutField = Type.Optional(Type.Number({ description: "Command timeout in milliseconds." }));
@@ -64,6 +68,15 @@ export default function codegraphExtension(pi: ExtensionAPI) {
   const autoInitInFlight = new Set<string>();
   const syncCounts = new Map<string, number>();
   let sessionTimer: ReturnType<typeof setTimeout> | null = null;
+  const utility = createCodegraphUtilityTracker({
+    adapter,
+    emitOpportunity: (row: any) => {
+      try {
+        const telemetry = createExtensionTelemetry({ cwd: row.root || row.cwd, extension: "codegraph", version: EXTENSION_VERSION, sourceFingerprint: SOURCE_FINGERPRINT });
+        telemetry.opportunity("codegraph-query-intent", "eligible", row.acted === true, "unknown", "not-applicable", row.sessionKind, telemetry.sessionToken(row.sessionId), row.utility);
+      } catch {}
+    },
+  });
 
   function sessionId(ctx: any) { try { return String(ctx?.sessionManager?.getSessionId?.() || ""); } catch { return ""; } }
   function record(ctx: any, feature: string, action: string, input: any = {}, projectPath = ctx.cwd) {
@@ -150,12 +163,15 @@ export default function codegraphExtension(pi: ExtensionAPI) {
 
   pi.on("session_start" as any, async (_event: any, ctx: any) => {
     syncCounts.clear();
+    utility.reset();
     if (sessionTimer) clearTimeout(sessionTimer);
     sessionTimer = setTimeout(() => { sessionTimer = null; ensureIndexAndSync(ctx); }, 0);
   });
+  pi.on("input" as any, (event: any, ctx: any) => { utility.input(event, ctx); });
   pi.on("tool_call" as any, async (event: any, ctx: any) => {
     const toolName = event.toolName || event.name;
     const input = event.input || event.args || {};
+    utility.toolCall({ toolName, input }, ctx);
     pending.set(event.toolCallId, { toolName, input, cwd: ctx.cwd, snapshot: await adapter.toolMutationSnapshot(ctx.cwd, toolName, input) });
   });
   pi.on("tool_result" as any, async (event: any, ctx: any) => {
@@ -163,6 +179,7 @@ export default function codegraphExtension(pi: ExtensionAPI) {
     pending.delete(event.toolCallId);
     const details: any = event.details || {};
     const toolName = pre?.toolName || event.toolName || event.name || "";
+    utility.toolResult({ toolName, input: pre?.input || event.input || event.args || {}, details, isError: event.isError === true || Boolean(event.error) }, ctx, pre);
     // Every degraded graph result is counted so the portfolio can tell "no
     // opportunity" apart from "opportunity that could not be served".
     if (details.degradation && /^codegraph_/.test(toolName)) {
@@ -185,7 +202,13 @@ export default function codegraphExtension(pi: ExtensionAPI) {
       scheduleAutoSync(projectPath, "tool-result", ctx);
     }
   });
-  pi.on("session_shutdown", () => {
+  pi.on("tool_execution_end" as any, (event: any, ctx: any) => {
+    const result = event?.result || {};
+    utility.toolResult({ toolName: event?.toolName || event?.name, input: event?.args || event?.input || {}, details: result?.details || event?.details || {}, isError: event?.isError === true || Boolean(event?.error) }, ctx);
+  });
+  pi.on("agent_settled" as any, (_event: any, ctx: any) => { utility.settle(ctx); });
+  pi.on("session_shutdown", (_event: any, ctx: any) => {
+    utility.shutdown(ctx);
     if (sessionTimer) clearTimeout(sessionTimer);
     sessionTimer = null;
     for (const timer of autoSyncTimers.values()) clearTimeout(timer);

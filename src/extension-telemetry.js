@@ -21,6 +21,7 @@ const CONFIDENCE_BANDS = new Set(["high", "medium", "low", "unknown"]);
 const SESSION_KINDS = new Set(["interactive", "headless-smoke", "deterministic-fixture", "unknown"]);
 const OPPORTUNITY_ELIGIBILITY = new Set(["eligible", "ineligible", "unknown"]);
 const OPPORTUNITY_VALUES = new Set(["helpful", "not-helpful", "unknown"]);
+const OPPORTUNITY_UTILITY = new Set(["valued", "duplicate-lexical", "unused", "unknown"]);
 const CORE_DISPLACEMENT = new Set(["displaced", "shell-used", "not-applicable", "unknown"]);
 const OPPORTUNITY_TRIGGER_EXTENSIONS = Object.freeze({
   "managed-long-run-monitor-intent": "run-monitor",
@@ -216,6 +217,7 @@ function createTelemetryEvent(kind, input = {}, options = {}) {
       outcome: normalizeOutcome(input.outcome, eligibility === "eligible" ? (acted ? "succeeded" : "not-applicable") : "not-applicable"),
       value: triggerId !== "unknown" && OPPORTUNITY_VALUES.has(input.value) ? input.value : "unknown",
       coreDisplacement: triggerId !== "unknown" && CORE_DISPLACEMENT.has(input.coreDisplacement) ? input.coreDisplacement : "unknown",
+      utility: triggerId !== "unknown" && OPPORTUNITY_UTILITY.has(input.utility) ? input.utility : "unknown",
       sessionKind: coarseSessionKind(input.sessionKind),
       sessionToken: safeSessionToken(input.sessionToken),
     };
@@ -332,7 +334,7 @@ function createExtensionTelemetry({ cwd = process.cwd(), stateDir, clock, extens
     contextInjection(chars, reason, changed, renderedChars = chars, sessionKind = "unknown", sessionToken = "none") { return emit("context-injection", { chars, reason, changed, renderedChars, sessionKind, sessionToken }); },
     autoRouter(stage, route, outcome = "unknown", outcomeLinkId = "none") { return emit("auto-router", { stage, route, outcome, outcomeLinkId }); },
     recommendation(source, action, candidate, confidenceBand = "unknown", outcome = "unknown", sessionKind = "unknown", sessionToken = "none") { return emit("recommendation", { source, action, candidate, confidenceBand, outcome, sessionKind, sessionToken }); },
-    opportunity(triggerId, eligibility, acted = false, value = "unknown", coreDisplacement = "unknown", sessionKind = "unknown", sessionToken = "none") { return emit("opportunity", { triggerId, eligibility, acted, value, coreDisplacement, sessionKind, sessionToken }); },
+    opportunity(triggerId, eligibility, acted = false, value = "unknown", coreDisplacement = "unknown", sessionKind = "unknown", sessionToken = "none", utility = "unknown") { return emit("opportunity", { triggerId, eligibility, acted, value, coreDisplacement, sessionKind, sessionToken, utility }); },
     featureSignal(feature, action, input = {}) { return emit("feature-signal", { feature, action, ...input }); },
     canary(canaryId, tool, operation, stage = "planned", outcome = "unknown", durationMs = 0, sessionKind = "unknown", sessionToken = "none") { return emit("canary", { canaryId, tool, operation, stage, outcome, durationMs, sessionKind, sessionToken }); },
   };
@@ -429,10 +431,10 @@ function countRows(map, fields) {
 }
 function summarizeExtensionTelemetry(events = [], options = {}) {
   const byKind = new Map(); const outcomes = new Map(); const commands = new Map(); const modelTools = new Map(); const modelToolOutcomes = new Map(); const modelToolSessionKinds = new Map(); const prompts = new Map(); const routers = new Map(); const injections = new Map(); const injectionBreakdown = new Map(); const recommendations = new Map(); const opportunities = new Map(); const featureSignals = new Map(); const canaries = new Map(); const cohorts = new Map();
-  const interactiveSessions = new Map(); const extensionInteractiveSessions = new Map(); const extensionInteractiveActions = new Map(); const interactiveDays = new Set();
+  const interactiveSessions = new Map(); const extensionInteractiveSessions = new Map(); const extensionInteractiveActions = new Map(); const interactiveDays = new Set(); const opportunitySessions = new Map();
   let interactiveEvents = 0; let tokenizedInteractiveEvents = 0;
   let featureInputChars = 0; let featureOutputChars = 0; let featureSavedChars = 0; let featureDurationMs = 0; let featureEventCount = 0; let featureSampleCount = 0;
-  let injectionChars = 0; let renderedInjectionChars = 0; let savedInjectionChars = 0; let changedInjections = 0; let interactiveInjectionCount = 0; let interactiveInjectionChars = 0; let eligibleModelToolOutcomes = 0; let unknownModelToolOutcomes = 0; let recommendationAccepted = 0; let recommendationDismissed = 0; let recommendationOverridden = 0; let recommendationCorrected = 0; let recommendationShown = 0; let eligibleOpportunities = 0; let actedOpportunities = 0; let valuedOpportunities = 0; let helpfulOpportunities = 0; let displacedCore = 0; let shellUsed = 0;
+  let injectionChars = 0; let renderedInjectionChars = 0; let savedInjectionChars = 0; let changedInjections = 0; let interactiveInjectionCount = 0; let interactiveInjectionChars = 0; let eligibleModelToolOutcomes = 0; let unknownModelToolOutcomes = 0; let recommendationAccepted = 0; let recommendationDismissed = 0; let recommendationOverridden = 0; let recommendationCorrected = 0; let recommendationShown = 0; let eligibleOpportunities = 0; let actedOpportunities = 0; let valuedOpportunities = 0; let helpfulOpportunities = 0; let displacedCore = 0; let shellUsed = 0; let observedValuedOpportunities = 0; let duplicateLexicalOpportunities = 0; let unusedOpportunities = 0;
   for (const event of events) {
     increment(byKind, event.kind);
     const cohortKey = JSON.stringify([event.extension, event.version || "unknown", safeSourceFingerprint(event.sourceFingerprint)]);
@@ -482,8 +484,24 @@ function summarizeExtensionTelemetry(events = [], options = {}) {
       if (event.action === "corrected") recommendationCorrected++;
     }
     if (event.kind === "opportunity") {
-      increment(opportunities, JSON.stringify([event.extension, event.triggerId, event.eligibility, event.acted, event.value, event.coreDisplacement, event.sessionKind, event.version, event.sourceFingerprint, event.reviewed === true]));
-      if (event.sessionKind === "interactive" && event.eligibility === "eligible") { eligibleOpportunities++; if (event.acted) actedOpportunities++; }
+      increment(opportunities, JSON.stringify([event.extension, event.triggerId, event.eligibility, event.acted, event.value, event.coreDisplacement, event.sessionKind, event.version, event.sourceFingerprint, event.reviewed === true, event.utility || "unknown"]));
+      if (event.sessionKind === "interactive" && event.eligibility === "eligible") {
+        eligibleOpportunities++;
+        if (event.acted) actedOpportunities++;
+        if (event.utility === "valued") observedValuedOpportunities++;
+        if (event.utility === "duplicate-lexical") duplicateLexicalOpportunities++;
+        if (event.utility === "unused") unusedOpportunities++;
+        const token = safeSessionToken(event.sessionToken);
+        if (token !== "none") {
+          const stats = opportunitySessions.get(event.extension) || { eligible: new Set(), acted: new Set(), valued: new Set(), duplicateLexical: new Set(), unused: new Set() };
+          stats.eligible.add(token);
+          if (event.acted) stats.acted.add(token);
+          if (event.acted && (event.utility === "valued" || (event.reviewed === true && ["helpful", "not-helpful"].includes(event.value)))) stats.valued.add(token);
+          if (event.utility === "duplicate-lexical") stats.duplicateLexical.add(token);
+          if (event.utility === "unused") stats.unused.add(token);
+          opportunitySessions.set(event.extension, stats);
+        }
+      }
       if (event.sessionKind === "interactive" && ["helpful", "not-helpful"].includes(event.value)) { valuedOpportunities++; if (event.value === "helpful") helpfulOpportunities++; }
       if (event.sessionKind === "interactive" && event.coreDisplacement === "displaced") displacedCore++;
       if (event.sessionKind === "interactive" && event.coreDisplacement === "shell-used") shellUsed++;
@@ -584,7 +602,7 @@ function summarizeExtensionTelemetry(events = [], options = {}) {
     contextInjections: { count: Array.from(injections.values()).reduce((sum, value) => sum + value, 0), chars: injectionChars, renderedChars: renderedInjectionChars, savedChars: savedInjectionChars, reductionPct: renderedInjectionChars > 0 ? Number(((savedInjectionChars / renderedInjectionChars) * 100).toFixed(2)) : 0, averageChars: Array.from(injections.values()).reduce((sum, value) => sum + value, 0) > 0 ? Number((injectionChars / Array.from(injections.values()).reduce((sum, value) => sum + value, 0)).toFixed(2)) : 0, changed: changedInjections, interactive: { count: interactiveInjectionCount, chars: interactiveInjectionChars, averageChars: interactiveInjectionCount ? Number((interactiveInjectionChars / interactiveInjectionCount).toFixed(2)) : 0 }, rows: countRows(injections, ["extension", "reason", "changed", "sessionKind"]), breakdown: Array.from(injectionBreakdown.entries()).map(([key, stats]) => { const [extension, reason, sessionKind] = JSON.parse(key); return { extension, reason, sessionKind, ...stats }; }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) },
     autoRouter: countRows(routers, ["extension", "stage", "route", "outcome"]),
     recommendations: { shown: recommendationShown, reviewed: recommendationAccepted + recommendationOverridden + recommendationCorrected, accepted: recommendationAccepted, dismissed: recommendationDismissed, overridden: recommendationOverridden, corrected: recommendationCorrected, precision: recommendationAccepted + recommendationOverridden + recommendationCorrected ? Number((recommendationAccepted / (recommendationAccepted + recommendationOverridden + recommendationCorrected)).toFixed(4)) : null, correctionRate: recommendationAccepted + recommendationOverridden + recommendationCorrected ? Number(((recommendationOverridden + recommendationCorrected) / (recommendationAccepted + recommendationOverridden + recommendationCorrected)).toFixed(4)) : null, rows: countRows(recommendations, ["extension", "source", "action", "candidate", "confidenceBand", "outcome", "sessionKind"]) },
-    opportunities: { eligible: eligibleOpportunities, acted: actedOpportunities, actionRate: eligibleOpportunities ? Number((actedOpportunities / eligibleOpportunities).toFixed(4)) : null, valued: valuedOpportunities, helpful: helpfulOpportunities, valueRate: valuedOpportunities ? Number((helpfulOpportunities / valuedOpportunities).toFixed(4)) : null, coreDisplacement: { displaced: displacedCore, shellUsed, displacementRate: displacedCore + shellUsed ? Number((displacedCore / (displacedCore + shellUsed)).toFixed(4)) : null }, rows: countRows(opportunities, ["extension", "triggerId", "eligibility", "acted", "value", "coreDisplacement", "sessionKind", "version", "sourceFingerprint", "reviewed"]) },
+    opportunities: { eligible: eligibleOpportunities, acted: actedOpportunities, actionRate: eligibleOpportunities ? Number((actedOpportunities / eligibleOpportunities).toFixed(4)) : null, valued: valuedOpportunities, helpful: helpfulOpportunities, valueRate: valuedOpportunities ? Number((helpfulOpportunities / valuedOpportunities).toFixed(4)) : null, observedValued: observedValuedOpportunities, duplicateLexical: duplicateLexicalOpportunities, unused: unusedOpportunities, sessions: Array.from(opportunitySessions.entries()).map(([extension, stats]) => ({ extension, eligible: stats.eligible.size, acted: stats.acted.size, valued: stats.valued.size, duplicateLexical: stats.duplicateLexical.size, unused: stats.unused.size })).sort((a, b) => b.eligible - a.eligible || a.extension.localeCompare(b.extension)), coreDisplacement: { displaced: displacedCore, shellUsed, displacementRate: displacedCore + shellUsed ? Number((displacedCore / (displacedCore + shellUsed)).toFixed(4)) : null }, rows: countRows(opportunities, ["extension", "triggerId", "eligibility", "acted", "value", "coreDisplacement", "sessionKind", "version", "sourceFingerprint", "reviewed", "utility"]) },
     canaries: { count: Array.from(canaries.values()).reduce((sum, value) => sum + value, 0), rows: countRows(canaries, ["extension", "sourceFingerprint", "canaryId", "tool", "operation", "stage", "outcome", "sessionKind"]) },
     featureSignals: {
       inputChars: featureInputChars,

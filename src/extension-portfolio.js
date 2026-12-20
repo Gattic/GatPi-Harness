@@ -76,6 +76,8 @@ const PORTFOLIO_NOTES = Object.freeze({
     "Eligibility is resolved at the Git checkout root. The filesystem root, `$HOME`, document folders under it, mount points, paths inside `.git`, bare repositories, and `PI_CODEGRAPH_DENY_PATHS` are refused without invoking the CLI; `/codegraph-eligibility` explains the reason. When a session starts in an eligible checkout without `.codegraph/`, one background build runs under tracked-file and projected-size ceilings with a hard timeout and reports the result once. Failures are memoized per `HEAD` for `PI_CODEGRAPH_AUTO_INIT_FAILURE_TTL_MS`; `/codegraph-init --force` retries. Explicit tool calls still fail loudly on a missing index.",
     "",
     "Sync is debounced quiet `sync -q` after observed mutations, on commit-plan applies, and through optional marker-tagged Git hooks (`scripts/install-codegraph-hooks.mjs`). Hooks only sync an already-initialized index, append one line to `.pi/codegraph/hooks.jsonl`, and always exit 0. Untracked `.pi/`, `.codegraph/`, and `.worktrees/` state never makes the graph stale. `/codegraph-prune` reports orphaned worktree indexes and oversized indexes; `--apply` is required to delete. `codegraph-init`, `codegraph-sync`, and `codegraph-degraded` feature signals stay local, and `code_context` emits one bounded missing-index hint per session instead of a silent lexical fallback. `PI_CODEGRAPH_AUTO_INIT=0` and `PI_CODEGRAPH_AUTO_SYNC=0` revert the automatic behavior.",
+    "",
+    "Trigger-eligible utility is measured per interactive session: a symbol, dependency, or affected-test question counts when the index is fresh, and is valued when a graph result is used without a subsequent duplicate lexical lookup (`grep`, `find`, or `code_context search`). The behavioral measurement stays separate from human usefulness reviews and never stores prompt text.",
   ],
   "fix-recall": [
     "## Retrieval telemetry",
@@ -201,6 +203,7 @@ function adoptionRows(records, audit = {}, telemetry = {}) {
 }
 function opportunityRows(records, telemetry = {}) {
   const rows = telemetry.opportunities?.rows || [];
+  const sessionRows = new Map((telemetry.opportunities?.sessions || []).map((row) => [row.extension, row]));
   const currentSessionExcluded = telemetry.interactiveCohort?.currentSessionExcluded === true;
   return records.map((record) => {
     const own = rows.filter((row) => row.extension === record.extensionId && row.sessionKind === "interactive" && OPPORTUNITY_TRIGGER_EXTENSIONS[row.triggerId] === record.extensionId);
@@ -208,9 +211,16 @@ function opportunityRows(records, telemetry = {}) {
     const acted = own.filter((row) => row.eligibility === "eligible" && row.acted === true).reduce((sum, row) => sum + Number(row.count || 0), 0);
     const helpful = own.filter((row) => row.reviewed === true && row.value === "helpful").reduce((sum, row) => sum + Number(row.count || 0), 0);
     const valued = own.filter((row) => row.reviewed === true && ["helpful", "not-helpful"].includes(row.value)).reduce((sum, row) => sum + Number(row.count || 0), 0);
+    const observedValued = own.filter((row) => row.eligibility === "eligible" && row.utility === "valued").reduce((sum, row) => sum + Number(row.count || 0), 0);
+    const duplicateLexical = own.filter((row) => row.eligibility === "eligible" && row.utility === "duplicate-lexical").reduce((sum, row) => sum + Number(row.count || 0), 0);
+    const unused = own.filter((row) => row.eligibility === "eligible" && row.utility === "unused").reduce((sum, row) => sum + Number(row.count || 0), 0);
+    const sessionRow = sessionRows.get(record.extensionId);
+    const eligibleSessions = sessionRow ? Number(sessionRow.eligible || 0) : null;
+    const actedSessions = sessionRow ? Number(sessionRow.acted || 0) : null;
+    const valuedSessions = sessionRow ? Number(sessionRow.valued || 0) : null;
     const identities = new Set(own.map(row => `${row.version}:${row.sourceFingerprint}`));
     const exactSource = identities.size === 1 && own.every(row => /^source_[a-f0-9]{16}$/.test(row.sourceFingerprint || ""));
-    return { extensionId: record.extensionId, status: eligible > 0 ? "measured" : own.length ? "no-eligible-opportunities" : "unsupported", eligible, acted, actionRate: eligible ? Number((acted / eligible).toFixed(4)) : null, valued, helpful, valueRate: valued ? Number((helpful / valued).toFixed(4)) : null, valueStatus: valued >= OPPORTUNITY_MIN_SAMPLE ? (helpful / valued >= 0.8 ? "high-value" : "value-bar-not-met") : "insufficient-data", currentSessionExcluded, sampleSufficient: eligible >= OPPORTUNITY_MIN_SAMPLE, gatingSafe: currentSessionExcluded && exactSource && eligible >= OPPORTUNITY_MIN_SAMPLE, exactSource, denominator: "fixed-trigger-eligible-interactive-opportunities" };
+    return { extensionId: record.extensionId, status: eligible > 0 ? "measured" : own.length ? "no-eligible-opportunities" : "unsupported", eligible, acted, actionRate: eligible ? Number((acted / eligible).toFixed(4)) : null, valued, helpful, valueRate: valued ? Number((helpful / valued).toFixed(4)) : null, valueStatus: valued >= OPPORTUNITY_MIN_SAMPLE ? (helpful / valued >= 0.8 ? "high-value" : "value-bar-not-met") : "insufficient-data", observedValued, duplicateLexical, unused, eligibleSessions, actedSessions, valuedSessions, currentSessionExcluded, sampleSufficient: eligible >= OPPORTUNITY_MIN_SAMPLE, gatingSafe: currentSessionExcluded && exactSource && eligible >= OPPORTUNITY_MIN_SAMPLE, exactSource, denominator: "fixed-trigger-eligible-interactive-opportunities", sessionDenominator: "distinct-interactive-sessions" };
   });
 }
 const RELIABLE_CORE_SIGNALS = Object.freeze(["gitevidence:git-diff", "run_deck:polling-ritual", "repo_context:git-status-log", "commit_plan:git-add-commit", "build_project:direct-build", "test_runner:direct-test"]);
@@ -324,7 +334,7 @@ function renderPortfolioRecordMarkdown(record) {
     `- Classified interactive sample: ${record.measurement?.sampleSize ?? 0} sessions`,
     `- Classified observation: ${record.measurement?.observedDays ?? 0}/30 days`,
     `- Usage: ${record.measurement?.usage?.usageStatus || "insufficient-data"}; adoption=${record.measurement?.usage?.adoptionRate ?? "n/a"}`,
-    `- Trigger-eligible utility: ${record.measurement?.utility?.valueStatus || "insufficient-data"}; eligible=${record.measurement?.utility?.eligible ?? 0}; valued=${record.measurement?.utility?.valued ?? 0}`,
+    `- Trigger-eligible utility: ${record.measurement?.utility?.valueStatus || "insufficient-data"}; eligible=${record.measurement?.utility?.eligibleSessions ?? record.measurement?.utility?.eligible ?? 0}; valued=${record.measurement?.utility?.valuedSessions ?? record.measurement?.utility?.valued ?? 0}`,
     `- Lifecycle authority: ${record.decision?.authority || "no-go-deferred"}`,
     "",
     "Usage and value are reported separately. Low use with no measured trigger-eligible opportunities is insufficient data, not evidence of low value. No retire/merge decision is authorized before 30 classified interactive days.",
