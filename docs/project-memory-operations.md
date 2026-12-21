@@ -36,7 +36,7 @@ Without `--apply` it prints the planned entries and writes nothing. With `--appl
 
 ## Explicit save, recall, and review
 
-The governed `memory_curator` surface separates pure reads/previews from mutations. `status`, `recall`, `plan`, `review`, and preview operations need no mutation authorization and write no state by default. Mutations require a matching explicit current-user request in the current turn; authorization is scoped independently to canonical saves, review decisions, lifecycle changes, maintenance reports, retention applies, and permission applies.
+The governed `memory_curator` surface separates pure reads/previews from mutations. `status`, `recall`, `plan`, `review`, and preview operations need no mutation authorization and write no state by default. Mutations require a matching explicit current-user request in the current turn, typed in the terminal, sent over RPC, or sent from pi-dash (its bridge announces operator prompts; see [plan focus](plan-focus.md#operator-prompts-from-pi-dash)); authorization is scoped independently to canonical saves, review decisions, lifecycle changes, maintenance reports, retention applies, and permission applies.
 
 - `save` — structured candidate with `kind`, `title`, `content`, `verification`, optional source/evidence IDs, and `apply:true`; requires canonical-save intent and an eligible rollout stage;
 - `reviewQueue` — queue ambiguity without canonical overwrite; requires review intent and is disabled at M0 rather than writing a rejected decision row;

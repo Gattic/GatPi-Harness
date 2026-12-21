@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { FileApprovalStore, enforceToolCall, evaluateToolCall, formatEnforcementDecision } = require(join(LIB_ROOT, "src", "policy-enforcement.js"));
 const { DEFAULT_ALLOW_TOOLS, deniedPathPrefixes, evaluatePolicy, serializablePolicy } = require(join(LIB_ROOT, "src", "runtime-policy.js"));
-const { readJson, writeJson } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
+const { readJson, writeJson, parseObjectInput } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
 const { policyMode, setPolicyMode } = require(join(LIB_ROOT, "src", "policy-mode.js"));
 const { requestApproval } = require(join(LIB_ROOT, "src", "policy-approval.js"));
 
@@ -36,7 +36,7 @@ function registerPolicyGate(pi: ExtensionAPI) {
   pi.registerCommand("policy-allowlist", { description: "Add allowed tool: /policy-allowlist <tool>", handler: async (args: string, ctx: any) => ctx.ui.notify(JSON.stringify(updateGateList(ctx.cwd, "allow", String(args || "").trim()), null, 2), "info") });
   pi.registerCommand("policy-simulate", { description: "Simulate policy checks for common risky operations", handler: async (_args: string, ctx: any) => { const samples = ["rm -rf .", "npm install left-pad", { kind: "write", path: "../outside.txt" }, { tool: "unknown_tool" }].map((x) => gateCheck(ctx.cwd, x)); ctx.ui.notify(JSON.stringify(samples, null, 2), "warning"); } });
   pi.registerCommand("policy-enforce", { description: "Write default local policy file", handler: async (_args: string, ctx: any) => ctx.ui.notify(`Policy file ready: ${ensureGatePolicy(ctx.cwd)}`, "info") });
-  pi.registerTool({ name: "policy_gate", label: "Policy gate", description: "Evaluate commands, paths, tools, and automation requests against a centralized local safety policy.", parameters: Type.Object({ operation: Type.Optional(Type.Union([Type.Literal("status"), Type.Literal("check"), Type.Literal("simulate"), Type.Literal("enforce"), Type.Literal("policy")])), input: Type.Optional(Type.Any()) }), async execute(_id: string, params: any, _signal: any, _update: any, ctx: any) { const op = params.operation || "check"; let details: any; if (op === "status" || op === "policy") details = { enabled: GATE_ENABLED, policy: serializablePolicy(gatePolicy(ctx.cwd)) }; else if (op === "simulate") details = ["rm -rf .", "sudo make install", { kind: "write", path: "../x" }].map((x) => gateCheck(ctx.cwd, x)); else if (op === "enforce") details = { file: ensureGatePolicy(ctx.cwd) }; else { details = gateCheck(ctx.cwd, params.input); saveGateCheck(ctx.cwd, details); } return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details }; } });
+  pi.registerTool({ name: "policy_gate", label: "Policy gate", description: "Evaluate commands, paths, tools, and automation requests against a centralized local safety policy.", parameters: Type.Object({ operation: Type.Optional(Type.Union([Type.Literal("status"), Type.Literal("check"), Type.Literal("simulate"), Type.Literal("enforce"), Type.Literal("policy")])), input: Type.Optional(Type.Union([Type.Object({}, { additionalProperties: true }), Type.String()], { description: "JSON object, or a string containing one: the request to check, such as {command}, {kind, path} or {tool}." })) }), async execute(_id: string, params: any, _signal: any, _update: any, ctx: any) { const op = params.operation || "check"; let details: any; if (op === "status" || op === "policy") details = { enabled: GATE_ENABLED, policy: serializablePolicy(gatePolicy(ctx.cwd)) }; else if (op === "simulate") details = ["rm -rf .", "sudo make install", { kind: "write", path: "../x" }].map((x) => gateCheck(ctx.cwd, x)); else if (op === "enforce") details = { file: ensureGatePolicy(ctx.cwd) }; else { details = gateCheck(ctx.cwd, parseObjectInput(params.input, "policy_gate")); saveGateCheck(ctx.cwd, details); } return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details }; } });
 }
 
 function store(ctx: any) { return new FileApprovalStore({ cwd: ctx.cwd }); }
@@ -165,25 +165,29 @@ export default function policyEnforcer(pi: ExtensionAPI) {
         Type.Literal("revoke"),
         Type.Literal("mode"),
       ])),
-      input: Type.Optional(Type.Any()),
+      input: Type.Optional(Type.Union([
+        Type.Object({}, { additionalProperties: true }),
+        Type.String(),
+      ], { description: "JSON object, or a string containing one. check: {toolName, input, mode}. approve/grant/request: {key}, {request} or {toolName, input}. revoke: {key}. mode: {mode}." })),
     }),
     async execute(_id: string, params: any, _signal: any, _update: any, ctx: any) {
       const op = params.operation || "status";
       const normalizedOp = op === "inspect" ? "status" : (op === "grant" || op === "request") ? "approve" : op;
+      const input: Record<string, any> = parseObjectInput(params.input, "policy_enforcer");
       let details: any;
       if (normalizedOp === "check") {
-        details = enforceToolCall(params.input?.toolName, params.input?.input || {}, {
+        details = enforceToolCall(input.toolName, input.input || {}, {
           cwd: ctx.cwd,
-          mode: params.input?.mode || policyMode(),
+          mode: input.mode || policyMode(),
           approvalStore: store(ctx),
           policy: activeToolPolicy(pi, ctx.cwd),
         });
       } else if (normalizedOp === "approve") {
-        details = approveFromInput(params.input || {}, ctx);
+        details = approveFromInput(input, ctx);
       } else if (normalizedOp === "revoke") {
-        details = store(ctx).revoke(params.input?.key);
+        details = store(ctx).revoke(input.key);
       } else if (normalizedOp === "mode") {
-        details = { mode: params.input?.mode ? setPolicyMode(params.input.mode) : policyMode() };
+        details = { mode: input.mode ? setPolicyMode(input.mode) : policyMode() };
       } else {
         details = {
           enabled: ENABLED,
