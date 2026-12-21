@@ -3,9 +3,11 @@
 const { contextSessionKind } = require("./extension-telemetry.js");
 
 const CODEGRAPH_QUERY_TRIGGER = "codegraph-query-intent";
-// Reviewed fixed trigger for interactive graph questions. Only the derived
+// Reviewed fixed trigger for interactive graph questions. A bare mention of
+// the CodeGraph extension or its plan docs is discussion, not a graph query;
+// require explicit query wording or a CodeGraph tool name. Only the derived
 // category is persisted; prompt text never enters telemetry.
-const CODEGRAPH_QUERY_INTENT_PATTERN = /\b(?:codegraph|dependency graph|affected tests?|symbol graph|which tests?|test files? (?:for|covering)|callers? of|callees? of|call graph|references? to|definitions? of|dependencies of)\b/i;
+const CODEGRAPH_QUERY_INTENT_PATTERN = /\b(?:codegraph_(?:query|search|context|affected)|(?:use|using|run|call|query|search|with|via)\s+(?:the\s+)?codegraph\b|codegraph\s+(?:query|search)\b|dependency graph|affected tests?|symbol graph|which tests?|test files? (?:for|covering)|callers? of|callees? of|call graph|references? to|definitions? of|dependencies of)\b/i;
 const GRAPH_RESULT_TOOLS = new Set(["codegraph_query", "codegraph_context", "codegraph_affected"]);
 const LEXICAL_LOOKUP_TOOLS = new Set(["grep", "find"]);
 

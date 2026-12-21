@@ -23,7 +23,12 @@ if (!CAPABILITIES.fakeExecutables) skipFile("codegraph utility tests", "single-e
 assert.equal(codegraphQueryQuestion("Which tests cover src/foo.js?"), true);
 assert.equal(codegraphQueryQuestion("Find callers of renderCard"), true);
 assert.equal(codegraphQueryQuestion("Find dependencies of parseConfig"), true);
+assert.equal(codegraphQueryQuestion("Run codegraph_query for parseConfig"), true);
+assert.equal(codegraphQueryQuestion("Use CodeGraph to find callers of renderCard"), true);
 assert.equal(codegraphQueryQuestion("Fix the typo in README.md"), false);
+assert.equal(codegraphQueryQuestion("Review the CodeGraph extension diff"), false, "meta-discussion of the extension is not a graph query");
+assert.equal(codegraphQueryQuestion("Implement docs/codegraph-auto-index-plan.md"), false, "plan document mentions are not graph queries");
+assert.equal(codegraphQueryQuestion("Fix the broken CodeGraph context extension"), false, "extension debugging is not a graph query");
 assert.equal(duplicateLexicalLookup("grep", { pattern: "foo" }), true);
 assert.equal(duplicateLexicalLookup("find", { pattern: "foo.js" }), true);
 assert.equal(duplicateLexicalLookup("code_context", { operation: "search", query: "foo" }), true);
