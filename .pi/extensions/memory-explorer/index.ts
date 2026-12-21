@@ -9,6 +9,7 @@ const require = createRequire(import.meta.url);
 const { notify, parseObjectInput } = require("../../../src/pi-extension-kit.js");
 const { assertProjectScope, workspaceFields, workspaceTool } = require("../../../src/project-scope.js");
 const { sessionIdHash } = require("../../../src/session-identity.js");
+const { createOperatorPromptTracker } = require("../../../src/operator-prompt.js");
 const { MemoryStateAdapter, ProjectMemoryAdapter, ProjectMemoryCaptureAdapter, SessionSearchAdapter, MemoryContentSafetyAdapter, RetentionAdapter, StatePermissionsAdapter, MemoryMaintenanceAdapter, ProvenanceGraphAdapter, ExecutionOutcomeAdapter, LearningLoopAdapter, SkillSynthesisAdapter, GoalEvidenceAdapter, CognitiveMemoryAdapter, MemoryJsonStorage, FileIntegrationStorage, resolveDiagnosticReview, readDiagnosticReviewRequests, projectMemoryRuntimeConfig, appendProjectMemoryDiagnostic, captureAttemptSummary } = require("../../../src/integration-boundary.js");
 
 const EXPLORER_ENABLED = process.env.PI_MEMORY_EXPLORER !== "0";
@@ -165,6 +166,8 @@ export default function memoryExplorer(pi: ExtensionAPI) {
   let authorization: { session: string; scopes: Set<CuratorMutationScope> } | undefined;
   const queuedInputs = new Map<string, "user" | "untrusted">();
   const inputKey = (text: string) => createHash("sha256").update(text).digest("hex");
+  // Prompts the operator sends from pi-dash arrive as extension input.
+  const operatorPrompts = createOperatorPromptTracker(pi.events);
   let startingUser = false;
   let userInBatch = false;
   let automaticSession: { key: string; capture: any } | undefined;
@@ -197,7 +200,7 @@ export default function memoryExplorer(pi: ExtensionAPI) {
     // agent_end can precede a retry or a follow-up; only settlement ends the run.
     pi.on("agent_settled", clearTurn);
     pi.on("input", (event: any, ctx: any) => {
-      const user = event.source === "interactive" || event.source === "rpc";
+      const user = operatorPrompts.isOperatorInput(event);
       if (event.streamingBehavior) {
         // Delivery omits source and steering can overtake follow-ups. Keep only
         // fingerprints and deny ambiguous matches rather than guessing by FIFO.
