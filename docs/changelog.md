@@ -1,5 +1,28 @@
 # Changelog
 
+## prompt-suggestions-sustaining - 2026-12-21
+
+- Prompt suggestions aim for long-running, self-sustaining sessions instead of
+  only the immediate next action.
+  - The configured model and the Hermes advisory prompt ask for one complete
+    prompt that authorizes continued work without waiting for further
+    direction, names the objective and completion condition, and carries the
+    remaining outcomes through verification. They prefer durable mechanisms
+    already available to the session: a roadmap covering the whole plan,
+    bounded autonomous iteration for repeated work-until-complete tasks, and
+    registered background runs with monitoring for long-running jobs.
+  - Deterministic local suggestions continue the whole plan from its next open
+    outcome, fold an explicit reply next step into sustained continuation, and
+    use categorical fallbacks that ask for the remaining work to continue to a
+    verified result.
+  - The prompt-suggestion README, plan-focus guidance, runtime configuration
+    notes, global-patch notes and extension portfolio describe the new
+    behavior.
+- `tests/prompt-suggestions.test.js`, `tests/prompt-suggestion-model.test.js`,
+  `tests/hermes-advisory.test.js`, `tests/plan-focus.test.js` and the
+  extension-load prompt-suggestion smoke cover the new instructions and local
+  prompts.
+
 ## tree-fingerprint-capture-cost - 2026-12-13
 
 - A tree fingerprint of a directory that is not a git checkout walks up to

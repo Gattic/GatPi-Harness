@@ -2,7 +2,7 @@
 
 - **Schema:** 4
 - **Owner:** TUI maintainer
-- **User problem:** Immediate deterministic editor suggestions with evidence-gated refinement
+- **User problem:** Self-sustaining continuation suggestions with deterministic local fallback and evidence-gated refinement
 - **Unique trigger:** Interactive editor session
 - **Canonical surface:** prompt suggestion UI
 - **Overlap decision:** No model tool; local suggestion is canonical

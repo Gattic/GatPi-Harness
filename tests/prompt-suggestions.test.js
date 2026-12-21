@@ -49,6 +49,9 @@ assert.match(source, /REFINE_MAX_CONTEXT_CHARS/, "restored recent context should
 assert.match(source, /REFINE_ENABLED/, "model refinement should be independently configurable");
 assert.match(source, /PI_PROMPT_SUGGESTIONS_REFINE/, "model refinement should have an environment toggle");
 assert.match(source, /const localSuggestion = direction \? null : bestNextStepPromptSuggestion/, "local deterministic suggestions should be produced before model refinement unless a direction request forbids the fallback");
+assert.match(source, /Continue the plan through all remaining required outcomes without waiting for further direction/, "the local plan fallback should continue the whole plan rather than one step");
+assert.match(source, /Continue the remaining work without waiting for further direction, verify each outcome, and keep going until the objective is complete\./, "the generic local fallback should ask for sustained self-directed work");
+assert.match(source, /continueAfter\(explicit/, "an explicit next step should be extended into sustained continuation");
 assert.doesNotMatch(source, /extractActionablePrompt|publicActiveObjective|publicAssistantOutcome|isSatisfiedRuntimeRefresh/, "v5 flavor-shaping heuristics should be removed from local prompt selection");
 assert.match(source, /emptyPromptSuggestionSource = "local"/, "local suggestion source should be tracked");
 assert.match(source, /emptyPromptSuggestionSource = "model"/, "model refinement source should be tracked");
@@ -69,7 +72,9 @@ assert.match(source, /cleaned\.length > limit \|\|/, "overlong suggestions shoul
 assert.match(source, /already-truncated suggestions fall back to the local prompt/, "trailing-ellipsis suggestions should be rejected instead of displayed");
 assert.doesNotMatch(source, /truncatePromptSuggestion/, "prompt cleaning must not manufacture incomplete ellipsis-ended suggestions");
 const modelSource = fs.readFileSync("src/prompt-suggestion-model.js", "utf8");
-assert.match(modelSource, /You are suggesting the user's next prompt in a command-line coding assistant\. Return ONLY one concise, complete prompt for the best next step\./, "the model service should restore the original suggestion instruction");
+assert.match(modelSource, /You are suggesting the user's next prompt in a command-line coding assistant\. Return ONLY one complete prompt that creates durable, self-sustaining progress rather than only addressing the immediate next action\./, "the model service should request durable, self-sustaining continuation prompts");
+assert.match(modelSource, /Prefer a durable instruction over a one-step errand/, "the model should fold immediate actions into sustained work");
+assert.match(modelSource, /bounded autonomous iteration for repeated work-until-complete tasks, and registered background runs with monitoring for long-running jobs/, "the model should use the session's durable continuation mechanisms");
 assert.match(modelSource, /It may be multiple lines when a structured prompt is genuinely more useful\./, "the original structured-prompt flavor should be restored");
 assert.match(modelSource, /Recent chat context:/, "the original recent-context prompt shape should be restored");
 assert.match(modelSource, /registry\.find\(config\.provider, config\.modelId\)/, "the configured provider/model should be resolved explicitly");

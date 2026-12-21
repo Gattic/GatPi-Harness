@@ -85,7 +85,7 @@ assert.equal(parseModelRef("provider/model with space"), null);
   assert.equal(result.value, "Run the focused tests and verify the result.");
   assert.equal(calls.length, 1);
   assert.equal(calls[0].selected, model, "the configured model must be resolved through the registry");
-  assert.match(calls[0].context.systemPrompt, /Return ONLY one concise, complete prompt for the best next step/, "the model receives the original suggestion instruction");
+  assert.match(calls[0].context.systemPrompt, /Return ONLY one complete prompt that creates durable, self-sustaining progress rather than only addressing the immediate next action/, "the model receives the self-sustaining suggestion instruction");
   assert.match(calls[0].context.messages[0].content[0].text, /Recent chat context:\n\[user\] Inspect the project/, "the model receives the bounded public context");
   assert.equal(calls[0].options.signal instanceof AbortSignal, true, "cancellation propagates to the provider call");
 
@@ -113,8 +113,11 @@ assert.equal(parseModelRef("provider/model with space"), null);
   assert.match(systemPrompt, /The user is the only owner, approver and reviewer\. Do not suggest contacting, assigning, routing to or waiting for other owners, approvers or sign-off roles/, "no committee is suggested");
   assert.match(systemPrompt, /Never include restrictions, limits, holds, gate statuses or conditions, whether new or copied from earlier messages/, "restrictions are not carried from one suggestion into the next");
   assert.match(systemPrompt, /Never add a restriction the user did not state and never make one stricter/, "restrictions are neither added nor tightened");
-  assert.match(systemPrompt, /most directly advances an open outcome it lists/, "the plan focus selects the next step");
-  assert.match(systemPrompt, /When it reports drift[^.]*suggest returning to the open outcome it names/, "drift is answered by the way back");
+  assert.match(systemPrompt, /advances an open outcome it lists through the larger plan/, "the plan focus continues through the whole plan");
+  assert.match(systemPrompt, /When it reports drift[^.]*suggest returning to the open outcome it names and continuing the plan/, "drift is answered by the way back and continued progress");
+  assert.match(systemPrompt, /Prefer a durable instruction over a one-step errand/, "suggestions should prefer durable continuation over a one-step errand");
+  assert.match(systemPrompt, /bounded autonomous iteration for repeated work-until-complete tasks, and registered background runs with monitoring for long-running jobs/, "suggestions know the durable continuation mechanisms");
+  assert.match(systemPrompt, /Do not suggest a status check, single retry or one-step follow-up when one prompt can authorize the remaining work to a verified outcome/, "one prompt should carry the remaining work when possible");
   assert.doesNotMatch(calls[0].context.messages[0].content[0].text, /Plan focus:/, "without a plan anchor the request is unchanged");
 
   const planFocus = "Plan: PLAN-10 cross-project workspaces (PLAN-10-cross-project-workspaces.md) · outcomes 5/6\nOpen: M6 Integration and acceptance";

@@ -52,7 +52,7 @@ const SOURCE_MESSAGE_CHARS = 32_000;
 // Room for a role label and the omitted-messages note, so the newest message always fits the context budget.
 const CONTEXT_LINE_RESERVE = 64;
 const TRUNCATED = "[truncated]";
-const EXTENSION_VERSION = "prompt-suggestions-2026-10-18.1";
+const EXTENSION_VERSION = "prompt-suggestions-2026-12-21.1";
 // Extension-bus event carrying the next-prompt suggestion (string) or null, for
 // status consumers such as the pi-dash session dashboard.
 const SUGGESTION_CHANGED_EVENT = "prompt-suggestion:changed";
@@ -62,6 +62,7 @@ const SUGGESTION_MODEL_EVENT = "prompt-suggestion:model";
 // The roadmap extension publishes its snapshot, including the plan focus, on this event.
 const ROADMAP_CHANGED_EVENT = "roadmap:changed";
 const NO_PLAN: SuggestionPlan = { focus: null, typedDocumentRequest: false };
+const CONTINUE_WORK_PROMPT = "Continue the remaining work without waiting for further direction, verify each outcome, and keep going until the objective is complete.";
 
 type PromptTelemetry = (source: "local" | "model" | "none", action: "generated" | "refined" | "skipped" | "shown" | "accepted" | "dismissed" | "retried" | "timed-out" | "failed", outcome: string, latencyMs?: number, reasonCode?: string) => void;
 type PromptSuggestionOutcome = "succeeded" | "blocked" | "not-applicable" | "cancelled" | "timed-out" | "infrastructure-failed";
@@ -209,10 +210,16 @@ function planFocusText(plan: SuggestionPlan): string | null {
   return text && promptTextIsSafe(text, MAX_PLAN_FOCUS_CHARS) ? text : null;
 }
 
-/** The local way back to the plan: its next open outcome. */
+/** The local way back to the plan: continue the whole plan from its next open outcome. */
 function planFallback(plan: SuggestionPlan): string | null {
   const title = planFocusText(plan) ? String(plan.focus?.next?.title || "").trim() : "";
-  return title ? cleanPromptSuggestion(`Continue with ${title}`) : null;
+  return title ? cleanPromptSuggestion(`Continue the plan through all remaining required outcomes without waiting for further direction, starting with ${title}; verify each as you go.`) : null;
+}
+
+/** Keep an explicit next step but make it the start of sustained, self-directed continuation. */
+function continueAfter(step: string, continuation: string): string | null {
+  const lead = /[.!?]$/.test(step) ? step : `${step}.`;
+  return cleanPromptSuggestion(`${lead} Then ${continuation.charAt(0).toLowerCase()}${continuation.slice(1)}`);
 }
 
 function staysOnPlan(suggestion: string, plan: SuggestionPlan): boolean {
@@ -230,29 +237,29 @@ export function bestNextStepPromptSuggestion(sessionManager: SessionManagerLike,
 
   const fallback = planFallback(plan);
   const last = [...messages].reverse().find((message) => ["assistant", "toolResult", "bashExecution"].includes(String(message.role)));
-  if (!last) return fallback ?? "Continue with the best next step";
+  if (!last) return fallback ?? CONTINUE_WORK_PROMPT;
 
   const content = textFromContent(last.content ?? (last as { output?: unknown }).output ?? "", 2400);
   // After drift the suggestion is the way back to the plan, not the reply's own proposal.
   const explicit = plan.focus?.drift && fallback ? null : extractExplicitNextStep(content);
-  if (explicit && staysOnPlan(explicit, plan)) return explicit;
+  if (explicit && staysOnPlan(explicit, plan)) return continueAfter(explicit, fallback ?? CONTINUE_WORK_PROMPT) ?? explicit;
 
   const lower = content.toLowerCase();
   const looksVerified = /\b(all checks passed|tests? passed|validation passed|smoke checks passed|verified|fixed)\b/.test(lower);
   if (last.role === "toolResult" && ((last as { isError?: unknown }).isError || (!looksVerified && /\b(error|failed|exception|traceback)\b/.test(lower)))) {
-    return "Investigate the failed command and fix the root cause";
+    return "Investigate the failed command, fix the root cause, verify the fix, and continue the remaining work until it is complete.";
   }
   if (!looksVerified && /\b(failing|failed|failure|test failure|tests failed)\b/.test(lower)) {
-    return "Fix the failing behavior and verify it with tests";
+    return "Fix the failing behavior, verify it with tests, and continue the remaining work until it is complete.";
   }
   if (/\b(todo|follow[- ]?up|remaining|not yet|still need|next)\b/.test(lower)) {
-    return fallback ?? "Continue with the next unfinished task";
+    return fallback ?? "Continue the remaining tasks without waiting for further direction, verify each, and keep going until the work is complete.";
   }
   if (/\?\s*$/.test(content.trim())) {
-    return "Answer the open question and continue";
+    return "Answer the open question, then continue the remaining work without waiting until the objective is complete and verified.";
   }
 
-  return fallback ?? "Continue with the best next step";
+  return fallback ?? CONTINUE_WORK_PROMPT;
 }
 
 function sessionMessages(sessionManager: SessionManagerLike): Array<Record<string, unknown>> {
