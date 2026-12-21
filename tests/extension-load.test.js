@@ -241,6 +241,13 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           const keyFromString = await policyTool.execute("key-from-string", { operation: "approve", input: JSON.stringify({ key: "approval_00112233445566ff" }) }, undefined, undefined, ctx);
           assert.equal(keyFromString.details.key, "approval_00112233445566ff", "a JSON-string input is parsed like an object");
           await policyTool.execute("revoke-from-string", { operation: "revoke", input: JSON.stringify({ key: "approval_00112233445566ff" }) }, undefined, undefined, ctx);
+          const gateTool = registered.toolDefs.find((row) => row.name === "policy_gate");
+          const outsideWrite = { kind: "write", path: "../x" };
+          const gateObject = (await gateTool.execute("gate-object", { operation: "check", input: outsideWrite }, undefined, undefined, ctx)).details;
+          const gateString = (await gateTool.execute("gate-string", { operation: "check", input: JSON.stringify(outsideWrite) }, undefined, undefined, ctx)).details;
+          assert.notEqual(gateObject.severity, "allow", "the gate flags a write outside the project");
+          assert.deepEqual([gateString.severity, gateString.reasons], [gateObject.severity, gateObject.reasons], "a JSON-string request is checked like the object, not as a command");
+          await assert.rejects(() => gateTool.execute("gate-invalid", { operation: "check", input: "rm -rf ." }, undefined, undefined, ctx), /policy_gate input must be a JSON object/);
           await assert.rejects(() => policyTool.execute("invalid-input", { operation: "approve", input: "{not json" }, undefined, undefined, ctx), /policy_enforcer input must be a JSON object/);
 
           const policyDir = path.join(cwd, ".pi", "policy-gate");
@@ -1032,6 +1039,13 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         const blockedSave = await curator.execute("blocked-save", { operation: "save", input: { apply: true, candidate: { kind: "decision", title: "Blocked", content: "No intent was supplied.", verification: "verified" } } }, undefined, undefined, ctx);
         assert.equal(blockedSave.details.reasonCode, "explicit-memory-management-intent-required");
         assert.equal(fs.existsSync(path.join(cwd, ".pi", "project-memory", "decisions.jsonl")), false, "preview and blocked mutation write no decision state");
+        const explorer = registered.toolDefs.find((tool) => tool.name === "memory_explorer");
+        const secret = { content: `Token ${"sk-" + "A".repeat(32)}` };
+        const scanObject = (await explorer.execute("scan-object", { operation: "scanContent", input: secret }, undefined, undefined, ctx)).details;
+        const scanString = (await explorer.execute("scan-string", { operation: "scanContent", input: JSON.stringify(secret) }, undefined, undefined, ctx)).details;
+        assert.equal(scanObject.safe, false, "the scanner flags the fixture secret");
+        assert.deepEqual([scanString.safe, scanString.blockingReasons], [scanObject.safe, scanObject.blockingReasons], "a JSON-string input is parsed like an object");
+        await assert.rejects(() => explorer.execute("scan-invalid", { operation: "scanContent", input: "{not json" }, undefined, undefined, ctx), /memory_explorer input must be a JSON object/);
         input({ source: "interactive", text: "Please review and curate stale memory state." }, ctx);
         const allowed = await curator.execute("allowed", { operation: "plan" }, undefined, undefined, ctx);
         assert.notEqual(allowed.details?.outcome, "blocked", "read-only operations remain available after explicit intent");
