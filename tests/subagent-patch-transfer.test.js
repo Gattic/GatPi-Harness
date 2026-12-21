@@ -192,7 +192,7 @@ function proposed(cwd, id = "sub_patch") { const manager = new SubagentWorkspace
     fs.mkdirSync(path.join(cwd, "assets"), { recursive: true });
     fs.writeFileSync(path.join(cwd, "assets", "dog.glb"), bytes);
     const lease = manager.acquire({ subagentId: "sub_overwrite_large", parentSessionId: "sess", task: "overwrite an existing asset" });
-    fs.writeFileSync(path.join(lease.cwd, "assets", "dog.glb"), Buffer.alloc(bytes.length, 9));
+    fs.writeFileSync(path.join(lease.cwd, "assets", "dog.glb"), Buffer.alloc(bytes.length, 0x41));
     const capture = manager.capture(lease, { status: "succeeded" }), patches = new SubagentPatchService({ cwd });
     await assert.rejects(() => patches.apply(patches.preview(capture), { explicit: true, maxRecoveryBytes: 64 * 1024 }), error => error.code === "SUBAGENT_PATCH_RECOVERY_BUDGET");
     assert.deepEqual(fs.readFileSync(path.join(cwd, "assets", "dog.glb")), bytes, "the parent asset is untouched when the backup cannot be afforded");
