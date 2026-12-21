@@ -9,7 +9,7 @@ const require = createRequire(import.meta.url);
 const LIB_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const { FileApprovalStore, enforceToolCall, evaluateToolCall, formatEnforcementDecision } = require(join(LIB_ROOT, "src", "policy-enforcement.js"));
 const { DEFAULT_ALLOW_TOOLS, deniedPathPrefixes, evaluatePolicy, serializablePolicy } = require(join(LIB_ROOT, "src", "runtime-policy.js"));
-const { readJson, writeJson } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
+const { readJson, writeJson, parseObjectInput } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
 const { policyMode, setPolicyMode } = require(join(LIB_ROOT, "src", "policy-mode.js"));
 const { requestApproval } = require(join(LIB_ROOT, "src", "policy-approval.js"));
 
@@ -165,25 +165,29 @@ export default function policyEnforcer(pi: ExtensionAPI) {
         Type.Literal("revoke"),
         Type.Literal("mode"),
       ])),
-      input: Type.Optional(Type.Any()),
+      input: Type.Optional(Type.Union([
+        Type.Object({}, { additionalProperties: true }),
+        Type.String(),
+      ], { description: "JSON object, or a string containing one. check: {toolName, input, mode}. approve/grant/request: {key}, {request} or {toolName, input}. revoke: {key}. mode: {mode}." })),
     }),
     async execute(_id: string, params: any, _signal: any, _update: any, ctx: any) {
       const op = params.operation || "status";
       const normalizedOp = op === "inspect" ? "status" : (op === "grant" || op === "request") ? "approve" : op;
+      const input: Record<string, any> = parseObjectInput(params.input, "policy_enforcer");
       let details: any;
       if (normalizedOp === "check") {
-        details = enforceToolCall(params.input?.toolName, params.input?.input || {}, {
+        details = enforceToolCall(input.toolName, input.input || {}, {
           cwd: ctx.cwd,
-          mode: params.input?.mode || policyMode(),
+          mode: input.mode || policyMode(),
           approvalStore: store(ctx),
           policy: activeToolPolicy(pi, ctx.cwd),
         });
       } else if (normalizedOp === "approve") {
-        details = approveFromInput(params.input || {}, ctx);
+        details = approveFromInput(input, ctx);
       } else if (normalizedOp === "revoke") {
-        details = store(ctx).revoke(params.input?.key);
+        details = store(ctx).revoke(input.key);
       } else if (normalizedOp === "mode") {
-        details = { mode: params.input?.mode ? setPolicyMode(params.input.mode) : policyMode() };
+        details = { mode: input.mode ? setPolicyMode(input.mode) : policyMode() };
       } else {
         details = {
           enabled: ENABLED,

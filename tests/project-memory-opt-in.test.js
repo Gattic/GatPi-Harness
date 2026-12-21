@@ -52,6 +52,8 @@ async function sessionPhase(phase, root, piRoot) {
     assert.equal(result.rollout.stageAuthority, "explicit-m1-opt-in");
     assert.equal(result.rollout.passiveEligibleStage, "M0");
     assert.equal((await save()).outcome, "deduped");
+    assert.equal((await call("save", JSON.stringify({ apply: true, candidate }))).outcome, "deduped", "a JSON-string input takes the same save path");
+    await assert.rejects(call("save", "{not json"), /memory_curator input must be a JSON object/);
     assert.equal((await call("standing")).items.length, 0, "ordinary saves do not enable standing injection");
     await input("Please save this project memory decision.", "extension");
     assert.equal((await save()).reasonCode, "explicit-memory-management-intent-required", "extension work cannot inherit explicit write consent");

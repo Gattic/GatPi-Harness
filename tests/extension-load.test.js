@@ -238,6 +238,10 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           await command("policy-approvals");
           assert(notices.at(-1).message.includes(approved.approval.key));
           await assert.rejects(() => policyTool.execute("directory-grant", { operation: "approve", input: { request: approved.approval.request } }, undefined, undefined, ctx), /Use \/policy-approve-directory/);
+          const keyFromString = await policyTool.execute("key-from-string", { operation: "approve", input: JSON.stringify({ key: "approval_00112233445566ff" }) }, undefined, undefined, ctx);
+          assert.equal(keyFromString.details.key, "approval_00112233445566ff", "a JSON-string input is parsed like an object");
+          await policyTool.execute("revoke-from-string", { operation: "revoke", input: JSON.stringify({ key: "approval_00112233445566ff" }) }, undefined, undefined, ctx);
+          await assert.rejects(() => policyTool.execute("invalid-input", { operation: "approve", input: "{not json" }, undefined, undefined, ctx), /policy_enforcer input must be a JSON object/);
 
           const policyDir = path.join(cwd, ".pi", "policy-gate");
           fs.mkdirSync(policyDir, { recursive: true });
