@@ -358,7 +358,7 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
           assert.equal(editor.status().inFlight, true, "late cancelled results cannot clear the replacement request");
           assert.equal(editor.status().source, "local");
           editor.handleInput("\t");
-          assert.equal(editor.getText(), "inspect the next task");
+          assert.equal(editor.getText(), "inspect the next task. Then continue the remaining work without waiting for further direction, verify each outcome, and keep going until the objective is complete.");
           assert.equal(pending[1].signal.aborted, true, "acceptance cancels unused provider work");
           editor.setText("");
           leaf++;
@@ -1078,8 +1078,8 @@ if (process.argv[2] === 'scan' && !process.argv.includes('--validate')) {
         assert.equal(typeof extract, "function", "explicit next-step extraction should be behaviorally testable");
         assert.equal(extract("Next steps:\none\ntwo\nthree\nfour\nfive\nsix\nseven"), null, "explicit next-step extraction should not silently drop extra lines");
         const userMessage = { message: { role: "user", content: "Repair the extension." } };
-        assert.equal(mod.bestNextStepPromptSuggestion({ getBranch: () => [userMessage, { message: { role: "assistant", content: "All checks passed. The working tree is clean." } }] }), "Continue with the best next step", "the restored deterministic fallback should not impose v5 completion wording");
-        assert.equal(mod.bestNextStepPromptSuggestion({ getBranch: () => [userMessage, { message: { role: "assistant", content: "Next step: Run /reload and confirm the extension." } }] }), "Run /reload and confirm the extension.", "the original labelled next-step behavior should not suppress reload prompts");
+        assert.equal(mod.bestNextStepPromptSuggestion({ getBranch: () => [userMessage, { message: { role: "assistant", content: "All checks passed. The working tree is clean." } }] }), "Continue the remaining work without waiting for further direction, verify each outcome, and keep going until the objective is complete.", "the deterministic fallback should make the session self-sustaining rather than name a single next step");
+        assert.equal(mod.bestNextStepPromptSuggestion({ getBranch: () => [userMessage, { message: { role: "assistant", content: "Next step: Run /reload and confirm the extension." } }] }), "Run /reload and confirm the extension. Then continue the remaining work without waiting for further direction, verify each outcome, and keep going until the objective is complete.", "an explicit next step should be folded into sustained continuation");
 
         const publicExcerpt = mod.publicSessionExcerpt;
         assert.equal(typeof publicExcerpt, "function", "the restored bounded recent-context builder should be behaviorally testable");

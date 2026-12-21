@@ -49,9 +49,9 @@ The thresholds come from 704 recorded sessions. With a live plan, a planned item
 
 ## Prompt suggestions and continuations
 
-- The suggestion model receives the focus block as `Plan focus:`. Its instructions are to follow the operator's direction, advance an open outcome or return to one after drift, propose no process document the plan does not list, treat the user as the only owner and approver, and add no restrictions, holds or conditions.
+- The suggestion model receives the focus block as `Plan focus:`. Its instructions are to follow the operator's direction, advance an open outcome through the larger plan or return to one after drift by continuing the remaining required outcomes with verification, prefer a durable self-sustaining instruction over a one-step errand, propose no process document the plan does not list, treat the user as the only owner and approver, and add no restrictions, holds or conditions.
 - A model suggestion for a process document the plan does not list is not shown (`off-plan-document`). It is allowed when the operator's last typed prompt asked for a document, or when the operator gave a direction.
-- The local suggestion falls back to `Continue with <next open outcome>` where it used to say "Continue with the best next step". After drift it also replaces the next step the reply proposed.
+- The local suggestion continues the whole plan from its next open outcome: `Continue the plan through all remaining required outcomes without waiting for further direction, starting with <next open outcome>; verify each as you go.` After drift it also replaces the next step the reply proposed. An explicit reply next step is kept as the start of that continuation, and the generic local fallback likewise asks for the remaining work to continue to a verified result.
 - A continuation prompt names the plan and its next open outcome: "Continue the plan <plan> with its next open outcome: <outcome>."
 - Taking a suggestion from pi-dash is recorded as `accepted`, as Tab is in the terminal.
 

@@ -53,7 +53,8 @@ if (!CAPABILITIES.fakeExecutables) skipFile("hermes advisory tests", "single-exe
   const autoProbeController = new AbortController();
   const autoProbeSuggestion = await autoProbeAdapter.promptSuggestion(promptPacket, { probeAuth: true, timeoutMs: 1, signal: autoProbeController.signal });
   assert.equal(autoProbeSuggestion.value, "Continue with the bounded verifier");
-  assert.match(promptSuggestionPrompt, /Return ONLY one concise, complete prompt for the best next step/, "Hermes should use the original best-next-prompt instruction");
+  assert.match(promptSuggestionPrompt, /Return ONLY one complete prompt that creates durable, self-sustaining progress rather than only addressing the immediate next action/, "Hermes should request durable, self-sustaining continuation prompts");
+  assert.match(promptSuggestionPrompt, /authorizes the assistant to keep working without waiting for further direction through the remaining outcomes/, "Hermes should prefer sustained continuation over one immediate action");
   assert.match(promptSuggestionPrompt, /It may be multiple lines when a structured prompt is genuinely more useful/, "Hermes should retain the original structured-prompt flavor");
   assert.match(promptSuggestionPrompt, /Recent chat context:\n\[user\] Repair contextual prompt suggestions\./, "Hermes should receive the restored bounded recent context in the original prompt shape");
   assert.doesNotMatch(promptSuggestionPrompt, /public-suggestion-packet|localSuggestion|stateCategory/, "v5 flavor-shaping packet instructions should not reach Hermes");

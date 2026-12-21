@@ -289,30 +289,30 @@ const flush = () => new Promise(setImmediate);
   live.branch.push({ message: { role: "user", content: "Implement PLAN-10 in full." } }, { message: { role: "assistant", content: "Simulated hosts pass.\n\nNext step: Draft a staged two-owner approval checklist for the pilot." } });
   await live.emit("session_start");
   await live.emit("agent_settled");
-  assert.equal(live.suggestions.at(-1), "Continue with the next unfinished task", "the reply's own proposal for a process document is not offered, with or without a plan");
+  assert.equal(live.suggestions.at(-1), "Continue the remaining tasks without waiting for further direction, verify each, and keep going until the work is complete.", "the reply's own proposal for a process document is not offered, with or without a plan");
   assert.doesNotMatch(live.pending[0].text, /Plan focus:/, "without a plan the model request carries no plan focus");
   live.pending[0].resolve({ stopReason: "stop", content: [{ type: "text", text: "Draft the approval checklist and the sign-off packet." }] });
   await flush();
-  assert.equal(live.suggestions.at(-1), "Continue with the next unfinished task", "nor is the model's");
+  assert.equal(live.suggestions.at(-1), "Continue the remaining tasks without waiting for further direction, verify each, and keep going until the work is complete.", "nor is the model's");
 
   await live.prompt("Implement PLAN-10 in full.");
   await live.roadmap({ action: "start", title: "Implement PLAN-10", planPath: "PLAN-10.md", milestones });
   await live.roadmap({ action: "set_status", itemId: "1", status: "done", cascade: true });
   await live.turn({ tools: 2 });
-  assert.equal(live.suggestions.at(-1), "Continue with M6 Integration and acceptance", "with a plan the off-plan document is replaced by the next open outcome");
+  assert.equal(live.suggestions.at(-1), "Continue the plan through all remaining required outcomes without waiting for further direction, starting with M6 Integration and acceptance; verify each as you go.", "with a plan the off-plan document is replaced by the next open outcome");
   assert.match(live.pending[1].text, /\n\nPlan focus:\nPlan: Implement PLAN-10 \(PLAN-10\.md\) · outcomes 1\/2\nOpen: M6 Integration and acceptance\nNow: +M6 Integration and acceptance › Simulated hosts$/, "the model is given the plan focus");
   live.pending[1].resolve({ stopReason: "stop", content: [{ type: "text", text: "Draft an approval packet for the pilot with the required sign-offs." }] });
   await flush();
-  assert.equal(live.suggestions.at(-1), "Continue with M6 Integration and acceptance", "a model suggestion for an unlisted document is not offered");
+  assert.equal(live.suggestions.at(-1), "Continue the plan through all remaining required outcomes without waiting for further direction, starting with M6 Integration and acceptance; verify each as you go.", "a model suggestion for an unlisted document is not offered");
   assert.ok(telemetry().some((event) => event.source === "model" && event.action === "skipped" && event.outcome === "blocked" && event.reasonCode === "off-plan-document"), "the refusal is recorded by reason");
 
   // The operator accepts the suggestion in pi-dash: it is logged, and it does not license a document.
   const acceptedBefore = telemetry().filter((event) => event.action === "accepted").length;
-  await live.dashPrompt("Continue with M6 Integration and acceptance");
+  await live.dashPrompt("Continue the plan through all remaining required outcomes without waiting for further direction, starting with M6 Integration and acceptance; verify each as you go.");
   assert.equal(telemetry().filter((event) => event.action === "accepted").length, acceptedBefore + 1, "acceptance from pi-dash is logged like Tab in the terminal");
   live.branch.push({ message: { role: "assistant", content: "The simulation is green." } });
   await live.turn({ tools: 1 });
-  assert.equal(live.suggestions.at(-1), "Continue with M6 Integration and acceptance");
+  assert.equal(live.suggestions.at(-1), "Continue the plan through all remaining required outcomes without waiting for further direction, starting with M6 Integration and acceptance; verify each as you go.");
   live.pending[2].resolve({ stopReason: "stop", content: [{ type: "text", text: "Run the two-host pilot against the simulated hosts and record the results." }] });
   await flush();
   assert.equal(live.suggestions.at(-1), "Run the two-host pilot against the simulated hosts and record the results.", "work on the open outcome is offered");
@@ -329,14 +329,14 @@ const flush = () => new Promise(setImmediate);
   await live.turn();
   live.pending[4].resolve({ stopReason: "stop", content: [{ type: "text", text: "Re-audit the revised checklist against the reconnect cases." }] });
   await flush();
-  assert.equal(live.suggestions.at(-1), "Continue with M6 Integration and acceptance", "an accepted suggestion does not license another document");
+  assert.equal(live.suggestions.at(-1), "Continue the plan through all remaining required outcomes without waiting for further direction, starting with M6 Integration and acceptance; verify each as you go.", "an accepted suggestion does not license another document");
 
   // After drift the local suggestion is the way back, even over a workable next step.
   live.branch.push({ message: { role: "assistant", content: "Next step: Profile the dashboard renderer." } });
   for (let prompt = 0; prompt < DRIFT_PROMPT_THRESHOLD; prompt++) await live.prompt(`Look at the renderer ${prompt}`);
   await live.turn({ tools: 1 });
   assert.match(live.focus().drift, /prompts since a planned item was completed/);
-  assert.equal(live.suggestions.at(-1), "Continue with M6 Integration and acceptance", "after drift the suggestion returns to the open outcome");
+  assert.equal(live.suggestions.at(-1), "Continue the plan through all remaining required outcomes without waiting for further direction, starting with M6 Integration and acceptance; verify each as you go.", "after drift the suggestion returns to the open outcome");
   assert.match(live.pending.at(-1).text, /\n⚠ \d+ prompts since a planned item was completed · open: M6 Integration and acceptance$/, "the model is told about the drift");
 
   // --- The session audit counts the same things after the fact ----------------

@@ -105,7 +105,7 @@ const alias = {
     assert.equal(hasHint(), true);
     assert.equal(editor.status().source, "local");
     assert.equal(pending.length, 1);
-    assert.deepEqual(published, ["inspect the next task"], "the settled suggestion is published once");
+    assert.deepEqual(published, ["inspect the next task. Then continue the remaining work without waiting for further direction, verify each outcome, and keep going until the objective is complete."], "the settled suggestion is published once");
     const gate = new Promise((resolve) => { releasePreflight = resolve; });
     editor.onSubmit = (text) => {
       assert.equal(text, "Begin a different task");
@@ -143,7 +143,7 @@ const alias = {
     pending[0].resolve({ stopReason: "stop", content: [{ type: "text", text: "A stale pre-submit refinement" }] });
     await new Promise(setImmediate);
     assertSuppressed("late provider completion after compaction");
-    assert.deepEqual(published, ["inspect the next task", null], "suppressed states publish nothing");
+    assert.deepEqual(published, ["inspect the next task. Then continue the remaining work without waiting for further direction, verify each outcome, and keep going until the objective is complete.", null], "suppressed states publish nothing");
 
     releasePreflight();
     await submission;
@@ -154,7 +154,7 @@ const alias = {
     emit("agent_settled");
     assert.equal(hasHint(), true, "settlement rearms hints even without another leaf change");
     assert.equal(pending.length, 2);
-    assert.equal(published.at(-1), "inspect the next task", "settlement republishes the suggestion");
+    assert.equal(published.at(-1), "inspect the next task. Then continue the remaining work without waiting for further direction, verify each outcome, and keep going until the objective is complete.", "settlement republishes the suggestion");
 
     let commandSubmission;
     editor.onSubmit = (text) => {
