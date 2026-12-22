@@ -102,8 +102,15 @@ if (args[0] === "--prefix" && args[2] === "run" && args[3] === "hydrate:model-da
   process.exit(0);
 }
 if (args[0] === "--prefix" && args[1] === env.FAKE_SOURCE_ROOT && args[2] === "run" && args[3] === "build:offline") {
+  // Like the real bundler: empty the directory, then emit this build's chunks.
   const bundle = path.join(env.FAKE_SOURCE_ROOT, "packages", "coding-agent", "dist", "bundle");
-  fs.mkdirSync(bundle, { recursive: true });
+  fs.rmSync(bundle, { recursive: true, force: true });
+  if (env.FAKE_NPM_FAIL_BUILD === "1") { console.error("simulated build failure"); process.exit(43); }
+  fs.mkdirSync(path.join(bundle, "chunks"), { recursive: true });
+  for (const chunk of (env.FAKE_BUILD_CHUNKS || "").split(" ").filter(Boolean)) {
+    const [name, content] = chunk.split("=");
+    fs.writeFileSync(path.join(bundle, "chunks", name), content);
+  }
   fs.writeFileSync(path.join(bundle, "cli.js"), '#!/usr/bin/env node\\nconsole.log("0.80.6");\\n', { mode: 0o755 });
   process.exit(0);
 }
@@ -147,7 +154,15 @@ if [[ "\${1:-}" == "--prefix" && "\${3:-}" == "run" && "\${4:-}" == "hydrate:mod
 fi
 if [[ "\${1:-}" == "--prefix" && "\${2:-}" == "$FAKE_SOURCE_ROOT" && "\${3:-}" == "run" && "\${4:-}" == "build:offline" ]]; then
   coding_agent_root="$FAKE_SOURCE_ROOT/packages/coding-agent"
-  mkdir -p "$coding_agent_root/dist/bundle"
+  rm -rf "$coding_agent_root/dist/bundle"
+  if [[ "\${FAKE_NPM_FAIL_BUILD:-0}" == "1" ]]; then
+    echo "simulated build failure" >&2
+    exit 43
+  fi
+  mkdir -p "$coding_agent_root/dist/bundle/chunks"
+  for chunk in \${FAKE_BUILD_CHUNKS:-}; do
+    printf '%s' "\${chunk#*=}" > "$coding_agent_root/dist/bundle/chunks/\${chunk%%=*}"
+  done
   printf '#!/usr/bin/env node\\nconsole.log("0.80.6");\\n' > "$coding_agent_root/dist/bundle/cli.js"
   chmod +x "$coding_agent_root/dist/bundle/cli.js"
   exit 0
@@ -273,6 +288,28 @@ process.exit(process.argv[2] === "-e" && String(process.argv[3]).includes("proce
   const check = spawnSync(process.execPath, [script, "--check"], { cwd: harnessRoot, env, encoding: "utf8" });
   assert.equal(check.status, 0, `check should succeed:\n${check.stdout}\n${check.stderr}`);
   assert.match(check.stdout, /Pi fork setup check passed/);
+
+  // A running session imports its build's chunks on demand, so an update must leave them importable.
+  const dist = path.join(sourceRoot, "packages", "coding-agent", "dist");
+  const chunks = () => Object.fromEntries(fs.readdirSync(path.join(dist, "bundle", "chunks")).sort().map(
+    (name) => [name, fs.readFileSync(path.join(dist, "bundle", "chunks", name), "utf8")],
+  ));
+  const build = (emitted, { status = 0, ...extraEnv } = {}) => {
+    const result = spawnSync(process.execPath, [script, "--skip-deps"], { cwd: harnessRoot, env: { ...env, FAKE_BUILD_CHUNKS: emitted, ...extraEnv }, encoding: "utf8" });
+    assert.equal(result.status, status, `${result.stdout}\n${result.stderr}`);
+  };
+  build("a-1.js=a shared-1.js=shared worker.js=old");
+  build("b-1.js=b shared-1.js=shared worker.js=new");
+  assert.deepEqual(chunks(), { "a-1.js": "a", "b-1.js": "b", "shared-1.js": "shared", "worker.js": "new" }, "the replaced build's chunks return without overwriting the new build's");
+  build("", { status: 43, FAKE_NPM_FAIL_BUILD: "1" });
+  assert.deepEqual(chunks(), { "a-1.js": "a", "b-1.js": "b", "shared-1.js": "shared", "worker.js": "new" }, "a failed build leaves running sessions their chunks");
+  build("c-1.js=c worker.js=newer");
+  assert.deepEqual(chunks(), { "a-1.js": "a", "b-1.js": "b", "c-1.js": "c", "shared-1.js": "shared", "worker.js": "newer" }, "chunks outlive more than one update");
+  const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(path.join(dist, "superseded-chunks", "a-1.js"), fifteenDaysAgo, fifteenDaysAgo);
+  build("d-1.js=d worker.js=newest");
+  assert.deepEqual(chunks(), { "b-1.js": "b", "c-1.js": "c", "d-1.js": "d", "shared-1.js": "shared", "worker.js": "newest" }, "chunks superseded over 14 days ago are dropped");
+  assert.deepEqual(fs.readdirSync(path.join(dist, "superseded-chunks")).sort(), ["b-1.js", "c-1.js", "shared-1.js"], "only superseded chunks are kept aside");
 
   fs.writeFileSync(path.join(sourceRoot, "dirty.txt"), "dirty\n");
   const dirty = spawnSync(process.execPath, [script, "--check"], { cwd: harnessRoot, env, encoding: "utf8" });
