@@ -40,7 +40,8 @@ function scopedContext(ctx: any, params: any) {
 type CuratorMutationScope = "canonical" | "review" | "lifecycle" | "maintenance" | "retention" | "permission";
 function explicitCuratorScopes(text: string) {
   const value = String(text || ""); const scopes = new Set<CuratorMutationScope>();
-  if (!/\b(memory|memories|remember)\b/i.test(value)) return scopes;
+  // The tool's own name (memory_curator) is how operators usually ask for it.
+  if (!/\b(memory|memories|remember|memory_?curator)\b/i.test(value)) return scopes;
   if (/\b(save|remember|promot(?:e|ion)|pin|unpin|standing)\b/i.test(value)) scopes.add("canonical");
   if (/\b(review|curat(?:e|ion)|queue|reject|correction)\b/i.test(value)) scopes.add("review");
   if (/\b(dedup(?:e|licate)|forget|expire|stale|lifecycle|clean(?:up)?|consolidat(?:e|ion))\b/i.test(value)) scopes.add("lifecycle");
@@ -70,7 +71,7 @@ function services(cwd: string, input: any = {}) {
   Object.defineProperty(svc, "cognitive", { enumerable: true, get() { return new CognitiveMemoryAdapter({ enabled: true, storage: new FileIntegrationStorage(join(cwd, ".pi", "cognitive-automation")), storageKey: "cognitive-memory" }); } });
   return svc;
 }
-function publicSave(result: any) { if (!result || typeof result !== "object") return result; const entry = result.entry ? { id: result.entry.id, kind: result.entry.kind, title: result.entry.title, candidateHash: result.entry.candidateHash, verification: result.entry.verification, updatedAt: result.entry.updatedAt } : undefined; return { ok: result.ok, outcome: result.outcome, reason: result.reason, applied: result.applied, revision: result.revision, conflictWith: result.conflictWith, entry, decision: result.decision }; }
+function publicSave(result: any) { if (!result || typeof result !== "object") return result; const entry = result.entry ? { id: result.entry.id, kind: result.entry.kind, title: result.entry.title, candidateHash: result.entry.candidateHash, verification: result.entry.verification, updatedAt: result.entry.updatedAt } : undefined; return { ok: result.ok, outcome: result.outcome, reason: result.reason, hint: result.hint, applied: result.applied, revision: result.revision, conflictWith: result.conflictWith, entry, decision: result.decision }; }
 function memoryMap(cwd: string, input: any = {}) { const svc = services(cwd, input); const projectMemory = svc.projectMemory.status(); const diagnosticReview = projectMemory.diagnosticReview || { rows: 0, resolved: 0, unresolved: 0, byKind: {}, oldestAt: null, newestAt: null, oldestUnresolvedAt: null, newestUnresolvedAt: null }; const actionable = Boolean(svc.rollout.controls.reviewQueueWrites || svc.rollout.controls.candidateCapture); return { state: svc.memoryState.map(memoryOptions(input)), projectMemory: { ...projectMemory, captureAttempts: captureAttemptSummary(join(cwd, ".pi", "project-memory")), diagnosticReview: { ...diagnosticReview, actionable, resolution: { available: Boolean(svc.rollout.enabled), reason: actionable ? "review-queue-authorized" : "diagnostic-resolution-only" } } }, selection: publicSelection(svc.selection), readiness: svc.readiness, rollout: svc.rollout }; }
 function search(cwd: string, query: string, input: any = {}) {
   const svc = services(cwd, input); const typed = svc.memoryState.search(query, memoryOptions(input)); if (input?.exact) typed.matches = (typed.matches || []).filter((row: any) => row.phrase);
@@ -176,7 +177,7 @@ export default function memoryExplorer(pi: ExtensionAPI) {
     if (automaticSession?.key !== key) {
       const svc = services(ctx.cwd); // Model-supplied vault/project overrides never route automatic writes.
       const diagnostic = (event: any) => appendProjectMemoryDiagnostic({ cwd: ctx.cwd, rollout: svc.rollout, event });
-      automaticSession = { key, capture: new ProjectMemoryCaptureAdapter({ projectMemory: svc.projectMemory, rollout: svc.rollout, diagnostic, canonicalVault: { confirmed: svc.readiness.vaultConfirmation?.confirmed === true, projectFolderExists: svc.canonicalProjectFolder?.exists === true } }) };
+      automaticSession = { key, capture: new ProjectMemoryCaptureAdapter({ projectMemory: svc.projectMemory, rollout: svc.rollout, diagnostic, vaultConfirmed: () => services(ctx.cwd).readiness.vaultConfirmation.confirmed }) };
     }
     return automaticSession.capture;
   }

@@ -1,5 +1,27 @@
 # Changelog
 
+## memory-capture-self-save - 2026-12-22
+
+- Automatic project-memory captures save themselves on hosts whose only vault is
+  the managed default. Session logs on three machines held 123 capture attempts:
+  63 were refused as `canonical-vault-unconfirmed` and 25 as
+  `source-quote-not-grounded`.
+  - One explicit save now confirms a default-managed vault for every project on
+    the host. Previously each project needed its own manual save first.
+  - Confirmation is read when a capture runs. It was fixed at session start, so
+    a session kept refusing captures after the save that should have enabled them.
+  - The capture instruction asks for the fact as one short sentence in the
+    message that captures it, and correctable rejections return a `hint`. Claude
+    models return reply text of roughly 200 characters or more ahead of a tool
+    call as a summarized thinking block, so quotes of it never matched.
+  - The per-turn limit is three saves and six rejected attempts. Rejections used
+    to spend the save budget.
+  - A question mark reads as doubt only where it ends a sentence, so facts that
+    contain code such as `${PORT:?}` are accepted.
+  - Naming `memory_curator` in a request to save counts as memory-management
+    intent.
+- `tests/project-memory-self-save.test.js` replays the affected hosts.
+
 ## prompt-suggestions-sustaining - 2026-12-21
 
 - Prompt suggestions aim for long-running, self-sustaining sessions instead of

@@ -158,7 +158,7 @@ async function main() {
     assert.equal((await capture(assistantQuote, { kind: "procedure", title: "Quartz migrations", content: assistantQuote }, { source: "assistant" })).outcome, "saved-labeled");
     assert.equal((await capture("Hidden source text must never be captured.", fact, { source: "assistant" })).reason, "source-quote-not-grounded");
     assert.equal((await capture(quote, fact)).reason, "source-quote-not-grounded", "prior-turn input is unavailable");
-    assert.equal((await capture(assistantQuote, fact, { source: "assistant" })).reason, "capture-turn-limit");
+    assert.equal((await capture(assistantQuote, fact, { source: "assistant" })).outcome, "deduped", "rejections do not spend the save budget");
     await input(`Please save this project memory. ${quote}`);
     await emit("agent_end", {});
     assert.equal((await capture(quote, fact)).outcome, "deduped", "a retry can continue after agent_end");
@@ -192,22 +192,20 @@ async function main() {
     fs.writeFileSync(noteFile, renderNote(full.store.identity, "decision", fullEntries, new Date().toISOString()).text, { mode: 0o600 });
     assert.equal(full.list().length, 250);
     const { ProjectMemoryCaptureAdapter } = require("../src/integration-boundary");
-    const capacityCapture = new ProjectMemoryCaptureAdapter({ projectMemory: full, rollout: automatic, canonicalVault: { confirmed: true } });
+    const capacityCapture = new ProjectMemoryCaptureAdapter({ projectMemory: full, rollout: automatic, vaultConfirmed: () => true });
     capacityCapture.beginTurn(quote);
     assert.equal(capacityCapture.capture({ source: "user", sourceQuote: quote, candidate: fact }).reason, "capture-capacity");
     assert.equal(full.list().length, 250);
     capacityCapture.beginTurn(fullEntries[0].content);
     assert.equal(capacityCapture.capture({ source: "user", sourceQuote: fullEntries[0].content, candidate: { ...fullEntries[0], title: "Same content with another title" } }).outcome, "deduped", "capacity does not break idempotent captures");
-    // A fallback (default-managed) vault is unconfirmed until an explicit save
-    // provisions the canonical project folder; automatic capture must not create
-    // a divergent canonical root on a second host.
+    // Automatic capture must not create a divergent canonical root on a second host.
     const stubSave = () => ({ ok: true, outcome: "saved-labeled", applied: true });
-    const unconfirmedVault = new ProjectMemoryCaptureAdapter({ projectMemory: { enabled: true, store: { writeEnabled: true }, save: stubSave }, rollout: { controls: { automaticCapture: true } }, canonicalVault: { confirmed: false, projectFolderExists: false } });
+    const unconfirmedVault = new ProjectMemoryCaptureAdapter({ projectMemory: { enabled: true, store: { writeEnabled: true }, save: stubSave }, rollout: { controls: { automaticCapture: true } }, vaultConfirmed: () => false });
     unconfirmedVault.beginTurn(quote);
     assert.equal(unconfirmedVault.capture({ source: "user", sourceQuote: quote, candidate: fact }).reason, "canonical-vault-unconfirmed");
-    const provisionedVault = new ProjectMemoryCaptureAdapter({ projectMemory: { enabled: true, store: { writeEnabled: true }, save: stubSave }, rollout: { controls: { automaticCapture: true } }, canonicalVault: { confirmed: false, projectFolderExists: true } });
+    const provisionedVault = new ProjectMemoryCaptureAdapter({ projectMemory: { enabled: true, store: { writeEnabled: true }, save: stubSave }, rollout: { controls: { automaticCapture: true } }, vaultConfirmed: () => true });
     provisionedVault.beginTurn(quote);
-    assert.equal(provisionedVault.capture({ source: "user", sourceQuote: quote, candidate: fact }).outcome, "saved-labeled", "an existing canonical project folder keeps a fallback vault eligible");
+    assert.equal(provisionedVault.capture({ source: "user", sourceQuote: quote, candidate: fact }).outcome, "saved-labeled", "a confirmed vault accepts captures");
 
     const fromAssistant = sourceQuote => provisionedVault.capture({ source: "assistant", sourceQuote, candidate: fact });
     provisionedVault.beginTurn("Review migrations.");

@@ -74,6 +74,7 @@ function validateCandidate(candidate, { allowCurrent = false } = {}) {
   return { ok: issues.length === 0, issues: [...new Set(issues)] };
 }
 function projectFolderName(identity) { return `${identity.name}-${identity.rootHash}`; }
+function isProjectFolderName(name) { return /-[a-f0-9]{12}$/.test(String(name)); }
 function noteFileForKind(kind) { if (!NOTE_FILES[kind]) throw new Error(`unsupported memory kind: ${kind}`); return NOTE_FILES[kind]; }
 function frontmatter(fields = {}) {
   const lines = ["---"];
@@ -102,4 +103,4 @@ function parseFrontmatter(text) {
   return { fields, body: value.slice(end + 5) };
 }
 
-module.exports = { MEMORY_SCHEMA_VERSION, MEMORY_KINDS, WRITABLE_KINDS, VERIFICATION_STATES, VERIFICATION_RANK, NOTE_FILES, SECRET_PATTERNS, TRANSCRIPT_PATTERNS, sha256, normalizeText, normalizeKey, forbiddenReasons, normalizeCandidate, validateCandidate, projectFolderName, noteFileForKind, noteFrontmatter, parseFrontmatter, safeIso };
+module.exports = { MEMORY_SCHEMA_VERSION, MEMORY_KINDS, WRITABLE_KINDS, VERIFICATION_STATES, VERIFICATION_RANK, NOTE_FILES, SECRET_PATTERNS, TRANSCRIPT_PATTERNS, sha256, normalizeText, normalizeKey, forbiddenReasons, normalizeCandidate, validateCandidate, projectFolderName, isProjectFolderName, noteFileForKind, noteFrontmatter, parseFrontmatter, safeIso };
