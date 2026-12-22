@@ -36,7 +36,7 @@ try {
   let session = 0;
   const clock = () => new Date(now);
   const adapter = new ProjectMemoryAdapter({ ...runtime.adapter, clock, sessionIdHash: () => sha256(`session-${session}`).slice(0, 16) });
-  const capture = new ProjectMemoryCaptureAdapter({ projectMemory: adapter, rollout: runtime.rollout, canonicalVault: { confirmed: true } });
+  const capture = new ProjectMemoryCaptureAdapter({ projectMemory: adapter, rollout: runtime.rollout, vaultConfirmed: () => true });
 
   let firstEntry = null;
   for (let day = 0; day < 7; day += 1) {

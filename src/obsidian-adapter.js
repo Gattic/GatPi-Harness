@@ -422,14 +422,16 @@ function vaultFilesystemReadiness(vault) {
   const status = vault?.ambiguous ? "ambiguous" : vault?.source === "denied" ? "denied" : !exists ? "missing" : !readable ? "not-readable" : !writable ? "not-writable" : "ready";
   return { ready, status, exists, marker, readable, writable, selectionId: vault?.selectionId || null, projectKey: vault?.projectKey || null, pathHash: vault?.pathHash || null };
 }
-function buildProjectMemoryReadiness(selection, rollout = {}, { hermesCuration = {}, projectFolderExists = false } = {}) {
+function buildProjectMemoryReadiness(selection, rollout = {}, { hermesCuration = {}, projectFolderExists = false, vaultProvisioned = false } = {}) {
   const vaultFilesystem = vaultFilesystemReadiness(selection);
   const controls = rollout.controls || {};
   // A fallback vault selected without an explicit or unique discovery is not a
-  // confirmed canonical store. Automatic capture treats it as unconfirmed so a
-  // second host cannot silently create a divergent project-memory root.
+  // confirmed canonical store, so a second host cannot silently create a
+  // divergent project-memory root. Capture never creates the first project
+  // folder in such a vault; one that exists came from an explicit save, which
+  // confirms the vault for every project on the host.
   const confirmedSource = ["explicit", "configured", "discovered-single"].includes(selection?.source);
-  const confirmed = Boolean(selection?.marker && confirmedSource);
+  const confirmed = Boolean((selection?.marker && confirmedSource) || vaultProvisioned);
   const vaultConfirmation = { confirmed, source: selection?.source || null, status: confirmed ? "confirmed" : "unconfirmed" };
   const canonicalProjectFolder = { ready: Boolean(projectFolderExists), status: projectFolderExists ? "ready" : "missing" };
   return {

@@ -4,12 +4,15 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { configFromEnv, resolveVaultSelection, buildProjectMemoryReadiness } = require("./obsidian-adapter");
 const { projectIdentity } = require("./project-identity");
-const { projectFolderName } = require("./project-memory-schema");
+const { projectFolderName, isProjectFolderName } = require("./project-memory-schema");
 const { resolveProjectMemoryRollout } = require("./project-memory-rollout");
 const { evaluateProjectMemoryRollout } = require("./memory-rollout-telemetry");
 const { applyProjectMemoryPosture } = require("./project-memory-posture");
 const { DEFAULT_SCORECARD_MAX_AGE_MS, currentMemorySourceEvidence, validateScorecardSource } = require("./memory-effectiveness-source");
 function readJson(file, fallback = {}) { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; } }
+function hasCanonicalProject(projectsRoot) {
+  try { return fs.readdirSync(projectsRoot, { withFileTypes: true }).some((entry) => entry.isDirectory() && isProjectFolderName(entry.name)); } catch { return false; }
+}
 function projectMemoryRuntimeConfig(cwd, env = process.env, options = {}) {
   // A declared posture outranks inherited stage exports; PI_PROJECT_MEMORY=0
   // still disables every control below.
@@ -27,9 +30,10 @@ function projectMemoryRuntimeConfig(cwd, env = process.env, options = {}) {
   const rollout = resolveProjectMemoryRollout({ ...effectiveEnv, PI_PROJECT_MEMORY_STAGE: requested }, evaluation);
   const selection = resolveVaultSelection({ cwd }, { vault: options.vault, discoveredCandidates: options.discoveredCandidates }, configFromEnv(effectiveEnv));
   const projectFolder = projectFolderName(projectIdentity(cwd));
-  const canonicalProjectFolderPath = selection.exists && selection.path ? path.join(selection.path, "Memory", "Projects", projectFolder) : null;
+  const projectsRoot = selection.exists && selection.path ? path.join(selection.path, "Memory", "Projects") : null;
+  const canonicalProjectFolderPath = projectsRoot ? path.join(projectsRoot, projectFolder) : null;
   const projectFolderExists = Boolean(canonicalProjectFolderPath && fs.existsSync(canonicalProjectFolderPath));
-  const readiness = buildProjectMemoryReadiness(selection, rollout, { projectFolderExists });
+  const readiness = buildProjectMemoryReadiness(selection, rollout, { projectFolderExists, vaultProvisioned: Boolean(projectsRoot && hasCanonicalProject(projectsRoot)) });
   const vault = selection.exists && selection.readable && !selection.ambiguous && selection.source !== "denied" ? selection.path : null;
   return {
     rollout,
