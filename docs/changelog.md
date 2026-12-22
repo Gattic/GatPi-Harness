@@ -1,5 +1,13 @@
 # Changelog
 
+## skip-deps-shx - 2026-12-22
+
+- `scripts/setup-pi-fork.mjs --skip-deps` works again. It required `shx`, which
+  the Pi fork no longer installs, so it always refused to run.
+- Keeping replaced chunks moved from `setup-pi-fork.mjs` to the Pi fork's
+  bundler, so a manual `npm run build` in the fork keeps them too. They stay in
+  place during the build instead of being copied aside and restored.
+
 ## preserve-previous-chunks - 2026-12-22
 
 - `scripts/setup-pi-fork.mjs` no longer breaks Pi sessions that are running
