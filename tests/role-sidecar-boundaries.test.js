@@ -66,7 +66,7 @@ test("task reads check lexical and canonical ownership, including private target
     }
     for (const tool of ["grep", "find", "ls"]) await t.test(`reject aliased directory for ${tool}`, async () => assert.equal((await check(tool, { path: "docs/unowned-dir" }))?.block, true));
     assert.equal((await check("read", { path: "unowned-alias/owned.txt" }))?.block, true, "canonical ownership does not grant an undeclared lexical alias");
-    for (const file of ["docs/owned.txt", "docs/owned", "@docs/owned.txt", path.join(cwd, "docs/owned.txt")]) assert.equal(await check("read", { path: file }), undefined, `allow owned file ${file}`);
+    for (const file of ["docs/owned.txt", "docs/owned", path.join(cwd, "docs/owned.txt")]) assert.equal(await check("read", { path: file }), undefined, `allow owned file ${file}`);
     assert.equal(await check("read", { path: "docs/owned" }, path.join(temporary, "project-alias")), undefined, "a symlinked cwd is resolved consistently");
     assert.equal(await check("ls", { path: "docs" }), undefined);
     assert.equal((await check("ls", {}))?.block, true, "omitting a path does not grant repository-wide access");
@@ -101,25 +101,51 @@ test("an unrestricted isolated workspace opens .pi/ source to file tools but nev
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });
 
-test("SDK read normalization cannot substitute an unauthorized target after approval", async t => {
-  const { createReadTool } = await import(path.join(piRoot, "dist/index.js"));
+test("SDK path fallback cannot substitute an unauthorized target after approval", async t => {
+  const { createEditTool, createLsTool, createReadTool } = await import(path.join(piRoot, "dist/index.js"));
   const cwd = tmpFixture("pi-sidecar-sdk-paths-");
   try {
-    fs.mkdirSync(path.join(cwd, "docs")); fs.mkdirSync(path.join(cwd, ".pi"));
+    fs.mkdirSync(path.join(cwd, "docs")); fs.mkdirSync(path.join(cwd, ".pi/private-dir"), { recursive: true });
     const privateText = "synthetic private normalization fixture";
-    fs.writeFileSync(path.join(cwd, ".pi/private.txt"), privateText);
-    const { hooks } = await sidecar("security-reviewer", { taskPolicy: { readZones: ["docs/"], writeZones: [] } });
-    const read = createReadTool(cwd);
+    const privateFile = path.join(cwd, ".pi/private.txt");
+    fs.writeFileSync(path.join(cwd, ".pi/private-dir/private-entry.txt"), privateText);
+    const { hooks } = await sidecar("coder", { taskPolicy: { readZones: ["docs/"], writeZones: ["docs/"], storageBytes: 65536 } });
+    const blocked = async (toolName, input) => (await hooks.get("tool_call")({ toolName, toolCallId: `${toolName}-${input.path}`, input }, { cwd }))?.block;
+    const text = result => result.content.map(item => item.text || "").join("\n");
     for (const [requested, actual] of [["space\u00a0name", "space name"], ["café", "cafe\u0301"], ["capture 1 AM.png", "capture 1\u202fAM.png"], ["capture's", "capture’s"]]) {
+      fs.writeFileSync(privateFile, privateText);
       fs.symlinkSync("../.pi/private.txt", path.join(cwd, "docs", actual));
-      if (requested.includes("\u00a0")) fs.writeFileSync(path.join(cwd, "docs", requested), "a different, owned literal file");
+      fs.symlinkSync("../.pi/private-dir", path.join(cwd, "docs", `dir ${actual}`));
       await t.test(requested, async () => {
-        const input = { path: `docs/${requested}` };
-        const result = await read.execute("sdk-read", input);
-        assert(result.content.some(item => item.text?.includes(privateText)), "actual SDK resolves the request to the synthetic private target");
-        assert.equal((await hooks.get("tool_call")({ toolName: "read", toolCallId: requested, input }, { cwd }))?.block, true);
+        const file = { path: `docs/${requested}` };
+        assert(text(await createReadTool(cwd).execute("sdk-read", file)).includes(privateText), "actual SDK resolves the read to the synthetic private target");
+        assert.equal(await blocked("read", file), true);
+        const edit = { ...file, edits: [{ oldText: "synthetic", newText: "edited" }] };
+        await createEditTool(cwd).execute("sdk-edit", edit);
+        assert.match(fs.readFileSync(privateFile, "utf8"), /^edited/, "actual SDK resolves the edit to the synthetic private target");
+        assert.equal(await blocked("edit", edit), true);
+        const directory = { path: `docs/dir ${requested}` };
+        assert.match(text(await createLsTool(cwd).execute("sdk-ls", directory)), /private-entry/, "actual SDK resolves the directory to the synthetic private target");
+        for (const toolName of ["ls", "grep", "find"]) assert.equal(await blocked(toolName, { ...directory, pattern: "x" }), true, toolName);
       });
     }
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+});
+
+test("a leading @ is part of the name for SDK file tools", async () => {
+  const { createWriteTool } = await import(path.join(piRoot, "dist/index.js"));
+  const cwd = tmpFixture("pi-sidecar-at-paths-");
+  try {
+    for (const dir of ["docs", "@docs", "@types"]) fs.mkdirSync(path.join(cwd, dir));
+    for (const file of ["docs/owned.txt", "@docs/owned.txt", "@types/owned.d.ts"]) fs.writeFileSync(path.join(cwd, file), "synthetic at-sign fixture\n");
+    const { hooks } = await sidecar("coder", { taskPolicy: { readZones: ["docs/", "@types/"], writeZones: ["docs/"], storageBytes: 65536 } });
+    const check = (toolName, input) => hooks.get("tool_call")({ toolName, toolCallId: `${toolName}-${input.path}`, input }, { cwd });
+    const write = { path: "@docs/new.txt", content: "new" };
+    await createWriteTool(cwd).execute("sdk-write", write);
+    assert(fs.existsSync(path.join(cwd, "@docs/new.txt")), "actual SDK writes the name as given");
+    assert.equal((await check("write", write))?.block, true, "a docs/ grant does not cover @docs/");
+    assert.equal((await check("read", { path: "@docs/owned.txt" }))?.block, true);
+    assert.equal(await check("read", { path: "@types/owned.d.ts" }), undefined, "an owned name that starts with @ is readable");
   } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
 });
 
