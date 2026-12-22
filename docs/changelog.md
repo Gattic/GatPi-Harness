@@ -1,5 +1,15 @@
 # Changelog
 
+## preserve-previous-chunks - 2026-12-22
+
+- `scripts/setup-pi-fork.mjs` no longer breaks Pi sessions that are running
+  during an update. The rebuild deleted the content-hashed chunks a session
+  imports on demand, so its first use of a provider afterwards failed with
+  `Cannot find module`. Replaced chunks now stay beside the new build's for
+  14 days, also when the build fails.
+  - Chunks with fixed names, such as `codemode-worker.js`, always come from the
+    newest build. Running sessions use that version, as before.
+
 ## memory-capture-self-save - 2026-12-22
 
 - Automatic project-memory captures save themselves on hosts whose only vault is
