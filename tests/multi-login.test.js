@@ -680,6 +680,31 @@ globalThis.fetch = async () => { throw new Error("multi-login test attempted an 
   assert.equal(typeof alias.auth.oauth.login, "function");
   assert.equal(await alias.auth.apiKey.resolve({ credential: undefined }), undefined, "aliases ignore ambient env keys");
 
+  // Pi overlays the persisted pi.dev catalog (`pi update --models`) on its own built-in providers but not
+  // on one an extension registers natively. A model newer than the bundled data must reach the base
+  // provider and its aliases when Pi restores that catalog at refresh, and an older catalog must not.
+  {
+    const { getBuiltinModelDataGeneratedAt } = await jiti.import(path.join(aiRoot, "dist", "providers", "all.js"));
+    const bundledAt = getBuiltinModelDataGeneratedAt() ?? 0;
+    const futureModel = { ...providers.find((p) => p.id === "anthropic").getModels()[0], id: "claude-opus-9-9", provider: "anthropic" };
+    const restoreCatalog = async (lastModified) => {
+      const extension = loadExtension();
+      const base = extension.providers.find((p) => p.id === "anthropic");
+      await base.refreshModels({
+        stored: { checkedAt: Date.now(), lastModified, models: [futureModel] },
+        allowNetwork: false,
+        signal: new AbortController().signal,
+        publish: async ({ update }) => (update?.(), true),
+      });
+      return { base, alias: extension.providers.find((p) => p.id === "anthropic-account-2") };
+    };
+    const refreshed = await restoreCatalog(bundledAt + 1);
+    assert.ok(refreshed.base.getModels().some((m) => m.id === futureModel.id), "the base provider offers the refreshed model");
+    assert.ok(refreshed.alias.getModels().some((m) => m.id === futureModel.id && m.provider === "anthropic-account-2"), "each alias offers it under its own provider id");
+    const outdated = await restoreCatalog(bundledAt);
+    assert.ok(!outdated.base.getModels().some((m) => m.id === futureModel.id), "a catalog no newer than the bundled data is ignored");
+  }
+
   const primary = model("anthropic", "claude-opus-5-5");
   const secondary = aliasModels.find((m) => m.id === "claude-opus-5-5");
   const firstCwd = path.join(agentDir, "project-a");

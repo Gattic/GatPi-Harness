@@ -88,6 +88,7 @@ declare module "@earendil-works/pi-ai/compat" {
 
 declare module "@earendil-works/pi-ai/providers/all" {
   export const builtinProviders: any;
+  export function getBuiltinModelDataGeneratedAt(): number | undefined;
 }
 
 declare module "@earendil-works/pi-tui" {
