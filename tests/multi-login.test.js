@@ -725,7 +725,7 @@ globalThis.fetch = async () => { throw new Error("multi-login test attempted an 
   initial.ctx = ctx;
   await handlers.get("session_start")({ reason: "startup" }, ctx);
   assert.deepEqual(savedModels.read(firstCwd), { provider: primary.provider, modelId: primary.id }, "first visit remembers the current model");
-  const failure = (provider, errorMessage) => ({ message: { role: "assistant", provider, model: "claude-opus-5-5", stopReason: "error", errorMessage } });
+  const failure = (provider, errorMessage, modelId = "claude-opus-5-5") => ({ message: { role: "assistant", provider, model: modelId, stopReason: "error", errorMessage } });
 
   // Generic 429s preserve the error and model, do not notify/switch, and do not create cooldowns.
   const throttled = failure("anthropic", '429 {"error":{"type":"rate_limit_error","message":"This request would exceed your account\'s rate limit. Please try again later."}}');
@@ -871,15 +871,18 @@ globalThis.fetch = async () => { throw new Error("multi-login test attempted an 
   assert.deepEqual([unordered.selected, unorderedCtx.notices], [[], []]);
   assert.equal(fs.readFileSync(path.join(agentDir, "multi-login-state.json"), "utf8"), cooledBefore);
 
-  // The deployment's priority must resolve against the actual built-in catalog and Codex login.
+  // The deployment's priority must resolve against the actual built-in catalog and Codex login. Its top
+  // Anthropic model is newer than the bundled catalog (Pi serves it from the pi.dev overlay), so the
+  // registry offers it the way a refreshed install does.
   fs.unlinkSync(path.join(agentDir, "multi-login.json"));
   const { builtinProviders } = await jiti.import(path.join(aiRoot, "dist", "providers", "all.js"));
   const nativeModels = builtinProviders().flatMap((provider) => provider.getModels());
+  const deploymentTop = { ...nativeModels.find((m) => m.provider === "anthropic" && m.id === "claude-opus-5-5"), id: "claude-opus-5-6" };
   const defaultCtx = context(path.join(agentDir, "default-priority-project"));
-  defaultCtx.modelRegistry = registry(nativeModels, new Set(["anthropic", "openai-codex"]));
+  defaultCtx.modelRegistry = registry([...nativeModels, deploymentTop], new Set(["anthropic", "openai-codex"]));
   const defaults = loadExtension(defaultCtx);
   assert.ok(defaults.providers.some((provider) => provider.id === "openai-codex-account-2"));
-  await defaults.handlers.get("message_end")(failure("anthropic", "429 You're out of extra usage."), defaultCtx);
+  await defaults.handlers.get("message_end")(failure("anthropic", "429 You're out of extra usage.", deploymentTop.id), defaultCtx);
   assert.equal(defaultCtx.model.provider, "openai-codex");
   assert.equal(defaultCtx.model.id, "gpt-6-astra");
   assert.equal(defaults.selected.length, 1);

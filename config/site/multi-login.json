@@ -4,7 +4,7 @@
     "openai-codex": 2
   },
   "priority": [
-    "anthropic/claude-opus-5-5",
+    "anthropic/claude-opus-5-6",
     "openai-codex/gpt-6-astra",
     "openai-codex/gpt-6.1-sol"
   ],
