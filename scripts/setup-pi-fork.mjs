@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Safely update, build, globally link, and verify the configured Pi source fork.
 // The script refuses dirty/diverged repositories and never stashes, resets, force-pushes, or uses sudo.
-import { accessSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, statfsSync, utimesSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, statfsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,8 +16,6 @@ for (let i = 0; i < 3; i++) {
 }`;
 const CONFIG_FILE = join(repoRoot, "config", "pi-fork.env");
 const ORIGINAL_ARGS = process.argv.slice(2);
-// How long a replaced build's chunks stay importable; longer than sessions are known to run.
-const SUPERSEDED_CHUNK_DAYS = 14;
 
 const USAGE = `Usage: scripts/setup-pi-fork.mjs [--check] [--skip-deps]
 
@@ -82,32 +80,6 @@ function updateRepo(repo, remote, branch, label) {
 		return true;
 	}
 	return false;
-}
-
-/**
- * A running session imports its build's content-hashed chunks on demand, but the bundler empties their directory.
- * Copy them to `superseded`, where the modification time records when a build was first replaced.
- */
-function preserveChunks(chunks, superseded) {
-	if (!isDirectory(chunks)) return;
-	const now = new Date();
-	mkdirSync(superseded, { recursive: true });
-	for (const name of readdirSync(chunks)) {
-		const kept = join(superseded, name);
-		if (existsSync(kept)) continue;
-		copyFileSync(join(chunks, name), kept);
-		utimesSync(kept, now, now);
-	}
-}
-/** Put superseded chunks back beside the new build's, never over them, and forget emitted or expired ones. */
-function restoreChunks(chunks, superseded) {
-	if (!isDirectory(superseded)) return;
-	const expired = Date.now() - SUPERSEDED_CHUNK_DAYS * 24 * 60 * 60 * 1000;
-	for (const name of readdirSync(superseded)) {
-		const kept = join(superseded, name);
-		if (existsSync(join(chunks, name)) || statSync(kept).mtimeMs < expired) rmSync(kept);
-	}
-	cpSync(superseded, chunks, { recursive: true, force: false, preserveTimestamps: true });
 }
 
 for (const command of ["git", "node", "npm"]) requireCommand(command);
@@ -203,11 +175,9 @@ if (!skipDeps) {
 	note("Installing pinned Pi workspace dependencies");
 	runOrThrow("npm", ["ci", "--ignore-scripts"], { cwd: sourceRoot, stdio: "inherit" });
 } else {
-	for (const tool of ["tsc", "shx"]) {
-		const bin = join("node_modules", ".bin", tool);
-		if (!existsSync(join(sourceRoot, bin)) && !existsSync(join(sourceRoot, `${bin}.cmd`))) {
-			fail(`--skip-deps requested but Pi dependencies are missing: ${bin} is not installed; run without --skip-deps`);
-		}
+	const tsc = join("node_modules", ".bin", "tsc");
+	if (!existsSync(join(sourceRoot, tsc)) && !existsSync(join(sourceRoot, `${tsc}.cmd`))) {
+		fail(`--skip-deps requested but Pi dependencies are missing: ${tsc} is not installed; run without --skip-deps`);
 	}
 }
 
@@ -215,14 +185,7 @@ note("Hydrating generated Pi model data");
 runOrThrow("npm", ["--prefix", sourceRoot, "run", "hydrate:model-data"], { stdio: "inherit" });
 
 note("Building Pi from committed sources");
-const dist = join(sourceRoot, "packages", "coding-agent", "dist");
-const chunks = join(dist, "bundle", "chunks");
-const supersededChunks = join(dist, "superseded-chunks");
-preserveChunks(chunks, supersededChunks);
-const build = run("npm", ["--prefix", sourceRoot, "run", "build:offline"], { stdio: "inherit" });
-// Restore before reporting a failed build: sessions keep running either way.
-restoreChunks(chunks, supersededChunks);
-if (build.status !== 0) fail(`Pi build failed (exit ${build.status})`, build.status ?? 1);
+runOrThrow("npm", ["--prefix", sourceRoot, "run", "build:offline"], { stdio: "inherit" });
 
 requireClean(sourceRoot, "Pi fork after build");
 const binEntry = piBinEntry(join(sourceRoot, "packages", "coding-agent"));
