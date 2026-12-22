@@ -45,14 +45,16 @@ async function sessionPhase(phase, root, piRoot) {
       { kind: "current" }, // Current.md is a projection, never a writable candidate.
       { content: "" },
     ]) assert.equal((await save({ ...candidate, ...invalid })).outcome, "rejected");
-    result = await save();
+    // The fresh process below must recall the entry created from the wire string, not an earlier object save.
+    const encoded = JSON.stringify({ apply: true, candidate });
+    result = await call("save", encoded);
     assert.equal(result.outcome, "saved");
     assert.equal(result.applied, true);
     assert.equal(result.entry.content, undefined, "save receipt does not echo note bodies");
     assert.equal(result.rollout.stageAuthority, "explicit-m1-opt-in");
     assert.equal(result.rollout.passiveEligibleStage, "M0");
     assert.equal((await save()).outcome, "deduped");
-    assert.equal((await call("save", JSON.stringify({ apply: true, candidate }))).outcome, "deduped", "a JSON-string input takes the same save path");
+    assert.equal((await call("save", encoded)).outcome, "deduped", "a JSON-string input takes the same save path");
     await assert.rejects(call("save", "{not json"), /memory_curator input must be a JSON object/);
     assert.equal((await call("standing")).items.length, 0, "ordinary saves do not enable standing injection");
     await input("Please save this project memory decision.", "extension");
