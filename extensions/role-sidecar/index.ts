@@ -95,20 +95,23 @@ function canonicalPath(file: string): string {
   }
   return resolve(realpathSync(ancestor), ...missing);
 }
-function safePath(root: string, input: any, allowedPrivateReadPaths: string[] = [], restrictReadPaths = false, taskZones?: string[], requireExisting = false, piPathsAllowed = false) {
+// Tools that open the path exactly as given. The others drop a leading "@".
+const LITERAL_PATH_TOOLS = new Set(["read", "grep", "find", "ls", "edit", "write", "role_domain", "role_diff"]);
+// SDK tools that try alternate spellings (Unicode spaces, NFD, curly quotes) when the given path is absent.
+const PATH_FALLBACK_TOOLS = new Set(["read", "grep", "find", "ls", "edit"]);
+function safePath(root: string, toolName: string, input: any, allowedPrivateReadPaths: string[] = [], restrictReadPaths = false, taskZones?: string[], piPathsAllowed = false) {
   const privateAllowlist = new Set(allowedPrivateReadPaths.map((value) => resolve(root, String(value))));
   const candidates = [input?.path, input?.file, input?.filePath, input?.directory, input?.cwd].filter((value) => typeof value === "string");
   if (taskZones && !candidates.length) candidates.push(".");
   try {
     const canonicalRoot = realpathSync(root);
     for (const candidate of candidates) {
-      const spelling = String(candidate).replace(/^@/, "");
+      const spelling = LITERAL_PATH_TOOLS.has(toolName) ? candidate : candidate.replace(/^@/, "");
       // Require literal filesystem paths: SDK expansion/normalization must not
       // select a different target after this authorization check.
       if (/^~(?:[/\\]|$)|^file:\/\/|[\u00a0\u2000-\u200a\u202f\u205f\u3000]/.test(spelling)) return false;
       const absolute = resolve(root, spelling);
-      // The SDK read tool tries alternate filenames only when this path is absent.
-      if (requireExisting) accessSync(absolute);
+      if (PATH_FALLBACK_TOOLS.has(toolName)) accessSync(absolute);
       const canonical = canonicalPath(absolute);
       const canonicalGrant = resolve(root, relative(canonicalRoot, canonical));
       const privateAllowed = privateAllowlist.has(absolute) && privateAllowlist.has(canonicalGrant);
@@ -220,7 +223,7 @@ export default function roleSidecar(pi: ExtensionAPI) {
     async execute(_id: string, params: any, signal: AbortSignal | undefined, _update: any, ctx: any) {
       const args = ["diff", "--no-ext-diff", "--binary"];
       if (params.staged) args.push("--cached");
-      if (params.path) args.push("--", String(params.path).replace(/^@/, ""));
+      if (params.path) args.push("--", String(params.path));
       const result = await pi.exec("git", args, { cwd: ctx.cwd, signal, timeout: 30000 });
       if (result.code !== 0) throw new Error(`role_diff failed: ${bounded(result.stderr)}`);
       const text = bounded(result.stdout, 12000);
@@ -409,10 +412,10 @@ export default function roleSidecar(pi: ExtensionAPI) {
     if (!specialistTools.toolAllowedByPolicy(contract.toolPolicy, name)) return { block: true, reason: `tool ${name} is not allowed by role ${contract.roleId}` };
     if (contract.workspacePolicy === "shared-readonly" && ["bash", "edit", "write"].includes(name)) return { block: true, reason: `shared-readonly role ${contract.roleId} cannot mutate or execute shell commands` };
     const ownership = contract.settings?.taskPolicy;
-    const taskZones = ownership && ["read", "grep", "find", "ls", "edit", "write", "role_domain", "role_diff"].includes(name)
+    const taskZones = ownership && LITERAL_PATH_TOOLS.has(name)
       ? ["edit", "write"].includes(name) ? ownership.writeZones : [...ownership.readZones, ...ownership.writeZones]
       : undefined;
-    if (!safePath(ctx.cwd, event.input, Array.isArray((contract as any)?.settings?.allowedPrivateReadPaths) ? (contract as any).settings.allowedPrivateReadPaths : [], (contract as any)?.settings?.restrictReadPaths === true, taskZones, name === "read", workspacePathPolicy === "unrestricted")) return { block: true, reason: "role tool path is outside its ownership or targets private runtime/Git state" };
+    if (!safePath(ctx.cwd, name, event.input, Array.isArray((contract as any)?.settings?.allowedPrivateReadPaths) ? (contract as any).settings.allowedPrivateReadPaths : [], (contract as any)?.settings?.restrictReadPaths === true, taskZones, workspacePathPolicy === "unrestricted")) return { block: true, reason: "role tool path does not exist, is outside its ownership or targets private runtime/Git state" };
     if (ownership && ["edit", "write"].includes(name)) {
       try { specialistTools.guardMutation({ cwd: ctx.cwd, contract, tool: name, input: event.input }); }
       catch (error: any) { return { block: true, reason: error.message }; }
