@@ -1,7 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { validateToolArguments } from "@earendil-works/pi-ai";
-import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { builtinProviders, getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/all";
 import { ANTIGRAVITY_PROVIDER_ID, antigravityProvider } from "./antigravity/index";
 import { ANTIGRAVITY_ACP_PROVIDER_ID, antigravityAcpProvider } from "./antigravity-acp/index";
 import { closeAcpConversations, questionOptionLabels } from "./antigravity-acp/stream";
@@ -25,6 +25,7 @@ const {
   createAliasProvider,
 } = require(join(LIB_ROOT, "src", "multi-login.js"));
 const { withAnthropicOAuth } = require(join(LIB_ROOT, "src", "anthropic-oauth.js"));
+const { withStoredCatalog } = require(join(LIB_ROOT, "src", "stored-catalog.js"));
 const { instrumentExtensionCommands } = require(join(LIB_ROOT, "src", "pi-extension-kit.js"));
 const { createAcpPermissionGate } = require(join(LIB_ROOT, "src", "acp-permission-gate.js"));
 const { createAcpClientFileHandlers } = require(join(LIB_ROOT, "src", "acp-client-tools.js"));
@@ -45,8 +46,9 @@ export default function multiLogin(pi: ExtensionAPI) {
   // authority gate needs it outside a tool call, where Pi does not pass one.
   let activeContext: any;
   const getContext = () => activeContext;
-  // Register the shaped base as well as using it for aliases; native auth remains unchanged.
-  const anthropic = withAnthropicOAuth(bases.get("anthropic"));
+  // Register the shaped base as well as using it for aliases; native auth remains unchanged. Registering it
+  // replaces Pi's own Anthropic provider, which carries the refreshed pi.dev catalog, so it restores that too.
+  const anthropic = withAnthropicOAuth(withStoredCatalog(bases.get("anthropic"), getBuiltinModelDataGeneratedAt()));
   bases.set("anthropic", anthropic);
   pi.registerProvider(anthropic);
   // Antigravity is opt-in: registering it adds models and a login method to every
