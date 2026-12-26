@@ -1325,7 +1325,10 @@ Skill names are the archive's own. Entrypoints are generated from
 - **NOT TESTED:** the 1,301 designed evaluation prompts; Blender 4.5, 5.2 and
   5.3; any import of an exported asset into an engine or web viewer; `live.py`
   in a Blender with a window; real characters, recorded speech or motion
-  capture. `scripts/check-all.mjs` was not run.
+  capture.
+- `scripts/check-all.mjs`, run on the integration commit `42e531e`, passed all
+  406 test files and `scripts/check-hermes-static.mjs`. One test was skipped by
+  platform: the Windows containment check in `tests/private-state.test.js`.
 
 ### Local installation
 
