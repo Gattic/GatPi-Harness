@@ -1,0 +1,1602 @@
+{
+ "schema_version": 1,
+ "source": {
+  "pack": "animation-rigging-skills.zip",
+  "archive_sha256": "f7e72dee165362880217ba09017269190aa30457af58e1aaa31fe8e848830a34",
+  "archive_files": 192,
+  "received": "2026-12-26",
+  "license": "MIT",
+  "ownership": "Written by the owner of this pack and contributed to it under the pack's MIT license (LICENSE). Not third-party material: no separate notice is required, and each skill keeps the pack's own SOURCES.md credits.",
+  "inspection": "Every archive member was enumerated and hashed; the extracted tree supplied beside the archive was byte-identical to it."
+ },
+ "measured_on": {
+  "blender": "5.1.2",
+  "build_hash": "ec6e62d40fa9",
+  "python": "3.13.9",
+  "platform": "linux-x64",
+  "command": "blender -b --factory-startup --python-exit-code 1 -P tests/blender/run_all.py",
+  "tests": "tests/blender/test_pack_rigging.py, test_pack_animation.py, test_pack_delivery.py and the Rigify tests in test_rigging.py",
+  "note": "Results are recorded in skills/procedural-3d-blender/references/version-compatibility.md and research/animation-rigging-pack-review.md. The author's own runs were on Blender 5.3 and 4.5; nothing was run on those by this pack."
+ },
+ "change_tags": {
+  "guide-from-skill-body": "The pack's SKILL.md body kept as a reference guide; its frontmatter and title were replaced by a pack title.",
+  "provenance-header": "A provenance line naming the archive, its digest and the license was added under the title.",
+  "runs-standalone": "`bonemap.py` puts its own folder on the import path before importing `bl`, so it runs as the guides call it; as received it stopped with ModuleNotFoundError.",
+  "h264-encoder-choice": "`preview.py` asks ffmpeg which H.264 encoder it has (libx264 or libopenh264) instead of requiring libx264, and its text says so; as received it stopped with CalledProcessError on an ffmpeg without libx264.",
+  "optional-finger-controls": "`gait.py` keys the fist controls only on rigs that have them; a skeleton without fingers stopped it with a KeyError.",
+  "twist-inside-chain": "`build_control_rig.py` reads the roll for a twist bone that lies inside the chain (forearm, twist, hand) from a hidden copy of the next joint. Read from the joint itself, the twist bone depended on its own child: a dependency cycle, and FK/IK snaps that missed by 7 to 10 degrees.",
+  "bind-at-human-size": "`bind_mesh.py` computes automatic weights at about the size of a person and puts the armature back. The heat solver has absolute tolerances: at millimetre size every vertex got exactly one bone, at kilometre size 8.6 % of the vertices got none. The retired upstream bind script had the same repair.",
+  "no-bytecode": "Sets `sys.dont_write_bytecode` before importing a neighbouring module, so running the script from an installed skill directory leaves no __pycache__ there. Skill directories are installed and compared by digest."
+ },
+ "helpers": [
+  "bl.py",
+  "bonemap.py",
+  "live.py",
+  "preview.py",
+  "review_sheet.py"
+ ],
+ "files": [
+  {
+   "path": "skills/animation-styles/SOURCES.md",
+   "archive_path": "animation-styles/SOURCES.md",
+   "archive_sha256": "9f3cc1bba77252e90ce494d5dd71ace5b261cc3e0ca1b1e4426f304215c927b1",
+   "sha256": "9f3cc1bba77252e90ce494d5dd71ace5b261cc3e0ca1b1e4426f304215c927b1",
+   "changes": []
+  },
+  {
+   "path": "skills/animation-styles/references/animation-styles-guide.md",
+   "archive_path": "animation-styles/SKILL.md",
+   "archive_sha256": "c8529699f1d8f5d26be22d232d508dfed27dff0894565820c09c7839596e14b1",
+   "sha256": "2e9617ef86302405281fffa76f751c79a5be3dad6794ab60976d604f25e3b895",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/animation-styles/references/blender-notes.md",
+   "archive_path": "animation-styles/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/animation-styles/references/looks.md",
+   "archive_path": "animation-styles/references/looks.md",
+   "archive_sha256": "7c8f8cbf2eba39be92d853ee64b5270aeb5525d6f52da426b25ba67916446778",
+   "sha256": "7c8f8cbf2eba39be92d853ee64b5270aeb5525d6f52da426b25ba67916446778",
+   "changes": []
+  },
+  {
+   "path": "skills/animation-styles/references/sprites.md",
+   "archive_path": "animation-styles/references/sprites.md",
+   "archive_sha256": "2b087dc0894f60b262f5dae678bbeaddd8d6e587323bc4a348523a76abb700d9",
+   "sha256": "2b087dc0894f60b262f5dae678bbeaddd8d6e587323bc4a348523a76abb700d9",
+   "changes": []
+  },
+  {
+   "path": "skills/animation-styles/scripts/bl.py",
+   "archive_path": "animation-styles/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/animation-styles/scripts/bonemap.py",
+   "archive_path": "animation-styles/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/animation-styles/scripts/live.py",
+   "archive_path": "animation-styles/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/animation-styles/scripts/preview.py",
+   "archive_path": "animation-styles/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/animation-styles/scripts/review_sheet.py",
+   "archive_path": "animation-styles/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/animation-styles/scripts/sprite_sheet.py",
+   "archive_path": "animation-styles/scripts/sprite_sheet.py",
+   "archive_sha256": "d1ae0357c37cca34e695e813e18af1a00b18fcf6c26aa49a1df102d6b0f6389a",
+   "sha256": "978b188d50eac9505120889c98a62870b050be0673adec76c58af6509c53c71a",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/animation-styles/scripts/stepped.py",
+   "archive_path": "animation-styles/scripts/stepped.py",
+   "archive_sha256": "e06b5ec7b31557dfdc8615bf787bd9769f0a941f96b064ef57adeb18fb3ef70c",
+   "sha256": "243e368d0740be4a1da78a1276fe17e72809fec2bbcc58fbc0c3f71ec6fd6d55",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/animation-styles/scripts/stylise.py",
+   "archive_path": "animation-styles/scripts/stylise.py",
+   "archive_sha256": "5bcda0d2c3d95a2620787a2182bccc19f9388023ffb81c94aaf736fc6c6c183f",
+   "sha256": "5d3c54fc1cdd18203f6ebd91069f17293628fc9e14597cba092ccb50d986e7c0",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/camera-and-staging/SOURCES.md",
+   "archive_path": "camera-and-staging/SOURCES.md",
+   "archive_sha256": "35809308d37986c559d8aac9a1a6ce9711d7c5d8aed2f56e26d4945e1843d16b",
+   "sha256": "35809308d37986c559d8aac9a1a6ce9711d7c5d8aed2f56e26d4945e1843d16b",
+   "changes": []
+  },
+  {
+   "path": "skills/camera-and-staging/assets/action.json",
+   "archive_path": "camera-and-staging/assets/action.json",
+   "archive_sha256": "c20b9b3c0790cdc8858e915c59b75dca234db0c2699659190676decea5f1caff",
+   "sha256": "c20b9b3c0790cdc8858e915c59b75dca234db0c2699659190676decea5f1caff",
+   "changes": []
+  },
+  {
+   "path": "skills/camera-and-staging/assets/dialogue.json",
+   "archive_path": "camera-and-staging/assets/dialogue.json",
+   "archive_sha256": "411b920c27446365bcb51116414468aad5f2f733da9a05b401b685d83b3759f4",
+   "sha256": "411b920c27446365bcb51116414468aad5f2f733da9a05b401b685d83b3759f4",
+   "changes": []
+  },
+  {
+   "path": "skills/camera-and-staging/references/blender-notes.md",
+   "archive_path": "camera-and-staging/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/camera-and-staging/references/camera-and-staging-guide.md",
+   "archive_path": "camera-and-staging/SKILL.md",
+   "archive_sha256": "36015a9a01c7c90589be6c88c56f265368ee7b8f11166aec5252ea5078dcae62",
+   "sha256": "2f9eb18da6b76c6a012ec2b9e566b0736da6b707456c72aa610dea94494b041b",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/camera-and-staging/references/cutting.md",
+   "archive_path": "camera-and-staging/references/cutting.md",
+   "archive_sha256": "cd83d473a84a609711d53cc95feb3868c3916b5397aa0facce69abf28be4f516",
+   "sha256": "cd83d473a84a609711d53cc95feb3868c3916b5397aa0facce69abf28be4f516",
+   "changes": []
+  },
+  {
+   "path": "skills/camera-and-staging/references/moves-and-lenses.md",
+   "archive_path": "camera-and-staging/references/moves-and-lenses.md",
+   "archive_sha256": "38dae2d884fd8caeeb9b31725d0cf3c8fa0a50ad5267b52491fe04139f9878e6",
+   "sha256": "38dae2d884fd8caeeb9b31725d0cf3c8fa0a50ad5267b52491fe04139f9878e6",
+   "changes": []
+  },
+  {
+   "path": "skills/camera-and-staging/scripts/bl.py",
+   "archive_path": "camera-and-staging/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/camera-and-staging/scripts/bonemap.py",
+   "archive_path": "camera-and-staging/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/camera-and-staging/scripts/live.py",
+   "archive_path": "camera-and-staging/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/camera-and-staging/scripts/preview.py",
+   "archive_path": "camera-and-staging/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/camera-and-staging/scripts/review_sheet.py",
+   "archive_path": "camera-and-staging/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/camera-and-staging/scripts/shot_check.py",
+   "archive_path": "camera-and-staging/scripts/shot_check.py",
+   "archive_sha256": "edb54e95078361f142e34de3781c6437e6e6a2ded68cc1a0da38d4aa8e196017",
+   "sha256": "db2775479c02c7651706746cd7a710818fe87f1f197febc976cc1f268cf06c1a",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/camera-and-staging/scripts/stage_shot.py",
+   "archive_path": "camera-and-staging/scripts/stage_shot.py",
+   "archive_sha256": "ed34c6c4657150b624aeaedd201d0721a607d6af1da3880e68efb0d45124050a",
+   "sha256": "6a37dd4c0b33f1bf9169a06a9cd072bd6ea296ba45cbb661b42e21be7e0d5b25",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/camera-and-staging/scripts/subject.py",
+   "archive_path": "camera-and-staging/scripts/subject.py",
+   "archive_sha256": "75e7d62225086bafcc1602192d1c4b81d84c55510329720a6bdfa3fdd568e277",
+   "sha256": "e6518ac92a74a58829a0dfbe12066b35eaa9eaef101ad71bee893d39c96edcb8",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-animation/SOURCES.md",
+   "archive_path": "character-animation/SOURCES.md",
+   "archive_sha256": "8da60c982d27ca6e7daab0b9c72619b91135384f3766ebdea6b35f663b7717a5",
+   "sha256": "8da60c982d27ca6e7daab0b9c72619b91135384f3766ebdea6b35f663b7717a5",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/assets/cross_punch.json",
+   "archive_path": "character-animation/assets/cross_punch.json",
+   "archive_sha256": "c106c7c32174c9454195eb0107199e7ce7ac6cc8844db65aac235813736c6f95",
+   "sha256": "c106c7c32174c9454195eb0107199e7ce7ac6cc8844db65aac235813736c6f95",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/assets/idle.json",
+   "archive_path": "character-animation/assets/idle.json",
+   "archive_sha256": "810a5ef776f0630303419aac6d7c07d6dd45c57b8c231382d026799b9a7bc644",
+   "sha256": "810a5ef776f0630303419aac6d7c07d6dd45c57b8c231382d026799b9a7bc644",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/assets/jump.json",
+   "archive_path": "character-animation/assets/jump.json",
+   "archive_sha256": "ae8f4fa7dc21a078a094bdb329101561ca06067cfe68612f7a0f41db524836fc",
+   "sha256": "ae8f4fa7dc21a078a094bdb329101561ca06067cfe68612f7a0f41db524836fc",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/references/acting-and-idles.md",
+   "archive_path": "character-animation/references/acting-and-idles.md",
+   "archive_sha256": "4142f2fb4a50ea4438f5face79dede791ae45993264e7044a3f1762441e7b201",
+   "sha256": "4142f2fb4a50ea4438f5face79dede791ae45993264e7044a3f1762441e7b201",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/references/action.md",
+   "archive_path": "character-animation/references/action.md",
+   "archive_sha256": "315b46d03a360bc10dd3073ce7f7808c8a391024bac8be562a604da7e76fb997",
+   "sha256": "315b46d03a360bc10dd3073ce7f7808c8a391024bac8be562a604da7e76fb997",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/references/blender-notes.md",
+   "archive_path": "character-animation/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/references/character-animation-guide.md",
+   "archive_path": "character-animation/SKILL.md",
+   "archive_sha256": "226bc2e593e407d44efeb31e527d81243570345fd76da31ee40145626031d4cb",
+   "sha256": "c86195b8e47441cd7fe97e1a07948c890b2ed97d6228a0e770180f67e6f63f28",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/character-animation/references/creatures.md",
+   "archive_path": "character-animation/references/creatures.md",
+   "archive_sha256": "c349f3762e0e34fa233ab3c1968a4baf53ff3883dbe9c90c8d8dc0b8932443dd",
+   "sha256": "c349f3762e0e34fa233ab3c1968a4baf53ff3883dbe9c90c8d8dc0b8932443dd",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/references/locomotion.md",
+   "archive_path": "character-animation/references/locomotion.md",
+   "archive_sha256": "72f27c3f3140c5fdb94c43c7df405d6a7e20eb24e153cd145be3b52751519c28",
+   "sha256": "72f27c3f3140c5fdb94c43c7df405d6a7e20eb24e153cd145be3b52751519c28",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/references/matching-reference.md",
+   "archive_path": "character-animation/references/matching-reference.md",
+   "archive_sha256": "e2770644531c121b70e277c79bd450482f3eefc39046223f539dc47d3ee62093",
+   "sha256": "e2770644531c121b70e277c79bd450482f3eefc39046223f539dc47d3ee62093",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/references/review-checklist.md",
+   "archive_path": "character-animation/references/review-checklist.md",
+   "archive_sha256": "e036a097be6167435d8243e76bbde173d8161f63923ba73be43239dc5d046ea7",
+   "sha256": "e036a097be6167435d8243e76bbde173d8161f63923ba73be43239dc5d046ea7",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/references/timing-and-weight.md",
+   "archive_path": "character-animation/references/timing-and-weight.md",
+   "archive_sha256": "3c61210de34bf6706c270a29a825730711f8d1c5c4869f4607fbb76a190494ba",
+   "sha256": "3c61210de34bf6706c270a29a825730711f8d1c5c4869f4607fbb76a190494ba",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/scripts/anim_probe.py",
+   "archive_path": "character-animation/scripts/anim_probe.py",
+   "archive_sha256": "d7fe0d4f8b3ba33845e8d42346e3325de61d60e66d0e76d5d408057c52698c4c",
+   "sha256": "41505dc782e4d9645e51eea8f05be02296ae35e14a1e8d9eb182671e025bdbb8",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/animate.py",
+   "archive_path": "character-animation/scripts/animate.py",
+   "archive_sha256": "1d21652bfd6f6bdb662acac28392aaea4c17a479181daac5dc57d58f0f0443d9",
+   "sha256": "0ec3114b15a3968a6cc7a84a160ab7737232bdfb02608d5afcfce472206b16c0",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/beside.py",
+   "archive_path": "character-animation/scripts/beside.py",
+   "archive_sha256": "41a1712b8269e0e23fcc3f917cf0958665951959db05e46f36483c3185e985fe",
+   "sha256": "4013a465dc836703d4eb1e15fe58be7ad0b88053ab14b4f45226a0b8ec535eee",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/bl.py",
+   "archive_path": "character-animation/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/scripts/bonemap.py",
+   "archive_path": "character-animation/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/build_control_rig.py",
+   "archive_path": "character-animation/scripts/build_control_rig.py",
+   "archive_sha256": "8990874dfd74be778e019c67c8a4ac48431cbc41482b3dfb6a20f6cecec6bf39",
+   "sha256": "82b1532b481e3ceeb13d1e0ccc1a51f42a7171f9b55746c84c47b4c635da9876",
+   "changes": [
+    "no-bytecode",
+    "twist-inside-chain"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/feet.py",
+   "archive_path": "character-animation/scripts/feet.py",
+   "archive_sha256": "fe791ba2538ff24176782cbc30f47bcaa0d50347090d2ce87f33d778fa4e46c4",
+   "sha256": "fe791ba2538ff24176782cbc30f47bcaa0d50347090d2ce87f33d778fa4e46c4",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/scripts/fix_joints.py",
+   "archive_path": "character-animation/scripts/fix_joints.py",
+   "archive_sha256": "b0e5f11967454d0b072b1fb26bb99a538328711fb24cd7cbfddf7a8cf1132099",
+   "sha256": "c2de84eba3bb967b6176a42adb013897711997fb9c8a5d6f0267ae55604a1bf5",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/gait.py",
+   "archive_path": "character-animation/scripts/gait.py",
+   "archive_sha256": "ddb98a86b3ea00465b920006906b65e0be44a1caffd29361f2bce227bf422617",
+   "sha256": "6599b01de17788906aafc5b9bb747909562a2c5da03064d543fe8d857e881c82",
+   "changes": [
+    "no-bytecode",
+    "optional-finger-controls"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/live.py",
+   "archive_path": "character-animation/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/character-animation/scripts/preview.py",
+   "archive_path": "character-animation/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/review_sheet.py",
+   "archive_path": "character-animation/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-animation/scripts/rig_ui.py",
+   "archive_path": "character-animation/scripts/rig_ui.py",
+   "archive_sha256": "8d443cccaa69ae109f9b41eb74010540f379c2e9454d4b80a345fd2f654aaa23",
+   "sha256": "8d443cccaa69ae109f9b41eb74010540f379c2e9454d4b80a345fd2f654aaa23",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/SOURCES.md",
+   "archive_path": "character-production/SOURCES.md",
+   "archive_sha256": "8e9cb1e114c13fd2403c0ddcf76a97337238cb0bbc627986adf7edb1264b53cd",
+   "sha256": "8e9cb1e114c13fd2403c0ddcf76a97337238cb0bbc627986adf7edb1264b53cd",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/assets/clip_sets.json",
+   "archive_path": "character-production/assets/clip_sets.json",
+   "archive_sha256": "cba6e7c8219e3fc47d1e4b098b1007aa58f27fef878fb33c84991310b856db96",
+   "sha256": "cba6e7c8219e3fc47d1e4b098b1007aa58f27fef878fb33c84991310b856db96",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/references/blender-notes.md",
+   "archive_path": "character-production/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/references/brief-and-gates.md",
+   "archive_path": "character-production/references/brief-and-gates.md",
+   "archive_sha256": "96384fdcd3291f106b88496ece089a038f4813b229f2e5cdbe31ea3652b802b0",
+   "sha256": "96384fdcd3291f106b88496ece089a038f4813b229f2e5cdbe31ea3652b802b0",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/references/character-production-guide.md",
+   "archive_path": "character-production/SKILL.md",
+   "archive_sha256": "d06e48bf8f851ce79b7107c085964f3b5334e61ecdadb4d684e40c54063578cb",
+   "sha256": "51f204e66a76e8da1202ea05cb22f222df5c02107ae785df3c08545351009491",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/character-production/references/clip-sets.md",
+   "archive_path": "character-production/references/clip-sets.md",
+   "archive_sha256": "2f9cbae5c42dd76d2fc0fbe6ad631b9789a7994c836252a6ffcd2f86f7e3e234",
+   "sha256": "2f9cbae5c42dd76d2fc0fbe6ad631b9789a7994c836252a6ffcd2f86f7e3e234",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/references/review.md",
+   "archive_path": "character-production/references/review.md",
+   "archive_sha256": "b0390f8755bda10070995907036ab71b2916c6decbf2198dc073837c9b7df99f",
+   "sha256": "b0390f8755bda10070995907036ab71b2916c6decbf2198dc073837c9b7df99f",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/scripts/bl.py",
+   "archive_path": "character-production/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/scripts/bonemap.py",
+   "archive_path": "character-production/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/character-production/scripts/clips.py",
+   "archive_path": "character-production/scripts/clips.py",
+   "archive_sha256": "c7d1f2bd56039d3965bd8208e272e9a826b14d2326a1b5267126d3261d9eef08",
+   "sha256": "c7d1f2bd56039d3965bd8208e272e9a826b14d2326a1b5267126d3261d9eef08",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/scripts/live.py",
+   "archive_path": "character-production/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/character-production/scripts/preview.py",
+   "archive_path": "character-production/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-production/scripts/review_sheet.py",
+   "archive_path": "character-production/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-production/scripts/ship_check.py",
+   "archive_path": "character-production/scripts/ship_check.py",
+   "archive_sha256": "f2eed0320ea168f92e7f334cc622be061a96c29b925f2b676e937dc470c175b9",
+   "sha256": "545d97710f5ffb4bd7234bc17ac8ba92bdf86e02eb65a4c56e4f890bb5a486f9",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-rigging/SOURCES.md",
+   "archive_path": "character-rigging/SOURCES.md",
+   "archive_sha256": "8ba4e587cbc4990eb33311900296d8cc1769708654ca4d14f22438206ccaf1b9",
+   "sha256": "8ba4e587cbc4990eb33311900296d8cc1769708654ca4d14f22438206ccaf1b9",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/references/blender-notes.md",
+   "archive_path": "character-rigging/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/references/character-rigging-guide.md",
+   "archive_path": "character-rigging/SKILL.md",
+   "archive_sha256": "8e2d97778fad0d1f68dedad6d99a4a5dc38481898294f7aabfd718109f1ae6eb",
+   "sha256": "528046006ad7deb00eb9cd24a69cd2c8c0640861cc8c79895264ff94d9e0bb11",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/character-rigging/references/controls.md",
+   "archive_path": "character-rigging/references/controls.md",
+   "archive_sha256": "d3b477102dcc2c38c69a5f8b748d5cd9731c104d996c12a14c23e519d43661cc",
+   "sha256": "d3b477102dcc2c38c69a5f8b748d5cd9731c104d996c12a14c23e519d43661cc",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/references/creatures.md",
+   "archive_path": "character-rigging/references/creatures.md",
+   "archive_sha256": "35bfd727e0d13ffd0b7f8142e82dacfd81e311087dd60e41bfeac45c3b574da0",
+   "sha256": "35bfd727e0d13ffd0b7f8142e82dacfd81e311087dd60e41bfeac45c3b574da0",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/references/faces.md",
+   "archive_path": "character-rigging/references/faces.md",
+   "archive_sha256": "6a1c5c70316f891b14fef2a1e5d1d38b846d69c1eed8bdefdee961f50c2bff54",
+   "sha256": "6a1c5c70316f891b14fef2a1e5d1d38b846d69c1eed8bdefdee961f50c2bff54",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/references/joints-and-axes.md",
+   "archive_path": "character-rigging/references/joints-and-axes.md",
+   "archive_sha256": "43d07b89c715440ff114dbb8f2a8f0f81d82da4c8d359885c7a5ac009225cb31",
+   "sha256": "43d07b89c715440ff114dbb8f2a8f0f81d82da4c8d359885c7a5ac009225cb31",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/scripts/bl.py",
+   "archive_path": "character-rigging/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/scripts/bonemap.py",
+   "archive_path": "character-rigging/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/character-rigging/scripts/build_control_rig.py",
+   "archive_path": "character-rigging/scripts/build_control_rig.py",
+   "archive_sha256": "8990874dfd74be778e019c67c8a4ac48431cbc41482b3dfb6a20f6cecec6bf39",
+   "sha256": "82b1532b481e3ceeb13d1e0ccc1a51f42a7171f9b55746c84c47b4c635da9876",
+   "changes": [
+    "no-bytecode",
+    "twist-inside-chain"
+   ]
+  },
+  {
+   "path": "skills/character-rigging/scripts/feet.py",
+   "archive_path": "character-rigging/scripts/feet.py",
+   "archive_sha256": "fe791ba2538ff24176782cbc30f47bcaa0d50347090d2ce87f33d778fa4e46c4",
+   "sha256": "fe791ba2538ff24176782cbc30f47bcaa0d50347090d2ce87f33d778fa4e46c4",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/scripts/fix_joints.py",
+   "archive_path": "character-rigging/scripts/fix_joints.py",
+   "archive_sha256": "b0e5f11967454d0b072b1fb26bb99a538328711fb24cd7cbfddf7a8cf1132099",
+   "sha256": "c2de84eba3bb967b6176a42adb013897711997fb9c8a5d6f0267ae55604a1bf5",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-rigging/scripts/live.py",
+   "archive_path": "character-rigging/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/scripts/preview.py",
+   "archive_path": "character-rigging/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-rigging/scripts/review_sheet.py",
+   "archive_path": "character-rigging/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-rigging/scripts/rig_audit.py",
+   "archive_path": "character-rigging/scripts/rig_audit.py",
+   "archive_sha256": "ba35c63894881ddf33a2f5367e7465d3068eb99052335bdf3f6bf817159c0aa2",
+   "sha256": "28009caa270fa03e1f977f1238f943d21d8aaf443717f0b0175922276c9cbcf8",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/character-rigging/scripts/rig_ui.py",
+   "archive_path": "character-rigging/scripts/rig_ui.py",
+   "archive_sha256": "8d443cccaa69ae109f9b41eb74010540f379c2e9454d4b80a345fd2f654aaa23",
+   "sha256": "8d443cccaa69ae109f9b41eb74010540f379c2e9454d4b80a345fd2f654aaa23",
+   "changes": []
+  },
+  {
+   "path": "skills/character-rigging/scripts/test_control_rig.py",
+   "archive_path": "character-rigging/scripts/test_control_rig.py",
+   "archive_sha256": "40597099efd3e1d5fcb7ca411a396be248bf6871e0838d400525ddf162d03024",
+   "sha256": "df5c24e23db15f42d1e5eeaaa4320a50a9c2f6666c9871ec53526c92154d8738",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/SOURCES.md",
+   "archive_path": "facial-animation/SOURCES.md",
+   "archive_sha256": "043d7c5dd27f110c3c163e23109da4ea62f78e05fa6c305c1d5b7b975024844f",
+   "sha256": "043d7c5dd27f110c3c163e23109da4ea62f78e05fa6c305c1d5b7b975024844f",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/assets/example_line.json",
+   "archive_path": "facial-animation/assets/example_line.json",
+   "archive_sha256": "6e1c8ce7816da5fcc9aa591718685f6ab08b6d1badfe7a803c3642e41f63d0d6",
+   "sha256": "6e1c8ce7816da5fcc9aa591718685f6ab08b6d1badfe7a803c3642e41f63d0d6",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/references/acting-the-face.md",
+   "archive_path": "facial-animation/references/acting-the-face.md",
+   "archive_sha256": "cce52a601941e7645415b1903750bfc67bf65b52c0c84428960ce5b244d29600",
+   "sha256": "cce52a601941e7645415b1903750bfc67bf65b52c0c84428960ce5b244d29600",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/references/blender-notes.md",
+   "archive_path": "facial-animation/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/references/eyes-and-blinks.md",
+   "archive_path": "facial-animation/references/eyes-and-blinks.md",
+   "archive_sha256": "f845b7790dfdf04024eb495fb1a19d540679852dfaac9525d27d67826f10f9ec",
+   "sha256": "f845b7790dfdf04024eb495fb1a19d540679852dfaac9525d27d67826f10f9ec",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/references/facial-animation-guide.md",
+   "archive_path": "facial-animation/SKILL.md",
+   "archive_sha256": "e655a81bb0570241750626a2c818801fea37d397fc5035c0e8fdcfb17f283204",
+   "sha256": "d68412076a9f773b6991505bd1807379629391ca0645ac9ea86e8e4e65641075",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/references/shapes.md",
+   "archive_path": "facial-animation/references/shapes.md",
+   "archive_sha256": "99af994f22fbaa6a46c9acc0ddfc350f01bbf544633b847d7f5b2eca9bd40631",
+   "sha256": "99af994f22fbaa6a46c9acc0ddfc350f01bbf544633b847d7f5b2eca9bd40631",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/references/speech.md",
+   "archive_path": "facial-animation/references/speech.md",
+   "archive_sha256": "1c2ba90fc0f819f92eb2f1691951a457d4713e49839a21ad30b849e42d3a7cd5",
+   "sha256": "1c2ba90fc0f819f92eb2f1691951a457d4713e49839a21ad30b849e42d3a7cd5",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/scripts/bl.py",
+   "archive_path": "facial-animation/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/scripts/bonemap.py",
+   "archive_path": "facial-animation/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/scripts/face_audit.py",
+   "archive_path": "facial-animation/scripts/face_audit.py",
+   "archive_sha256": "794b54c01cd70645621932e8a35ab794c8f267e631c35eaa5fc455f47ae84ca5",
+   "sha256": "c7edf6941ca60eaf97bd569ee098a78cb2c9e9850fea514c9fcafcc89057bb24",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/scripts/face_life.py",
+   "archive_path": "facial-animation/scripts/face_life.py",
+   "archive_sha256": "e0a8d9fce62129b982e633dafe55c1b120d8589dd8f6f18eca62d129a06f9f63",
+   "sha256": "f0da814d2d9c5c2d9432e1bd6d5010c611f5585140df5c2f8fcb96fe86f13db2",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/scripts/facemap.py",
+   "archive_path": "facial-animation/scripts/facemap.py",
+   "archive_sha256": "24f20e076361c9cb3df536d60c05088c3cb9aed788c0fcf26bcb1460c4239eb9",
+   "sha256": "615a1d79366a440a3d55f83c7b81282823543d3d4ac77416f4f6feed443541cd",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/scripts/lipsync.py",
+   "archive_path": "facial-animation/scripts/lipsync.py",
+   "archive_sha256": "d6e2d0bc0495c5b3cdb6b6e122afd904e931bfaf0a83e1e2f750264aef43e658",
+   "sha256": "678c7bc6304536b0daecdd6768b1a0612cd6b8015cd7451cdd28e79f2982f377",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/scripts/live.py",
+   "archive_path": "facial-animation/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/facial-animation/scripts/preview.py",
+   "archive_path": "facial-animation/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/scripts/review_sheet.py",
+   "archive_path": "facial-animation/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/facial-animation/scripts/split_shapes.py",
+   "archive_path": "facial-animation/scripts/split_shapes.py",
+   "archive_sha256": "f4e2ccf23981361bac9fe345a6c6e6095a2edee9de7df77c8018f36d53443173",
+   "sha256": "698472d382c14f0db0d7e32227386d45a5fea789e3869975dbeb71592260cf98",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/game-ready-characters/SOURCES.md",
+   "archive_path": "game-ready-characters/SOURCES.md",
+   "archive_sha256": "e8271c5aa52478493f5bd5e410461158e2d02addf58a87d0f4ae3a700b4afbae",
+   "sha256": "e8271c5aa52478493f5bd5e410461158e2d02addf58a87d0f4ae3a700b4afbae",
+   "changes": []
+  },
+  {
+   "path": "skills/game-ready-characters/references/blender-notes.md",
+   "archive_path": "game-ready-characters/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/game-ready-characters/references/budgets.md",
+   "archive_path": "game-ready-characters/references/budgets.md",
+   "archive_sha256": "73bc78d8ba76d8deac808a5269c33bb32d9b3ffb2478c895dc3c7497080fc832",
+   "sha256": "73bc78d8ba76d8deac808a5269c33bb32d9b3ffb2478c895dc3c7497080fc832",
+   "changes": []
+  },
+  {
+   "path": "skills/game-ready-characters/references/engines.md",
+   "archive_path": "game-ready-characters/references/engines.md",
+   "archive_sha256": "d2dc2182753a1f86509f87576e1b900d2403432cbdd7b78babfc45d7ec8e21e4",
+   "sha256": "d2dc2182753a1f86509f87576e1b900d2403432cbdd7b78babfc45d7ec8e21e4",
+   "changes": []
+  },
+  {
+   "path": "skills/game-ready-characters/references/game-ready-characters-guide.md",
+   "archive_path": "game-ready-characters/SKILL.md",
+   "archive_sha256": "6cd0f226d3ddee401ac0690b7e2b7761d620dbd47724ba19683ec20771cfeb95",
+   "sha256": "5f4d7f59a6ba302a8d633c32e8fd9e6e1635ddfc17637d301948e48801b5d441",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/game-ready-characters/references/physics-and-lods.md",
+   "archive_path": "game-ready-characters/references/physics-and-lods.md",
+   "archive_sha256": "860922edeffedf3a7a7137589984c7c27dc0145293672e62a8b696b95a55bc4e",
+   "sha256": "860922edeffedf3a7a7137589984c7c27dc0145293672e62a8b696b95a55bc4e",
+   "changes": []
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/bl.py",
+   "archive_path": "game-ready-characters/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/bonemap.py",
+   "archive_path": "game-ready-characters/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/check_glb.py",
+   "archive_path": "game-ready-characters/scripts/check_glb.py",
+   "archive_sha256": "85d0f73ace8fba803585d1efed5303cf7944b3a39c916e572e3f33036b8db213",
+   "sha256": "85d0f73ace8fba803585d1efed5303cf7944b3a39c916e572e3f33036b8db213",
+   "changes": []
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/live.py",
+   "archive_path": "game-ready-characters/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/make_colliders.py",
+   "archive_path": "game-ready-characters/scripts/make_colliders.py",
+   "archive_sha256": "bb6f98856da4496f607bf1b6a3f40fb8f71febf0b714bc03878e0ac988126f3e",
+   "sha256": "6ad8ba964f4a34d4a642784bd44fa831a330058f64d947a084d6ee82091f5b3b",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/make_game_rig.py",
+   "archive_path": "game-ready-characters/scripts/make_game_rig.py",
+   "archive_sha256": "6203b26e8d559022d58cf64aac0710389da827ec56d322a96c8b80ed22cb4294",
+   "sha256": "f5562453147b0b2da8d15522b7186290c5327eeded90b8b227ffd4adddc8d07a",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/make_lods.py",
+   "archive_path": "game-ready-characters/scripts/make_lods.py",
+   "archive_sha256": "54947fa22519cbea1d91791e2a3065b88c9ba5e802d907ed608fba7ee7c9bc60",
+   "sha256": "6c591030c3a7547739e1fc365a06a9d30ebec41f4766dfe6046443842d15eb25",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/preview.py",
+   "archive_path": "game-ready-characters/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/game-ready-characters/scripts/review_sheet.py",
+   "archive_path": "game-ready-characters/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/SOURCES.md",
+   "archive_path": "mechanical-rigging/SOURCES.md",
+   "archive_sha256": "82e34fd5217d6f0ea17ccfa4f54974c20cf69e0083c185fe17ce42e36ec5c910",
+   "sha256": "82e34fd5217d6f0ea17ccfa4f54974c20cf69e0083c185fe17ce42e36ec5c910",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/assets/digger.json",
+   "archive_path": "mechanical-rigging/assets/digger.json",
+   "archive_sha256": "c8bc5685198c90badb69597e1ef4a00f64543fd8a5b07679d6c47c211a9bbf4b",
+   "sha256": "c8bc5685198c90badb69597e1ef4a00f64543fd8a5b07679d6c47c211a9bbf4b",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/assets/door.json",
+   "archive_path": "mechanical-rigging/assets/door.json",
+   "archive_sha256": "bb7b49dc82654c27bcc3cf5bdbff0a676b3696f1f710838c2dd6bd5e6ae5864d",
+   "sha256": "bb7b49dc82654c27bcc3cf5bdbff0a676b3696f1f710838c2dd6bd5e6ae5864d",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/assets/engine.json",
+   "archive_path": "mechanical-rigging/assets/engine.json",
+   "archive_sha256": "180f1cfbbde028dcd71e5d263b04ca0c20a78ef1ff60713a2bdb09bbad95e276",
+   "sha256": "180f1cfbbde028dcd71e5d263b04ca0c20a78ef1ff60713a2bdb09bbad95e276",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/assets/gears.json",
+   "archive_path": "mechanical-rigging/assets/gears.json",
+   "archive_sha256": "205e21881a9a950e0ec280d2dd3400365a5fd86dd3fd31d3b0d90d2c11b97d6d",
+   "sha256": "205e21881a9a950e0ec280d2dd3400365a5fd86dd3fd31d3b0d90d2c11b97d6d",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/assets/track.json",
+   "archive_path": "mechanical-rigging/assets/track.json",
+   "archive_sha256": "2c3fa3f885713e4151f6fb0962d94bbd0c55f0315e8e926347dc1a1d961e4655",
+   "sha256": "2c3fa3f885713e4151f6fb0962d94bbd0c55f0315e8e926347dc1a1d961e4655",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/assets/truck.json",
+   "archive_path": "mechanical-rigging/assets/truck.json",
+   "archive_sha256": "a8f8f9f1de944cdce472509f0892294467e6780de1d4740106a23a1b4ff71d8f",
+   "sha256": "a8f8f9f1de944cdce472509f0892294467e6780de1d4740106a23a1b4ff71d8f",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/references/blender-notes.md",
+   "archive_path": "mechanical-rigging/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/references/joints-and-links.md",
+   "archive_path": "mechanical-rigging/references/joints-and-links.md",
+   "archive_sha256": "1dbbb649ee2f85b278249578aa76ea2ca39d8202c41dd18a7354c40a365aba09",
+   "sha256": "1dbbb649ee2f85b278249578aa76ea2ca39d8202c41dd18a7354c40a365aba09",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/references/mechanical-rigging-guide.md",
+   "archive_path": "mechanical-rigging/SKILL.md",
+   "archive_sha256": "abc012aab291560f230edb4c97d1b711ce5f61ea68e287f66cbe7ca5f414a71c",
+   "sha256": "db3e9ee4200cc3232945997b0407f88d15c0b6fe1ef152a3b4ee51b1cdc16c50",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/references/vehicles.md",
+   "archive_path": "mechanical-rigging/references/vehicles.md",
+   "archive_sha256": "279cf04acf0360e1232c2f49d5dc98847fb7b7652ff1f7d226bee7cfa82e7126",
+   "sha256": "279cf04acf0360e1232c2f49d5dc98847fb7b7652ff1f7d226bee7cfa82e7126",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/references/weapons-and-props.md",
+   "archive_path": "mechanical-rigging/references/weapons-and-props.md",
+   "archive_sha256": "868115a7984096af4911e785d42ad57fa8b2bc3ed268d6a7b957a040aadb963a",
+   "sha256": "868115a7984096af4911e785d42ad57fa8b2bc3ed268d6a7b957a040aadb963a",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/bl.py",
+   "archive_path": "mechanical-rigging/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/bonemap.py",
+   "archive_path": "mechanical-rigging/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/build_mechanism.py",
+   "archive_path": "mechanical-rigging/scripts/build_mechanism.py",
+   "archive_sha256": "6c8408a762aab455105f2da01d1482ef227824b61c66220eea54e3ebe959b170",
+   "sha256": "b8bae5e1339de82d7610feeb84b8b028f392d68ed4e7254c779680c95b20a415",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/demo_machines.py",
+   "archive_path": "mechanical-rigging/scripts/demo_machines.py",
+   "archive_sha256": "7b7bc9cd61d0d36e80f46bf06c95f9a4d7dd616449962a4497c91a669d05fe33",
+   "sha256": "49be5a6f7aa22b86908e436f1a3e7ffe99edf3606655f089e944d8c10b24f6a4",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/drive_vehicle.py",
+   "archive_path": "mechanical-rigging/scripts/drive_vehicle.py",
+   "archive_sha256": "3c825df4b5d40d0cfafb09d5a0ec10b839db00d3ba9e8ef61494f0ca546bef8d",
+   "sha256": "a76d30bdbcb48581180582fc72f75a5867de72e4dd970bbc9ca230e869795a44",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/find_pivots.py",
+   "archive_path": "mechanical-rigging/scripts/find_pivots.py",
+   "archive_sha256": "b02706bef954629c90a393c9cfb91a122024c971d808acbadb5a3143568448d4",
+   "sha256": "f8ef4b69f87c11635ab3ab1bb0cf76670e4750198c7c6de737476f85ce1cd07a",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/live.py",
+   "archive_path": "mechanical-rigging/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/preview.py",
+   "archive_path": "mechanical-rigging/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/review_sheet.py",
+   "archive_path": "mechanical-rigging/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/mechanical-rigging/scripts/test_mechanism.py",
+   "archive_path": "mechanical-rigging/scripts/test_mechanism.py",
+   "archive_sha256": "f018438ec1ba1f64f41feb9d50f57ecaf79ab0c3f8b3298c9e55b74a8941c9ea",
+   "sha256": "e5667afc7895d67f5e01cbf93604ce2f2446bb241e98ed6b1a8749fada1c1af6",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/SOURCES.md",
+   "archive_path": "motion-retargeting/SOURCES.md",
+   "archive_sha256": "d13cc57c8747fa9e23bcbdb29c2b009499ad4580c66c415a445e0e017458d3e4",
+   "sha256": "d13cc57c8747fa9e23bcbdb29c2b009499ad4580c66c415a445e0e017458d3e4",
+   "changes": []
+  },
+  {
+   "path": "skills/motion-retargeting/references/blender-notes.md",
+   "archive_path": "motion-retargeting/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/motion-retargeting/references/cleanup.md",
+   "archive_path": "motion-retargeting/references/cleanup.md",
+   "archive_sha256": "a1244c8cd2f9fbf903aa6c9003580d40413c36ac67b29ba7be5dba9af95b4fef",
+   "sha256": "a1244c8cd2f9fbf903aa6c9003580d40413c36ac67b29ba7be5dba9af95b4fef",
+   "changes": []
+  },
+  {
+   "path": "skills/motion-retargeting/references/how-it-works.md",
+   "archive_path": "motion-retargeting/references/how-it-works.md",
+   "archive_sha256": "c444cf217756f6adbf8ec41c71f7915dc8a8efc26f34bf3c5f8f33cf539ef730",
+   "sha256": "c444cf217756f6adbf8ec41c71f7915dc8a8efc26f34bf3c5f8f33cf539ef730",
+   "changes": []
+  },
+  {
+   "path": "skills/motion-retargeting/references/motion-retargeting-guide.md",
+   "archive_path": "motion-retargeting/SKILL.md",
+   "archive_sha256": "c6778794a293b9dc311c34f935b0b6d4f32ae690f1245d45e43c98993585c268",
+   "sha256": "5d2293d6fd686091e688f9ccb2fae3ddcddd4e03b5bc3dbdfac7759bd3fce918",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/anim_probe.py",
+   "archive_path": "motion-retargeting/scripts/anim_probe.py",
+   "archive_sha256": "d7fe0d4f8b3ba33845e8d42346e3325de61d60e66d0e76d5d408057c52698c4c",
+   "sha256": "41505dc782e4d9645e51eea8f05be02296ae35e14a1e8d9eb182671e025bdbb8",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/bl.py",
+   "archive_path": "motion-retargeting/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/bonemap.py",
+   "archive_path": "motion-retargeting/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/build_control_rig.py",
+   "archive_path": "motion-retargeting/scripts/build_control_rig.py",
+   "archive_sha256": "8990874dfd74be778e019c67c8a4ac48431cbc41482b3dfb6a20f6cecec6bf39",
+   "sha256": "82b1532b481e3ceeb13d1e0ccc1a51f42a7171f9b55746c84c47b4c635da9876",
+   "changes": [
+    "no-bytecode",
+    "twist-inside-chain"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/feet.py",
+   "archive_path": "motion-retargeting/scripts/feet.py",
+   "archive_sha256": "fe791ba2538ff24176782cbc30f47bcaa0d50347090d2ce87f33d778fa4e46c4",
+   "sha256": "fe791ba2538ff24176782cbc30f47bcaa0d50347090d2ce87f33d778fa4e46c4",
+   "changes": []
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/fix_joints.py",
+   "archive_path": "motion-retargeting/scripts/fix_joints.py",
+   "archive_sha256": "b0e5f11967454d0b072b1fb26bb99a538328711fb24cd7cbfddf7a8cf1132099",
+   "sha256": "c2de84eba3bb967b6176a42adb013897711997fb9c8a5d6f0267ae55604a1bf5",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/live.py",
+   "archive_path": "motion-retargeting/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/preview.py",
+   "archive_path": "motion-retargeting/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/retarget.py",
+   "archive_path": "motion-retargeting/scripts/retarget.py",
+   "archive_sha256": "0a81095dc762bb764c31f96abf3733a864bfd0776d939055a64453f8977f3aa4",
+   "sha256": "0bc941d4a0c87007d6c2d271d801e944944960da7f23596e850d1f012d6c6d8c",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/review_sheet.py",
+   "archive_path": "motion-retargeting/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/rig_ui.py",
+   "archive_path": "motion-retargeting/scripts/rig_ui.py",
+   "archive_sha256": "8d443cccaa69ae109f9b41eb74010540f379c2e9454d4b80a345fd2f654aaa23",
+   "sha256": "8d443cccaa69ae109f9b41eb74010540f379c2e9454d4b80a345fd2f654aaa23",
+   "changes": []
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/root_motion.py",
+   "archive_path": "motion-retargeting/scripts/root_motion.py",
+   "archive_sha256": "f647ebbb7f72a15172c387f059b2980467decb285dfb60ec8649b9d12fb13368",
+   "sha256": "6ec87b7069ceaa27331396dc6581709b8e6efbd26534115b52613d674ef9625b",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/motion-retargeting/scripts/to_controls.py",
+   "archive_path": "motion-retargeting/scripts/to_controls.py",
+   "archive_sha256": "58cfd953d34d3d2bb564dfef309861957c42b243849a324e307c63828d5823e2",
+   "sha256": "f2d9f0c6b4843b27b86eb1d35cafd276bf9a687d4f2d9ba5df9461b0b38f8e21",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/secondary-motion/SOURCES.md",
+   "archive_path": "secondary-motion/SOURCES.md",
+   "archive_sha256": "4d46f7532e2a60f594a6eb9b55c7972cea2a189cd24acb01a8dbabbf8811a9e6",
+   "sha256": "4d46f7532e2a60f594a6eb9b55c7972cea2a189cd24acb01a8dbabbf8811a9e6",
+   "changes": []
+  },
+  {
+   "path": "skills/secondary-motion/references/blender-notes.md",
+   "archive_path": "secondary-motion/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/secondary-motion/references/breaking.md",
+   "archive_path": "secondary-motion/references/breaking.md",
+   "archive_sha256": "c7a96c52dcd3f210dba56123ec4803d6b9897d0718ddab552cb9b272e47a2774",
+   "sha256": "c7a96c52dcd3f210dba56123ec4803d6b9897d0718ddab552cb9b272e47a2774",
+   "changes": []
+  },
+  {
+   "path": "skills/secondary-motion/references/cloth.md",
+   "archive_path": "secondary-motion/references/cloth.md",
+   "archive_sha256": "d88381021343b5cf7b7c6add3c0e122089cbc42bb1cb68d6e099d21962f55457",
+   "sha256": "d88381021343b5cf7b7c6add3c0e122089cbc42bb1cb68d6e099d21962f55457",
+   "changes": []
+  },
+  {
+   "path": "skills/secondary-motion/references/secondary-motion-guide.md",
+   "archive_path": "secondary-motion/SKILL.md",
+   "archive_sha256": "560397d1e10c9c9ffad970b9732ef8248e300e44df61289b0547f3a251da175d",
+   "sha256": "df1430423a4c0383451ca9fed81fefdfcdc7619566c2eaa2b8bc7fcb018f1d73",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/secondary-motion/references/springs.md",
+   "archive_path": "secondary-motion/references/springs.md",
+   "archive_sha256": "a71070c915399707d4772b9f9d0eecc1c78260a5ec497eedf9bf021d5a0cb927",
+   "sha256": "a71070c915399707d4772b9f9d0eecc1c78260a5ec497eedf9bf021d5a0cb927",
+   "changes": []
+  },
+  {
+   "path": "skills/secondary-motion/scripts/bl.py",
+   "archive_path": "secondary-motion/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/secondary-motion/scripts/bonemap.py",
+   "archive_path": "secondary-motion/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/secondary-motion/scripts/break_apart.py",
+   "archive_path": "secondary-motion/scripts/break_apart.py",
+   "archive_sha256": "f85b4857fc3b1a7d03023ea9423f9b53480848baa21a47904110ab1cb8594484",
+   "sha256": "ab396a7d0d1e12bcc6c2edef40a17d28f6285a06730e128b576ed62c5424fb8e",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/secondary-motion/scripts/cloth_to_bones.py",
+   "archive_path": "secondary-motion/scripts/cloth_to_bones.py",
+   "archive_sha256": "357877042edacce8de3600d4d4ed226b5d9c91d03c6e9e1444c3d9fd4032cfd8",
+   "sha256": "fc37ac1cc3c245727e599f4f7df9ea39e06e2889f040ff304563dbdb18df91db",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/secondary-motion/scripts/live.py",
+   "archive_path": "secondary-motion/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/secondary-motion/scripts/preview.py",
+   "archive_path": "secondary-motion/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/secondary-motion/scripts/review_sheet.py",
+   "archive_path": "secondary-motion/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/secondary-motion/scripts/spring_bones.py",
+   "archive_path": "secondary-motion/scripts/spring_bones.py",
+   "archive_sha256": "52a89ed6c8a50de59e2334c598d56eb698a991ddc33040af04e0b342d23f3aa4",
+   "sha256": "0b423e46a4ed5066a5726f50e3d3cf68eceef70cbf5a17c5a52ae923185eaad8",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/SOURCES.md",
+   "archive_path": "skin-deformation/SOURCES.md",
+   "archive_sha256": "2b7608f64f836b2433c8b96bda391006a3de66d3dc4623d32883a4c043a0a464",
+   "sha256": "2b7608f64f836b2433c8b96bda391006a3de66d3dc4623d32883a4c043a0a464",
+   "changes": []
+  },
+  {
+   "path": "skills/skin-deformation/references/blender-notes.md",
+   "archive_path": "skin-deformation/references/blender-notes.md",
+   "archive_sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "sha256": "23c4917eb5d42b042b4caecce406c8cd13c12deb484f97aba8ecefa02fb2837a",
+   "changes": []
+  },
+  {
+   "path": "skills/skin-deformation/references/correctives.md",
+   "archive_path": "skin-deformation/references/correctives.md",
+   "archive_sha256": "cc3ddfc70068ef634e62a956cdc962ffd028b03989a897360b40029f071dee50",
+   "sha256": "cc3ddfc70068ef634e62a956cdc962ffd028b03989a897360b40029f071dee50",
+   "changes": []
+  },
+  {
+   "path": "skills/skin-deformation/references/regions.md",
+   "archive_path": "skin-deformation/references/regions.md",
+   "archive_sha256": "32e1349863b75d80b5d61d4529aa653fdc7510eb7f59acb4814b271cd0f01393",
+   "sha256": "32e1349863b75d80b5d61d4529aa653fdc7510eb7f59acb4814b271cd0f01393",
+   "changes": []
+  },
+  {
+   "path": "skills/skin-deformation/references/skin-deformation-guide.md",
+   "archive_path": "skin-deformation/SKILL.md",
+   "archive_sha256": "0fcdb0ca740f1bf949d21892406ba953a0aa1f406d4ed7bec4c44f166a91c9f3",
+   "sha256": "dd336249d233a8a9d35e7a51d6bd94e8c0d63101ec85279a21ac8db78171f51f",
+   "changes": [
+    "guide-from-skill-body",
+    "provenance-header"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/references/topology.md",
+   "archive_path": "skin-deformation/references/topology.md",
+   "archive_sha256": "be358cdece2852f70a101a8efe49723b4863a2c209e1a0c5def7a1ca59beab70",
+   "sha256": "be358cdece2852f70a101a8efe49723b4863a2c209e1a0c5def7a1ca59beab70",
+   "changes": []
+  },
+  {
+   "path": "skills/skin-deformation/scripts/bake_corrective.py",
+   "archive_path": "skin-deformation/scripts/bake_corrective.py",
+   "archive_sha256": "de3ea2c98da11461aa84363d10966c11c812992a9baf5fb60faca20aa40a250e",
+   "sha256": "99be824dd71802a0d2452c68e7e2bf856799e0b58c7199229cd61448c6cddec7",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/bind_mesh.py",
+   "archive_path": "skin-deformation/scripts/bind_mesh.py",
+   "archive_sha256": "13dc81d1f30558ccd6e38cd700a645ce7686391c9728ba62ae4dd808cfd28a6d",
+   "sha256": "eb6cea19248c52a937b4beecc0feaad50aabb332f39df21ee97cccde7a5c716e",
+   "changes": [
+    "bind-at-human-size",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/bl.py",
+   "archive_path": "skin-deformation/scripts/bl.py",
+   "archive_sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "sha256": "293a3436d0f137807f6593a0b7e9c793c070a58e0be501d07df2e77ade027701",
+   "changes": []
+  },
+  {
+   "path": "skills/skin-deformation/scripts/bonemap.py",
+   "archive_path": "skin-deformation/scripts/bonemap.py",
+   "archive_sha256": "c285940748576dd5167dd1eb9dca3daa99441689cd9bb349214a0a8350a295d8",
+   "sha256": "85833aa99888cd9657f43e8b3074af220ca8079ab5b8e4e64550b2a42c09a46f",
+   "changes": [
+    "no-bytecode",
+    "runs-standalone"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/live.py",
+   "archive_path": "skin-deformation/scripts/live.py",
+   "archive_sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "sha256": "6a9c3ba97baded2c5f249888d1654e9bee88bc53bbed0b961396c7a985aaaf3b",
+   "changes": []
+  },
+  {
+   "path": "skills/skin-deformation/scripts/preview.py",
+   "archive_path": "skin-deformation/scripts/preview.py",
+   "archive_sha256": "c1fe27fd54339b79f091469631d45a3cd8ca0ce9e8890d7b796c9777240d7181",
+   "sha256": "4876867541a335d2f0cf419c2b9e088c5363b3163c768147ce16bef5ce0dc8bd",
+   "changes": [
+    "h264-encoder-choice",
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/review_sheet.py",
+   "archive_path": "skin-deformation/scripts/review_sheet.py",
+   "archive_sha256": "08d6936bb0d93c4b0d02b5f67409f609043dc94a81e82dbf607bbc5fc257ee3e",
+   "sha256": "9e792e810b6499688cda3388d1230eefca31702d51818c1594691e8393e72570",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/rom_test.py",
+   "archive_path": "skin-deformation/scripts/rom_test.py",
+   "archive_sha256": "4c93cec54f88119546fde84580358bf2c52901e48b5d876bb0a8969c9d7c3b25",
+   "sha256": "68c47ebdb7640c7c5f6e33d17901f67477e2c5ba8139d0cdf78a7e947753c6df",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/skin_audit.py",
+   "archive_path": "skin-deformation/scripts/skin_audit.py",
+   "archive_sha256": "75644da71d5bc25d627983bece9289d4e782cd10619de9482cfce693c7e33ba4",
+   "sha256": "6d5839f91c1b944eb41ead71721062e27641aff5610f796d1cf6a1b3b844f027",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/skin_fix.py",
+   "archive_path": "skin-deformation/scripts/skin_fix.py",
+   "archive_sha256": "4c5c2c1e595207d1b32ca1f90a9ed744e5cc0bc0f01df0f67c4cdf5071ce91e3",
+   "sha256": "de1033c316ae998ddb445c13cc64c33558a01070c32754107dae76ffbf16d874",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/skinlib.py",
+   "archive_path": "skin-deformation/scripts/skinlib.py",
+   "archive_sha256": "26825fb81da0ad601cfc23216a7a414569e7086da0e12f5a8504e9d7aa4ecd70",
+   "sha256": "26825fb81da0ad601cfc23216a7a414569e7086da0e12f5a8504e9d7aa4ecd70",
+   "changes": []
+  },
+  {
+   "path": "skills/skin-deformation/scripts/topology_audit.py",
+   "archive_path": "skin-deformation/scripts/topology_audit.py",
+   "archive_sha256": "38da8852a69a43153bf124ab34f22c0eb07ff5df8dd0548f94a75ed9e60d52dd",
+   "sha256": "de13c37aaf37d4b6030338b70e414f7ea48964a104139c37af05257568f56450",
+   "changes": [
+    "no-bytecode"
+   ]
+  },
+  {
+   "path": "skills/skin-deformation/scripts/twist_bones.py",
+   "archive_path": "skin-deformation/scripts/twist_bones.py",
+   "archive_sha256": "587f4d451b76bb9d78c65960364f8ac79722682af22f128a4843d7c620e0ef93",
+   "sha256": "bfb3bd3bf500aa1b7f5426769fc03e9030561fab58f4986f162b89bc24ee21fa",
+   "changes": [
+    "no-bytecode"
+   ]
+  }
+ ]
+}

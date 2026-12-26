@@ -1,5 +1,45 @@
 # Changelog
 
+## animation-rigging-skills - 2026-12-26
+
+- The managed skill catalog grows from 153 to 163 skills. Eleven skills from the
+  owner's animation and rigging pack are added: `character-rigging`,
+  `skin-deformation`, `character-animation`, `motion-retargeting`,
+  `facial-animation`, `secondary-motion`, `mechanical-rigging`,
+  `animation-styles`, `camera-and-staging`, `game-ready-characters` and
+  `character-production`. They are pack material under the pack's MIT license,
+  so they carry no third-party notice.
+- `rigging-animation-retarget` is retired into `character-rigging`,
+  `skin-deformation`, `character-animation` and `motion-retargeting`. The next
+  skill install removes the installed copy. `character-rigging` keeps its Rigify
+  generator and engine-profile check; its other bundled scripts are replaced by
+  the new skills' own.
+- Eleven existing skills name the new owners in their triggers, so prompts about
+  lip sync, hair that should swing, machines, cameras for an animated scene,
+  stepped animation and skinned-character export route to one skill each.
+  `task-skill-router` gains an animated-character playbook.
+- The pack's scripts were written on Blender 5.3 and 4.5. On the harness-pinned
+  Blender 5.1.2, 22 of 27 new in-Blender tests passed on the scripts as
+  received and 27 of 27 pass after five repairs:
+  - A twist bone inside a limb chain (DAZ-style skeletons, Rigify deform
+    chains) depended on its own child. The control rig had a dependency cycle
+    and FK/IK snaps missed by 7 to 10 degrees.
+  - Automatic weights gave one bone per vertex on a millimetre-sized figure and
+    left 8.6 % of the vertices empty on a kilometre-sized one.
+  - `bonemap.py` could not run by itself, `preview.py` needed `libx264`, and
+    `gait.py` needed finger controls.
+- The pack's scripts leave no `__pycache__` when run from an installed skill
+  directory.
+- The whole in-Blender suite scores 102 passed, 0 failed, 1 skipped of 103.
+  Nothing was run on Blender 4.5, 5.2 or 5.3 and no engine import was exercised.
+- All 192 pack files are recorded with digests and changes in
+  `skills/research/animation-rigging-pack-provenance.json`;
+  `skills/tools/check_animation_pack.py` fails on drift, on copies of a shared
+  script that differ, and on files no ledger accounts for.
+- The role skill-awareness roster lists 163 skills, so every role's
+  `roleRevisionHash` changes; durable typed records and task graphs pinned to
+  the previous revision fail closed as documented in `docs/subagents.md`.
+
 ## skip-deps-shx - 2026-12-22
 
 - `scripts/setup-pi-fork.mjs --skip-deps` works again. It required `shx`, which

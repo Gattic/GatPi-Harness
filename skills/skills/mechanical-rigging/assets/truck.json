@@ -1,0 +1,40 @@
+{
+ "name": "truck",
+ "root": "Chassis",
+ "forward": [0, -1, 0],
+ "parts": {
+  "WheelFL": {
+   "parent": "Chassis",
+   "joint": "wheel",
+   "travel": [-0.08, 0.1]
+  },
+  "WheelFR": {
+   "parent": "Chassis",
+   "joint": "wheel",
+   "travel": [-0.08, 0.1]
+  },
+  "WheelRL": {
+   "parent": "Chassis",
+   "joint": "wheel",
+   "travel": [-0.08, 0.1]
+  },
+  "WheelRR": {
+   "parent": "Chassis",
+   "joint": "wheel",
+   "travel": [-0.08, 0.1]
+  },
+  "SteeringWheel": {
+   "parent": "Chassis",
+   "joint": "turn"
+  }
+ },
+ "links": [
+  {
+   "steer": ["WheelFL", "WheelFR"],
+   "rear": ["WheelRL", "WheelRR"],
+   "max": 35,
+   "wheel": "SteeringWheel",
+   "ratio": 10
+  }
+ ]
+}

@@ -1,0 +1,25 @@
+{
+ "name": "engine",
+ "root": "Block",
+ "parts": {
+  "Crank": {
+   "parent": "Block",
+   "joint": "turn"
+  },
+  "ConRod": {
+   "parent": "Block"
+  },
+  "Piston": {
+   "parent": "Block",
+   "joint": "slider",
+   "axis": [0, 0, 1]
+  }
+ },
+ "links": [
+  {
+   "crank": ["Crank", "ConRod", "Piston"],
+   "pin": [11.0, -0.05, 0.52],
+   "wrist": [11.0, -0.05, 1.02]
+  }
+ ]
+}

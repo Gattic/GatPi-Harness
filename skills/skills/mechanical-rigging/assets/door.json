@@ -1,0 +1,16 @@
+{
+ "name": "door",
+ "root": "Frame",
+ "parts": {
+  "Door": {
+   "parent": "Frame",
+   "joint": "hinge",
+   "limits": [0, 110]
+  },
+  "Handle": {
+   "parent": "Door",
+   "joint": "hinge",
+   "limits": [-40, 0]
+  }
+ }
+}

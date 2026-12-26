@@ -1,0 +1,26 @@
+{
+ "name": "track",
+ "root": "Hull",
+ "forward": [0, -1, 0],
+ "parts": {
+  "Sprocket": {
+   "parent": "Hull",
+   "joint": "turn"
+  },
+  "Roller": {
+   "parent": "Hull",
+   "joint": "turn"
+  },
+  "Idler": {
+   "parent": "Hull",
+   "joint": "turn"
+  }
+ },
+ "links": [
+  {
+   "track": "Link",
+   "around": ["Sprocket", "Roller", "Idler"],
+   "thickness": 0.02
+  }
+ ]
+}

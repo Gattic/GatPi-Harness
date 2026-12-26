@@ -23,7 +23,7 @@
   "negative": [
     {
       "id": "N1",
-      "prompt": "I am only asking about this: Producing hand-keyframed animation without cameras. Do not do adjacent production work.",
+      "prompt": "I am only asking about this: Producing hand-keyframed animation without cameras, or moving an existing clip onto another skeleton (motion-retargeting). Do not do adjacent production work.",
       "expected_skill": "NOT multi-camera-motion-capture"
     },
     {

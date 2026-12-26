@@ -24,7 +24,7 @@ Provenance: `skills/blender-export-pipelines/references/roblox.md` of [EL4CTEO/b
 
 ## Rigging (any skinned mesh)
 - Freeze bones: scale 1, rotation 0. Root bone at 0,0,0. ≤ **4 influences per vertex**, **no weights on Root**, symmetric weights.
-- `rigging-animation-retarget` → `rig_check.py --profile roblox`.
+- `character-rigging` → `rig_check.py --profile roblox`.
 
 ## Avatar character bodies (R15)
 - 15 meshes named `<Part>_Geo`: Head, UpperTorso, LowerTorso, Left/Right UpperArm, LowerArm, Hand, UpperLeg, LowerLeg, Foot. Each is watertight and capped at the joints.

@@ -30,7 +30,7 @@ Never assume a generated or edited mesh is correct. Check it with numbers, then 
 | `ngons` | faces with >4 sides | triangulate/quadrangulate locally; n-gons are fine only on flat hard-surface faces that never deform |
 | unapplied/negative scale | object transform | `transform_apply(rotation=True, scale=True)`; negative scale flips normals on export |
 | `uv_maps: 0` / zero-area UV / overlap | missing or bad unwrap | `retopology-uv-unwrap` |
-| unweighted / >4 influences | skinning | `rigging-animation-retarget` (`rig_check.py`) |
+| unweighted / >4 influences | skinning | `skin-deformation` (`skin_audit.py`, `skin_fix.py`); engine profiles: `character-rigging` (`rig_check.py`) |
 | `ground_z` ≠ 0 | asset floats or sinks | move the origin to the bottom and set z = 0 (props) |
 | faces on empty/missing slot | material removed or index out of range | assign a material; engines show grey/magenta |
 | `feeds [...] but is sRGB` | normal/roughness/metal/AO map tagged as color | `image.colorspace_settings.is_data = True` (Non-Color) |

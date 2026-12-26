@@ -3,7 +3,7 @@ name: task-skill-router
 description: "Use when a request spans disciplines, multiple possible workflows, or a broad project. Do not use when a single unambiguous skill already covers the deliverable."
 license: MIT
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   category: "meta"
 ---
 
@@ -45,9 +45,10 @@ metadata:
 - Prefer source code reading for ordinary repository architecture questions; REA is not a default repo crawler or prerequisite for implementation.
 - Require permission escalation as a separate explicit stage before browser actions, process attach, extraction, configuration changes or any external side effect.
 - Route evidence-lineage comparison after analysis only when more than one artifact/session actually needs comparison.
-- Route UI state motion to ui-motion-direction; full video to blender-cinematic-video-pipeline; SVG explainers to interactive-isometric-explainer; mechanical constraints to mechanical-animation-kinematics.
+- Route UI state motion to ui-motion-direction; full video to blender-cinematic-video-pipeline; SVG explainers to interactive-isometric-explainer; mechanical constraints to mechanical-animation-kinematics; machines rigged as Blender assets to mechanical-rigging.
 - Use anatomy geometry audit only where actual spatial diagrams or moving assemblies exist.
 - For an end-to-end 3D asset request (game prop, character, Roblox asset, web/AR model, product turntable, mood or weather shot) order the stages with `references/3d-asset-playbooks.md`, give each stage one owning skill, and gate every geometry-changing stage with `3d-asset-quality-gate` before the next owner starts.
+- A character that must move follows the animated-character playbook in `references/3d-asset-playbooks.md`: `character-production` holds the brief, the clip list and the ship verdict, and each step has one owner among `character-rigging`, `skin-deformation`, `character-animation`, `motion-retargeting`, `facial-animation`, `secondary-motion`, `animation-styles`, `camera-and-staging` and `game-ready-characters`.
 
 ## Deliverables
 

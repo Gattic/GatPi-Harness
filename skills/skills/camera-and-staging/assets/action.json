@@ -1,0 +1,6 @@
+[
+ {"name": "1_place", "frames": [1, 60], "subject": "Hero", "size": "extreme long", "angle": 140, "height": "high", "move": "crane -0.8, hold 10"},
+ {"name": "2_walks", "frames": [61, 120], "subject": "Hero", "size": "full", "angle": 55, "height": "low", "move": "follow"},
+ {"name": "3_stops", "frames": [121, 150], "subject": "Hero", "size": "medium", "angle": 20, "move": "follow, handheld 0.3"},
+ {"name": "4_sees", "frames": [151, 186], "subject": "Hero", "size": "close up", "angle": 10, "move": "push 0.12", "fstop": 2.8}
+]

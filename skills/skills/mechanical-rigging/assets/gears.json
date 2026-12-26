@@ -1,0 +1,31 @@
+{
+ "name": "gears",
+ "root": "Plate",
+ "parts": {
+  "GearSmall": {
+   "parent": "Plate",
+   "joint": "turn"
+  },
+  "GearBig": {
+   "parent": "Plate",
+   "joint": "turn"
+  },
+  "PulleyA": {
+   "parent": "GearBig",
+   "joint": "fixed"
+  },
+  "PulleyB": {
+   "parent": "Plate",
+   "joint": "turn"
+  }
+ },
+ "links": [
+  {
+   "gears": ["GearSmall", "GearBig"]
+  },
+  {
+   "belt": ["GearBig", "PulleyB"],
+   "radii": [0.12, 0.06]
+  }
+ ]
+}

@@ -1,6 +1,6 @@
 # Skill evaluation protocol — v1.0
 
-The packaged `evals/<skill>.json` files are **test designs**, not successful agent-test runs. Each of the 153 suites defines three positive routing prompts, two negative prompts and two adversarial/constraint prompts (1071 cases). 70 suites — the 41 skills revised or added in 2.0, the ten 3.0 motion additions, and the five revised and fourteen new skills of the 2026-11-23 Blender integration — add two `domain` edge/negative cases each (140), for 1211 designed cases total. Do not conflate these specifications with measured activation or end-to-end quality.
+The packaged `evals/<skill>.json` files are **test designs**, not successful agent-test runs. Each of the 163 suites defines three positive routing prompts, two negative prompts and two adversarial/constraint prompts (1141 cases). 80 suites — the 41 skills revised or added in 2.0, the ten 3.0 motion additions, the five revised and fourteen new skills of the 2026-11-23 Blender integration less the one retired since, and the eleven animation and rigging skills of 2026-12-26 — add two `domain` edge/negative cases each (160), for 1301 designed cases total. Do not conflate these specifications with measured activation or end-to-end quality.
 
 ## Static phase (implemented)
 

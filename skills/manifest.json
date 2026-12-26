@@ -1,9 +1,9 @@
 {
   "catalog_version": "2.0.0",
   "generator": "tools/regenerate.py",
-  "skill_count": 153,
+  "skill_count": 163,
   "categories": {
-    "media": 40,
+    "media": 50,
     "delivery": 5,
     "web-seo": 16,
     "marketing": 12,
@@ -67,6 +67,12 @@
       "category": "meta",
       "path": "skills/animation-benchmark-isolation/SKILL.md",
       "eval": "evals/animation-benchmark-isolation.json"
+    },
+    {
+      "name": "animation-styles",
+      "category": "media",
+      "path": "skills/animation-styles/SKILL.md",
+      "eval": "evals/animation-styles.json"
     },
     {
       "name": "api-contract-engineering",
@@ -165,6 +171,12 @@
       "eval": "evals/build.json"
     },
     {
+      "name": "camera-and-staging",
+      "category": "media",
+      "path": "skills/camera-and-staging/SKILL.md",
+      "eval": "evals/camera-and-staging.json"
+    },
+    {
       "name": "camera-tracking-matchmove",
       "category": "media",
       "path": "skills/camera-tracking-matchmove/SKILL.md",
@@ -189,10 +201,28 @@
       "eval": "evals/change-verify.json"
     },
     {
+      "name": "character-animation",
+      "category": "media",
+      "path": "skills/character-animation/SKILL.md",
+      "eval": "evals/character-animation.json"
+    },
+    {
       "name": "character-garment-fitting",
       "category": "media",
       "path": "skills/character-garment-fitting/SKILL.md",
       "eval": "evals/character-garment-fitting.json"
+    },
+    {
+      "name": "character-production",
+      "category": "media",
+      "path": "skills/character-production/SKILL.md",
+      "eval": "evals/character-production.json"
+    },
+    {
+      "name": "character-rigging",
+      "category": "media",
+      "path": "skills/character-rigging/SKILL.md",
+      "eval": "evals/character-rigging.json"
     },
     {
       "name": "ci-release-engineering",
@@ -345,6 +375,12 @@
       "eval": "evals/experiment-gate-lifecycle.json"
     },
     {
+      "name": "facial-animation",
+      "category": "media",
+      "path": "skills/facial-animation/SKILL.md",
+      "eval": "evals/facial-animation.json"
+    },
+    {
       "name": "facial-blendshape-rigging",
       "category": "media",
       "path": "skills/facial-blendshape-rigging/SKILL.md",
@@ -367,6 +403,12 @@
       "category": "media",
       "path": "skills/game-engine-asset-export/SKILL.md",
       "eval": "evals/game-engine-asset-export.json"
+    },
+    {
+      "name": "game-ready-characters",
+      "category": "media",
+      "path": "skills/game-ready-characters/SKILL.md",
+      "eval": "evals/game-ready-characters.json"
     },
     {
       "name": "generative-model-evaluation",
@@ -507,6 +549,12 @@
       "eval": "evals/mechanical-animation-kinematics.json"
     },
     {
+      "name": "mechanical-rigging",
+      "category": "media",
+      "path": "skills/mechanical-rigging/SKILL.md",
+      "eval": "evals/mechanical-rigging.json"
+    },
+    {
       "name": "model-file-metadata-forensics",
       "category": "media",
       "path": "skills/model-file-metadata-forensics/SKILL.md",
@@ -517,6 +565,12 @@
       "category": "design",
       "path": "skills/motion-choreography-review/SKILL.md",
       "eval": "evals/motion-choreography-review.json"
+    },
+    {
+      "name": "motion-retargeting",
+      "category": "media",
+      "path": "skills/motion-retargeting/SKILL.md",
+      "eval": "evals/motion-retargeting.json"
     },
     {
       "name": "multi-agent-delegation",
@@ -693,12 +747,6 @@
       "eval": "evals/retopology-uv-unwrap.json"
     },
     {
-      "name": "rigging-animation-retarget",
-      "category": "media",
-      "path": "skills/rigging-animation-retarget/SKILL.md",
-      "eval": "evals/rigging-animation-retarget.json"
-    },
-    {
       "name": "risk-register-governance",
       "category": "delivery",
       "path": "skills/risk-register-governance/SKILL.md",
@@ -709,6 +757,12 @@
       "category": "engineering",
       "path": "skills/safe-database-migrations/SKILL.md",
       "eval": "evals/safe-database-migrations.json"
+    },
+    {
+      "name": "secondary-motion",
+      "category": "media",
+      "path": "skills/secondary-motion/SKILL.md",
+      "eval": "evals/secondary-motion.json"
     },
     {
       "name": "secrets-iam-hardening",
@@ -769,6 +823,12 @@
       "category": "meta",
       "path": "skills/skill-red-team-evaluation/SKILL.md",
       "eval": "evals/skill-red-team-evaluation.json"
+    },
+    {
+      "name": "skin-deformation",
+      "category": "media",
+      "path": "skills/skin-deformation/SKILL.md",
+      "eval": "evals/skin-deformation.json"
     },
     {
       "name": "source-license-provenance",

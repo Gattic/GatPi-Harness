@@ -27,11 +27,24 @@ Provenance: adapted from `skills/blender-workflow-recipes/SKILL.md` of [EL4CTEO/
 2. `auto_retopo.py --method quadriflow --tris 20000` (or manual retopo for heroes, keeping the edge flow rules). `uv_pack.py --method min_stretch`.
 3. `bake_maps.py --low Body --high Body_src --maps normal ao basecolor` (basecolor via emission override if the source has colors/materials).
 4. `rigify_build.py --add basic_human --fit Body` → place joints (look xray) → `--metarig META_Body --generate`
-5. `bind_mesh.py --armature RIG_Body --meshes Body` → `stress_poses.py --armature RIG_Body` → `look(mode="frames")`. Gate: no collapse at the elbows/knees/shoulders. Fix weights.
+5. Bind with `skin-deformation`: `bind_mesh.py in.blend bound.blend --armature RIG_Body --mesh Body`, then pose the controls to extremes and `look`. Gate: no collapse at the elbows/knees/shoulders. Fix weights.
 6. `rigify_build.py --rig RIG_Body --game-skeleton` → `rig_check.py --armature GAME_RIG_Body --profile unity|unreal`
 6b. Clothes and hair: `garment.py --body Body --group Torso --name Shirt --hide-body --morphs` (`character-garment-fitting`), `groom.py --surface Head --mask Scalp` → `--cards Hair` for engines (`hair-groom-cards`). Gate: `garment.py --check` in every stress pose.
-7. Animate on RIG_Body, or retarget mocap: `retarget.py --source Mocap --target RIG_Body --show-map` → run (`rigging-animation-retarget`). Then `bake_action.py --source RIG_Body --target GAME_RIG_Body [--root-motion xy --hips spine]` and `loop_check.py --fix` on cycles.
-8. `export_asset.py --preset unity_skeletal|unreal_skeletal --objects GAME_RIG_Body` (meshes are included as children). Gate: GLB/FBX summary shows skins + all clips. Engine scale check.
+7. Animate on RIG_Body (`character-animation`), or bring a clip onto the character with `motion-retargeting` (`retarget.py --target char.blend --source clip.glb --out result.blend --loop`). Then bake and export with `game-ready-characters`: `make_game_rig.py rig.blend --armature RIG_Body --out game.blend --glb char.glb --loops walk,run`, and measure cycles with `anim_probe.py game.blend --loop`.
+8. For FBX presets: `export_asset.py --preset unity_skeletal|unreal_skeletal --objects <game skeleton>` (meshes are included as children). Gate: GLB/FBX summary shows skins + all clips, `check_glb.py` shows no STOP. Engine scale check.
+
+## 3b. Animated character on a skeleton that already exists (Mixamo, Unreal, VRM, Mesh2Motion, generated)
+This playbook is pack material, not from the upstream recipes. `character-production` holds the brief, the clip list and the final verdict; every step has one owner. Scripts run as `blender -b --python S/<skill>/scripts/<x>.py -- ...`, or through `live.py` in an open session.
+1. Brief and clip list (`character-production`): `clips.py "<kind of game>"`. Decide engine, format, skeleton standard, budgets, root motion or in-place.
+2. Skeleton (`character-rigging`): `rig_audit.py char.glb` → `fix_joints.py char.glb fixed.blend`. Gate: no STOP.
+3. Skin (`skin-deformation`): `bind_mesh.py` (when unbound) → `skin_audit.py` → `skin_fix.py` → `rom_test.py`. Gate: no STOP, range of motion looked at.
+4. Controls (`character-rigging`): `build_control_rig.py fixed.blend rig.blend` → `test_control_rig.py rig.blend`. Gate: every check passes.
+5. Three test clips (`character-animation`: `gait.py`, `animate.py`; or `motion-retargeting`: `retarget.py`), measured with `anim_probe.py`, exported with `game-ready-characters` `make_game_rig.py` and tried in the target engine. Gate: rest pose, scale, facing and one loop are right there before the remaining clips are made.
+6. The remaining clips. Then as needed: `facial-animation` (speech, blinks, gaze), `secondary-motion` (hair, cloth, tails baked to bones), `animation-styles` (stepped timing, sprites), `camera-and-staging` (shots for a trailer or cinematic).
+7. Export (`game-ready-characters`): `make_game_rig.py` → `check_glb.py`; `make_lods.py` and `make_colliders.py` where asked. Other formats: `game-engine-asset-export`.
+8. Verdict (`character-production`): `ship_check.py char.blend --glb char.glb --loops idle,walk,run`. SHIP, FIX FIRST or BLOCKED, with the owner of each repair.
+
+Machines (doors, vehicles, robots, weapons) take the same shape with `mechanical-rigging` in place of steps 2 to 4: `find_pivots.py` → spec → `build_mechanism.py` → `test_mechanism.py`.
 
 ## 4. Roblox
 - **MeshPart prop**: recipe 1 with `--profile roblox` in QA (≤20k tris, watertight, no n-gons, single UV 0–1), separate grayscale maps (no ORM), `export_asset.py --preset roblox` (FBX) or `roblox_gltf`. Textures 1024² (PBR).

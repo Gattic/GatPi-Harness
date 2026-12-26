@@ -2,7 +2,7 @@
 
 Provenance: adapted from `skills/blender-facial-shapekeys/SKILL.md` of [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills) at commit `1a1cc6c` (MIT, Copyright (c) 2026 EL4CTEO; notice in `../THIRD_PARTY_NOTICES.md`). Skill names and links were remapped to this pack; `scripts/` and `assets/` paths are relative to this skill's directory. Upstream targets Blender 5.2 LTS+ and verified its scripts on 5.3: read `procedural-3d-blender/references/version-compatibility.md` before relying on a 5.2+ API on an older build.
 
-The execution model is in `procedural-3d-blender`. The body rig is in `rigging-animation-retarget`.
+The execution model is in `procedural-3d-blender`. The body rig is in `character-rigging`. Speech, blinks and gaze on the finished shapes are in `facial-animation`.
 
 ## Choose the approach
 | Approach | Use | Notes |
