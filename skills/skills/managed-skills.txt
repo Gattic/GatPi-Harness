@@ -7,6 +7,7 @@ ai-prompt-injection-defense
 analytics-conversion-instrumentation
 android-apk-code-audit
 animation-benchmark-isolation
+animation-styles
 api-contract-engineering
 application-fuzz-testing
 application-privacy-runtime-audit
@@ -23,11 +24,15 @@ brand-safety-compliance
 browser-qa-cross-device
 browser-scenario-evidence
 build
+camera-and-staging
 camera-tracking-matchmove
 campaign-strategy
 captured-web-script-recovery
 change-verify
+character-animation
 character-garment-fitting
+character-production
+character-rigging
 ci-release-engineering
 closed-app-feature-reimplementation
 cloud-infrastructure-security
@@ -53,10 +58,12 @@ environment-terrain-scatter
 evidence-led-research
 experiment-design-analysis
 experiment-gate-lifecycle
+facial-animation
 facial-blendshape-rigging
 firmware-region-forensics
 frontend-state-architecture
 game-engine-asset-export
+game-ready-characters
 generative-model-evaluation
 git-checkpoint
 go-to-market-launch
@@ -80,8 +87,10 @@ long-run
 lottie-animation-delivery
 market-segmentation
 mechanical-animation-kinematics
+mechanical-rigging
 model-file-metadata-forensics
 motion-choreography-review
+motion-retargeting
 multi-agent-delegation
 multi-camera-motion-capture
 multilingual-dubbing-localization
@@ -111,9 +120,9 @@ recorded-crash-evidence-analysis
 requirements-to-roadmap
 responsive-design-system
 retopology-uv-unwrap
-rigging-animation-retarget
 risk-register-governance
 safe-database-migrations
+secondary-motion
 secrets-iam-hardening
 secure-code-review
 secure-llm-rag-engineering
@@ -124,6 +133,7 @@ seo-technical-audit
 shipped-artifact-provenance
 skill-factory
 skill-red-team-evaluation
+skin-deformation
 source-license-provenance
 speech-transcription-diarization
 structured-data-schema

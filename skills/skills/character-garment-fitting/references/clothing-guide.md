@@ -2,7 +2,7 @@
 
 Provenance: adapted from `skills/blender-clothing/SKILL.md` of [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills) at commit `1a1cc6c` (MIT, Copyright (c) 2026 EL4CTEO; notice in `../THIRD_PARTY_NOTICES.md`). Skill names and links were remapped to this pack; `scripts/` and `assets/` paths are relative to this skill's directory. Upstream targets Blender 5.2 LTS+ and verified its scripts on 5.3: read `procedural-3d-blender/references/version-compatibility.md` before relying on a 5.2+ API on an older build.
 
-The execution model is in `procedural-3d-blender`. The rig and weights are in `rigging-animation-retarget`, classic cloth settings in `physics-simulation-baking`, and Roblox layered clothing cages in `game-engine-asset-export` (`references/roblox.md`).
+The execution model is in `procedural-3d-blender`. The rig is in `character-rigging`, weights in `skin-deformation`, classic cloth settings in `physics-simulation-baking`, and Roblox layered clothing cages in `game-engine-asset-export` (`references/roblox.md`).
 
 ## One call each
 ```
@@ -17,7 +17,7 @@ scripts/garment.py -- --check Shirt --body Body          # pose the rig first: c
 2. **Game mesh**: retopo the high/sim result to clean, even quads with loops at the joints (elbows, knees, shoulders get 3 loops), then UV it. Bake folds into normal maps (`texture-map-baking`) so the low mesh stays light.
 3. **Skin**: copy weights from the body (same bones, same influences), clean them (limit 4, normalize, drop < 0.001), then blend toward smoother weights only on loose parts (skirts, coats) and add extra bones for those.
 4. **Hide what's covered**: delete body faces under the garment (save tris, stop poke-through) or mask them per outfit. Keep one ring of skin under cuffs and collars.
-5. **Verify in motion**: stress poses (`rigging-animation-retarget` `stress_poses.py`), then `--check` in each. Fix by easing (offset), smoothing the body there, weight tweaks, or hiding.
+5. **Verify in motion**: stress poses (`skin-deformation` `rom_test.py --save rom.blend` keys them as frames), then `--check` in each. Fix by easing (offset), smoothing the body there, weight tweaks, or hiding.
 
 ## garment.py
 - Region: `--group` (body vertex group, weight > 0.5) or a world `--zmin/--zmax` band. The faces are copied in world space and pushed out along the vertex normals by `--offset` (ease: 5–10 mm fitted cotton, 10–20 mm jackets, 15–30 mm armor). Then `Solidify` adds `--thickness` (2–4 mm fabric, 5–10 mm leather/armor), growing outward. UVs carry over from the body.

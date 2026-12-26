@@ -1,0 +1,47 @@
+{
+ "name": "digger",
+ "root": "Base",
+ "parts": {
+  "Boom": {
+   "parent": "Base",
+   "joint": "hinge",
+   "at": [6.2, 0, 0.7],
+   "axis": [0, -1, 0],
+   "limits": [-25, 35]
+  },
+  "Stick": {
+   "parent": "Boom",
+   "joint": "hinge",
+   "at": [7.6, 0, 2.0],
+   "axis": [0, -1, 0],
+   "limits": [-60, 40]
+  },
+  "Bucket": {
+   "parent": "Stick",
+   "joint": "hinge",
+   "at": [8.7, 0, 1.4],
+   "axis": [0, -1, 0],
+   "limits": [-80, 45]
+  },
+  "BoomCylinder": {
+   "parent": "Base"
+  },
+  "BoomRod": {
+   "parent": "Boom"
+  }
+ },
+ "links": [
+  {
+   "piston": ["BoomCylinder", "BoomRod"],
+   "at": [
+    [6.35, 0.16, 0.45],
+    [6.95, 0.16, 1.2]
+   ]
+  },
+  {
+   "arm": ["Boom", "Stick"],
+   "tip": [8.7, 0, 1.4],
+   "name": "reach"
+  }
+ ]
+}

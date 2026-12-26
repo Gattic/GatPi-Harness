@@ -11,7 +11,12 @@ This skill owns running Blender, the bpy API rules, scene hygiene, Geometry Node
 | Retopology, UV unwrap, texel density | `retopology-uv-unwrap` |
 | PBR materials, color spaces, texture sets; wear, grime, decals, trim sheets, texture painting | `pbr-material-lookdev` |
 | Baking high→low maps (normal, AO, curvature, ...) and procedural-to-texture bakes | `texture-map-baking` |
-| Body rigging, Rigify, weight painting; keyframes, actions, NLA, mocap retarget, loops, root motion | `rigging-animation-retarget` |
+| Body rigging, Rigify, controls | `character-rigging` |
+| Binding, weight painting, correctives | `skin-deformation` |
+| Keyframes, actions, walks, acting, loops | `character-animation` |
+| Mocap and library clips onto another skeleton, root motion | `motion-retargeting` |
+| Deform-only game skeleton, baked clips, character LODs and colliders | `game-ready-characters` |
+| Lip sync, blinks and gaze; hair, cloth and tails as bones; machines; cameras and cuts; stepped timing and sprites | `facial-animation`; `secondary-motion`; `mechanical-rigging`; `camera-and-staging`; `animation-styles` |
 | Face rig, shape keys, ARKit, visemes | `facial-blendshape-rigging` |
 | Garments, layered clothing, body poke-through | `character-garment-fitting` |
 | Hair, fur, grooming, hair cards | `hair-groom-cards` |

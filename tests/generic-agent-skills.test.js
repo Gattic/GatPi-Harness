@@ -25,9 +25,11 @@ const discovered = fs.readdirSync(source, { withFileTypes: true })
   .map((entry) => entry.name).sort();
 const managed = fs.readFileSync(path.join(source, "managed-skills.txt"), "utf8").trim().split(/\r?\n/);
 
-// The 131 supplied pack skills, eight legacy skills restored and adapted to the
-// pack standard because no supplied skill covers their workflows, and fourteen
-// 3D skills added with the EL4CTEO/blender-skills integration.
+// The supplied pack skills (131, less `rigging-animation-retarget`, which was retired
+// into four of the animation skills), eight legacy skills restored and adapted to the
+// pack standard because no supplied skill covers their workflows, fourteen 3D skills
+// added with the EL4CTEO/blender-skills integration, and the eleven skills of the
+// owner's animation and rigging pack.
 const restored = {
   handoff: "handoff-contract.md",
   "git-checkpoint": "checkpoint-contract.md",
@@ -44,9 +46,17 @@ const blenderAdditions = [
   "stylized-npr-rendering", "environment-terrain-scatter", "atmosphere-weather-lighting",
   "physics-simulation-baking", "blender-extension-development", "camera-tracking-matchmove",
 ];
-assert.equal(expected.length, 131 + Object.keys(restored).length + blenderAdditions.length,
-  "catalog holds the 131-skill pack, the restored legacy skills and the Blender additions");
-for (const name of [...Object.keys(restored), ...blenderAdditions]) assert.ok(expected.includes(name), `local skill must be in the catalog: ${name}`);
+const animationPack = [
+  "character-rigging", "skin-deformation", "character-animation", "motion-retargeting", "facial-animation",
+  "secondary-motion", "mechanical-rigging", "animation-styles", "camera-and-staging", "game-ready-characters",
+  "character-production",
+];
+const retired = ["rigging-animation-retarget"];
+const suppliedCount = 131 - retired.length;
+assert.equal(expected.length, suppliedCount + Object.keys(restored).length + blenderAdditions.length + animationPack.length,
+  "catalog holds the supplied pack less the retired skill, the restored legacy skills, the Blender additions and the animation pack");
+for (const name of [...Object.keys(restored), ...blenderAdditions, ...animationPack]) assert.ok(expected.includes(name), `local skill must be in the catalog: ${name}`);
+for (const name of retired) assert.ok(!expected.includes(name), `retired skill must leave the catalog: ${name}`);
 assert.equal(new Set(expected).size, expected.length, "catalog names must be unique");
 assert.deepEqual(discovered, expected, "no missing bundle skills or retained legacy skills");
 assert.deepEqual(managed, expected, "installer manifest must exactly match the sorted catalog");
@@ -176,6 +186,23 @@ for (const required of ["Measured 5.1.2", "NOT TESTED", "set_gn_input()", "omitt
 }
 runPython(["tools/check_blender_bundle.py"], options);
 
+// The animation and rigging pack is the owner's own MIT material: no third-party notice, but every
+// file is pinned to the archive it came from, and each skill keeps the credits for what it studied.
+const animationLedger = JSON.parse(fs.readFileSync(path.join(pack, "research", "animation-rigging-pack-provenance.json"), "utf8"));
+const animationSkills = [...new Set(animationLedger.files.map((file) => file.path.split("/")[1]))].sort();
+assert.deepEqual(animationSkills, [...animationPack].sort(), "the animation ledger must cover exactly the animation pack");
+for (const name of animationPack) {
+  const entry = catalog.find((item) => item.name === name);
+  assert.equal(entry.refs[0], `references/${name}-guide.md`, `${name} must open with its guide`);
+  assert.ok(entry.refs.includes("SOURCES.md"), `${name} must list its credits`);
+  assert.ok(fs.readFileSync(path.join(source, name, "SOURCES.md"), "utf8").includes("No code and no text was copied"), `${name} must keep its credits`);
+  assert.ok(fs.existsSync(path.join(source, name, "scripts", "live.py")), `${name} must carry the open-session helper`);
+}
+for (const required of ["Animation and rigging pack", "twist bone", "NOT TESTED"]) {
+  assert.ok(compatibility.includes(required), `version compatibility record must keep: ${required}`);
+}
+runPython(["tools/check_animation_pack.py"], options);
+
 const migration = fs.readFileSync(path.join(root, "docs", "skill-bundle-migration.md"), "utf8");
 for (const required of ["legacy-skills.tar.gz", "manifest.json", "Coverage decisions", "NOT TESTED"]) {
   assert.ok(migration.includes(required), `migration record must include ${required}`);
@@ -184,4 +211,4 @@ const report = fs.readFileSync(path.join(root, "docs", "session-derived-skills.m
 assert.ok(report.includes("Historical report:"), "legacy study must not advertise retired skills");
 assert.ok(report.includes("No prompts, assistant responses, reasoning, raw commands, tool output, credentials, or transcript excerpts"));
 assert.ok(report.includes("## Limitations"));
-console.log(`generic agent skills tests passed (131 pack skills + ${Object.keys(restored).length} restored + ${blenderAdditions.length} Blender additions; static/offline validation only)`);
+console.log(`generic agent skills tests passed (${suppliedCount} pack skills + ${Object.keys(restored).length} restored + ${blenderAdditions.length} Blender additions + ${animationPack.length} animation pack; static/offline validation only)`);

@@ -1,0 +1,529 @@
+{
+ "fps": 24,
+ "switch": {
+  "ik_arm.L": 0,
+  "ik_arm.R": 0,
+  "ik_leg.L": 1,
+  "ik_leg.R": 1,
+  "head_free": 0
+ },
+ "lag": {
+  "forearm.fk.L": 1,
+  "forearm.fk.R": 1,
+  "hand.fk.L": 2,
+  "hand.fk.R": 2
+ },
+ "keys": [
+  {
+   "frame": 1,
+   "name": "stand",
+   "ease": "smooth",
+   "pose": {
+    "torso": {
+     "loc": [
+      0,
+      0,
+      -1.5
+     ],
+     "lean": 0,
+     "turn": 4
+    },
+    "chest": {
+     "lean": 2
+    },
+    "head": {
+     "nod": 0
+    },
+    "foot.ik.L": {
+     "loc": [
+      1,
+      2,
+      0
+     ],
+     "turn": 8
+    },
+    "foot.ik.R": {
+     "loc": [
+      1,
+      -2,
+      0
+     ],
+     "turn": 12
+    },
+    "foot.roll.L": {
+     "heel": 0
+    },
+    "foot.roll.R": {
+     "heel": 0
+    },
+    "upper_arm.fk.L": {
+     "aim": [
+      0.18,
+      0.05,
+      -1
+     ],
+     "fold": [
+      0,
+      1,
+      0
+     ]
+    },
+    "forearm.fk.L": {
+     "bend": 18
+    },
+    "upper_arm.fk.R": {
+     "aim": [
+      0.2,
+      0.0,
+      -1
+     ],
+     "fold": [
+      0,
+      1,
+      0
+     ]
+    },
+    "forearm.fk.R": {
+     "bend": 24
+    },
+    "fist.L": 22,
+    "fist.R": 28
+   }
+  },
+  {
+   "frame": 12,
+   "name": "crouch",
+   "ease": {
+    "": "smooth",
+    "torso": "fall",
+    "foot.roll": "accelerate"
+   },
+   "at": {
+    "head": -2,
+    "upper_arm.fk": -1
+   },
+   "pose": {
+    "torso": {
+     "loc": [
+      0,
+      -5,
+      -21
+     ],
+     "lean": 34
+    },
+    "chest": {
+     "lean": 14
+    },
+    "head": {
+     "nod": -26
+    },
+    "upper_arm.fk.L": {
+     "aim": [
+      0.3,
+      -0.75,
+      -0.75
+     ],
+     "fold": [
+      0,
+      0.6,
+      -0.6
+     ]
+    },
+    "forearm.fk.L": {
+     "bend": 24
+    },
+    "upper_arm.fk.R": {
+     "aim": [
+      0.32,
+      -0.7,
+      -0.75
+     ],
+     "fold": [
+      0,
+      0.6,
+      -0.6
+     ]
+    },
+    "forearm.fk.R": {
+     "bend": 30
+    }
+   }
+  },
+  {
+   "frame": 20,
+   "name": "leave",
+   "ease": {
+    "": "smooth",
+    "torso": "rise",
+    "foot.ik": "rise"
+   },
+   "at": {
+    "upper_arm.fk.L": 1,
+    "upper_arm.fk.R": 2
+   },
+   "pose": {
+    "torso": {
+     "loc": [
+      0,
+      3,
+      5.5
+     ],
+     "lean": 4
+    },
+    "chest": {
+     "lean": -4
+    },
+    "head": {
+     "nod": -8
+    },
+    "foot.roll.L": {
+     "heel": 52
+    },
+    "foot.roll.R": {
+     "heel": 52
+    },
+    "upper_arm.fk.L": {
+     "aim": [
+      0.35,
+      0.8,
+      0.45
+     ],
+     "fold": [
+      0,
+      0.2,
+      1
+     ]
+    },
+    "forearm.fk.L": {
+     "bend": 40
+    },
+    "upper_arm.fk.R": {
+     "aim": [
+      0.4,
+      0.75,
+      0.4
+     ],
+     "fold": [
+      0,
+      0.2,
+      1
+     ]
+    },
+    "forearm.fk.R": {
+     "bend": 46
+    }
+   }
+  },
+  {
+   "frame": 26,
+   "name": "top",
+   "ease": {
+    "": "smooth",
+    "torso": "fall",
+    "foot.ik": "fall"
+   },
+   "pose": {
+    "torso": {
+     "loc": [
+      0,
+      7,
+      24.5
+     ],
+     "lean": 10
+    },
+    "chest": {
+     "lean": 4
+    },
+    "head": {
+     "nod": 2
+    },
+    "foot.ik.L": {
+     "loc": [
+      1,
+      9,
+      22
+     ],
+     "turn": 8
+    },
+    "foot.ik.R": {
+     "loc": [
+      1,
+      2,
+      20
+     ],
+     "turn": 12
+    },
+    "foot.roll.L": {
+     "heel": 30
+    },
+    "foot.roll.R": {
+     "heel": 38
+    },
+    "upper_arm.fk.L": {
+     "aim": [
+      0.6,
+      0.7,
+      0.1
+     ],
+     "fold": [
+      0,
+      0.3,
+      1
+     ]
+    },
+    "forearm.fk.L": {
+     "bend": 30
+    },
+    "upper_arm.fk.R": {
+     "aim": [
+      0.65,
+      0.6,
+      0.05
+     ],
+     "fold": [
+      0,
+      0.3,
+      1
+     ]
+    },
+    "forearm.fk.R": {
+     "bend": 36
+    }
+   }
+  },
+  {
+   "frame": 32,
+   "name": "touch",
+   "ease": {
+    "": "decelerate",
+    "torso": "rise",
+    "foot.ik": "hold",
+    "foot.roll": "linear"
+   },
+   "pose": {
+    "torso": {
+     "loc": [
+      0,
+      11,
+      3.5
+     ],
+     "lean": 10
+    },
+    "chest": {
+     "lean": 2
+    },
+    "head": {
+     "nod": 6
+    },
+    "foot.ik.L": {
+     "loc": [
+      1,
+      15,
+      0
+     ],
+     "turn": 8
+    },
+    "foot.ik.R": {
+     "loc": [
+      1,
+      11,
+      0
+     ],
+     "turn": 12
+    },
+    "foot.roll.L": {
+     "heel": 28
+    },
+    "foot.roll.R": {
+     "heel": 28
+    },
+    "upper_arm.fk.L": {
+     "aim": [
+      0.6,
+      0.45,
+      -0.5
+     ],
+     "fold": [
+      0,
+      1,
+      0.3
+     ]
+    },
+    "forearm.fk.L": {
+     "bend": 32
+    },
+    "upper_arm.fk.R": {
+     "aim": [
+      0.65,
+      0.35,
+      -0.5
+     ],
+     "fold": [
+      0,
+      1,
+      0.3
+     ]
+    },
+    "forearm.fk.R": {
+     "bend": 38
+    }
+   }
+  },
+  {
+   "frame": 34,
+   "name": "flat",
+   "only": [
+    "foot.roll.L",
+    "foot.roll.R"
+   ],
+   "pose": {
+    "foot.roll.L": {
+     "heel": 0
+    },
+    "foot.roll.R": {
+     "heel": 0
+    }
+   }
+  },
+  {
+   "frame": 39,
+   "name": "absorb",
+   "ease": "smooth",
+   "at": {
+    "head": 2,
+    "chest": 1,
+    "upper_arm.fk.L": 2,
+    "upper_arm.fk.R": 1
+   },
+   "pose": {
+    "torso": {
+     "loc": [
+      0,
+      10,
+      -17
+     ],
+     "lean": 30
+    },
+    "chest": {
+     "lean": 14
+    },
+    "head": {
+     "nod": -14
+    },
+    "upper_arm.fk.L": {
+     "aim": [
+      0.5,
+      0.15,
+      -0.9
+     ],
+     "fold": [
+      0,
+      1,
+      0
+     ]
+    },
+    "forearm.fk.L": {
+     "bend": 42
+    },
+    "upper_arm.fk.R": {
+     "aim": [
+      0.55,
+      0.05,
+      -0.9
+     ],
+     "fold": [
+      0,
+      1,
+      0
+     ]
+    },
+    "forearm.fk.R": {
+     "bend": 48
+    }
+   }
+  },
+  {
+   "frame": 51,
+   "name": "rise",
+   "ease": "smooth",
+   "pose": {
+    "torso": {
+     "loc": [
+      0,
+      12.5,
+      -0.8
+     ],
+     "lean": -1
+    },
+    "chest": {
+     "lean": 0
+    },
+    "head": {
+     "nod": 2
+    },
+    "upper_arm.fk.L": {
+     "aim": [
+      0.2,
+      0.1,
+      -1
+     ],
+     "fold": [
+      0,
+      1,
+      0
+     ]
+    },
+    "forearm.fk.L": {
+     "bend": 20
+    },
+    "upper_arm.fk.R": {
+     "aim": [
+      0.24,
+      -0.06,
+      -1
+     ],
+     "fold": [
+      0,
+      1,
+      0
+     ]
+    },
+    "forearm.fk.R": {
+     "bend": 26
+    }
+   }
+  },
+  {
+   "frame": 62,
+   "name": "stand_again",
+   "like": "stand",
+   "pose": {
+    "torso": {
+     "loc": [
+      0,
+      12.5,
+      -1.5
+     ],
+     "lean": 0,
+     "turn": 4
+    },
+    "foot.ik.L": {
+     "loc": [
+      1,
+      15,
+      0
+     ],
+     "turn": 8
+    },
+    "foot.ik.R": {
+     "loc": [
+      1,
+      11,
+      0
+     ],
+     "turn": 12
+    }
+   }
+  }
+ ]
+}

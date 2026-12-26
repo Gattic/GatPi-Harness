@@ -1221,3 +1221,142 @@ upstream suite was run directly several times. Those runs wrote
 `~/.config/blender/5.1/config` directory. The wrapper now redirects `TMPDIR`
 and `BLENDER_USER_RESOURCES` to a scratch directory, which was confirmed to
 contain both effects.
+
+## Animation and rigging integration (2026-12-26)
+
+This section records a local change on top of the Blender integration. The
+sections above describe the tree as it was on their dates and are not rewritten.
+
+Work happened on `skills/animation-rigging-pack` in
+`~/GatPi-Harness/.worktrees/animation-rigging-skills`, branched from `main` at
+`be425a4`. No provider request, global-settings edit, merge or push was made.
+
+### Source and rights
+
+- Source: the archive `animation-rigging-skills.zip`, SHA-256
+  `f7e72dee165362880217ba09017269190aa30457af58e1aaa31fe8e848830a34`, 192 files
+  in eleven skill directories. Its author is the owner of this repository, who
+  contributed it under the pack's MIT license. It is not third-party material
+  and no skill carries a third-party notice for it.
+- Each skill keeps the author's `SOURCES.md`, which credits the repositories the
+  author studied and states that no code and no text was copied from them.
+- All 110 scripts were searched for network access, dynamic execution, process
+  spawning, deletion and preference changes before any was run; findings are in
+  `skills/research/animation-rigging-pack-review.md`.
+- `skills/research/animation-rigging-pack-provenance.json` lists every file with
+  its archive path, archive SHA-256, current SHA-256 and change tags. 102 are
+  byte-identical to the archive. The 90 others are the eleven guides (a title
+  and a provenance line replace the frontmatter) and 79 script copies, which
+  disable bytecode writing; 27 of those also carry the repairs below.
+
+### Coverage decisions
+
+| Pack skill | Change | Boundary |
+|---|---|---|
+| `character-rigging`, `skin-deformation`, `character-animation`, `motion-retargeting` | added 1.0.0 | Together they replace `rigging-animation-retarget` |
+| `facial-animation` | added 1.0.0 | `facial-blendshape-rigging` creates the shapes; this one animates them |
+| `secondary-motion` | added 1.0.0 | `physics-simulation-baking` makes caches for rendering; this one ends in keyed bones |
+| `mechanical-rigging` | added 1.0.0 | `mechanical-animation-kinematics` derives and proves; this one builds the rig |
+| `animation-styles` | added 1.0.0 | `stylized-npr-rendering` styles shading; this one styles timing and frames |
+| `camera-and-staging` | added 1.0.0 | `video-storyboard-shotlist` writes preproduction documents; this one places cameras in a scene |
+| `game-ready-characters` | added 1.0.0, narrowed | Skinned characters only; static props stay with the two export skills |
+| `character-production` | added 1.0.0, narrowed | Brief, clip list and ship verdict; its routing table became a `task-skill-router` playbook |
+| `rigging-animation-retarget` | retired | Its Rigify generator, engine-profile check, helper and Rigify guide moved to `character-rigging`; five scripts, one guide and one test module left the pack |
+| 11 existing skills | boundaries revised | Listed in `skills/CHANGES_2026-12-26.md` |
+
+Skill names are the archive's own. Entrypoints are generated from
+`skills/catalog.json`; the body of each archive `SKILL.md` is its skill's
+`references/<skill>-guide.md`.
+
+### Payload
+
+- `skills/catalog.json` holds 163 entries: 130 supplied, 8 restored, 14 from the
+  Blender integration and 11 from this one. `skills/skills/managed-skills.txt`
+  lists the same 163 names.
+- 192 archive files under `skills/skills/<skill>/`, plus four EL4CTEO files and
+  a generated `THIRD_PARTY_NOTICES.md` in `character-rigging`.
+- `skills/tools/check_animation_pack.py` and `skills/tests/test_animation_pack.py`
+  (five offline tests).
+- `skills/tests/blender/pack_fixtures.py`, `test_pack_rigging.py`,
+  `test_pack_animation.py` and `test_pack_delivery.py` (27 in-Blender tests).
+  `test_rigging.py` is rewritten for the retained Rigify scripts and
+  `test_animation.py` is removed.
+- `skills/research/blender-skills-provenance.json` drops to 130 files and lists
+  the seven retired ones under `retired`.
+
+### Changes to the received scripts
+
+| Script | Found on Blender 5.1.2 | Change |
+|---|---|---|
+| `bonemap.py` (11 copies) | Run by itself: `ModuleNotFoundError` | Puts its own folder on the import path |
+| `preview.py` (11 copies) | `CalledProcessError` without `libx264` | Uses the H.264 encoder that ffmpeg has |
+| `gait.py` | `KeyError` without finger controls | Keys fist controls only where they exist |
+| `build_control_rig.py` (3 copies) | Dependency cycle on a twist bone inside the chain; 40 of 45 rig checks | Reads the roll from a hidden copy of the joint; 45 of 45 |
+| `bind_mesh.py` | Unusable weights at millimetre and kilometre size | Computes weights at the size of a person |
+| 79 script copies that import a neighbouring module | Run from an installed skill directory, each left a `__pycache__` there | Set `sys.dont_write_bytecode` before the import, as the Blender launcher of the earlier integration does |
+
+### Verification
+
+- `python3 skills/tools/validate_skills.py` → `PASS: 163 skills`.
+- `python3 skills/tools/check_animation_pack.py` → `PASS: 192 pack files`.
+- `python3 skills/tools/check_blender_bundle.py` → `PASS: 130 bundled files`.
+- `python3 -m unittest discover -s skills/tests` → 38 tests, 37 pass and the
+  native test is skipped without `SKILL_FOUNDRY_BLENDER`.
+- Native suite with `SKILL_FOUNDRY_BLENDER` set to
+  `.pi/toolchains/blender-5.1.2-linux-x64/blender` (build `ec6e62d40fa9`):
+  102 passed, 0 failed, 1 skipped of 103. The 27 pack tests scored 22 passed,
+  5 failed on the scripts as received, measured before the test helper also
+  checked for `__pycache__`.
+- `tests/generic-agent-skills.test.js` (163-skill contract, both ledgers,
+  generated-byte parity, offline tests), `tests/install-agent-skills.test.js`,
+  `tests/agent-skills-pi-load.test.js` (163 skills loaded by Pi's own loader),
+  `tests/skill-awareness.test.js` (163 skills, 22 roles),
+  `tests/role-consumer-contracts.test.js`, `tests/role-contract-revision.test.js`,
+  `tests/role-contracts.test.js`, `tests/fleet-skill-gate.test.js`,
+  `tests/skill-extension-source.test.js`, `tests/skill-governance.test.js`,
+  `tests/skill-intake.test.js`, `tests/skill-synthesis.test.js`,
+  `tests/skill-lazy.test.js`, `tests/skill-performance.test.js`,
+  `tests/skill-retrieval-benchmark.test.js`,
+  `tests/meta-prompt-skill-policy.test.js` and
+  `tests/specialist-domains.test.js` pass. ESLint passes on the changed test.
+- The `roleRevisionHash` of all 22 roles changes with the roster. Durable typed
+  records and task graphs pinned to the previous revision fail closed as
+  described in `docs/subagents.md`.
+- **NOT TESTED:** the 1,301 designed evaluation prompts; Blender 4.5, 5.2 and
+  5.3; any import of an exported asset into an engine or web viewer; `live.py`
+  in a Blender with a window; real characters, recorded speech or motion
+  capture. `scripts/check-all.mjs` was not run.
+
+### Local installation
+
+`scripts/install-agent-skills.mjs`, run from the task worktree, reconciled both
+destinations: 163 skills installed, `rigging-animation-retarget` pruned, no Pi
+user skill displaced (`~/.pi/agent/skills` is empty). The tree was staged but
+not committed at that point; `skills/` matched the staged content.
+
+| Destination | Before | After | Manifest SHA-256 | Managed content digest |
+|---|---:|---:|---|---|
+| `~/.agents/skills` | 153 | 163 | `f79e52ca…8f2e` | `8fc8ae26…440a` |
+| `~/.claude/skills` | 153 | 163 | `f79e52ca…8f2e` | `8fc8ae26…440a` |
+
+Both values equal the source manifest
+(`f79e52ca0b8a81a6dc5c43e9cc736f5d6e702248c031b06205a194fe672f8f2e`) and the
+source managed content digest
+(`8fc8ae264fa2bff21e10b63d291a16503f54e8a0136db2ec613b484a7c72440a`, the
+`managed_digest` definition in `scripts/fleet-host-update.sh`). Before the
+install both destinations held `06acaf71…1db7`, the digest of `main` at
+`be425a4`. The one unmanaged entry, `~/.agents/skills/trello-use`, has the same
+digest before and after. Pi's loader reads 164 skills from `~/.agents/skills`
+and 163 from `~/.claude/skills` with no diagnostics; the eleven new names are
+present and the retired one is absent in both.
+
+Two installed scripts were run from their installed locations on Blender 5.1.2:
+`character-animation/scripts/anim_probe.py` on a walk loop, and
+`character-production/scripts/ship_check.py`, which found and ran the checkers
+of its five neighbouring skills and returned a verdict. Neither left a
+`__pycache__` in `~/.agents/skills` or `~/.claude/skills`.
+
+The installed copies come from the unmerged task branch. Until it is merged, a
+refresh run from a checkout that still holds the 153-skill catalog prunes the
+eleven added skills and restores `rigging-animation-retarget`. The fleet hosts
+were not updated.

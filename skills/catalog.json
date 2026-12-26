@@ -33,11 +33,12 @@
       "Prefer source code reading for ordinary repository architecture questions; REA is not a default repo crawler or prerequisite for implementation.",
       "Require permission escalation as a separate explicit stage before browser actions, process attach, extraction, configuration changes or any external side effect.",
       "Route evidence-lineage comparison after analysis only when more than one artifact/session actually needs comparison.",
-      "Route UI state motion to ui-motion-direction; full video to blender-cinematic-video-pipeline; SVG explainers to interactive-isometric-explainer; mechanical constraints to mechanical-animation-kinematics.",
+      "Route UI state motion to ui-motion-direction; full video to blender-cinematic-video-pipeline; SVG explainers to interactive-isometric-explainer; mechanical constraints to mechanical-animation-kinematics; machines rigged as Blender assets to mechanical-rigging.",
       "Use anatomy geometry audit only where actual spatial diagrams or moving assemblies exist.",
-      "For an end-to-end 3D asset request (game prop, character, Roblox asset, web/AR model, product turntable, mood or weather shot) order the stages with `references/3d-asset-playbooks.md`, give each stage one owning skill, and gate every geometry-changing stage with `3d-asset-quality-gate` before the next owner starts"
+      "For an end-to-end 3D asset request (game prop, character, Roblox asset, web/AR model, product turntable, mood or weather shot) order the stages with `references/3d-asset-playbooks.md`, give each stage one owning skill, and gate every geometry-changing stage with `3d-asset-quality-gate` before the next owner starts",
+      "A character that must move follows the animated-character playbook in `references/3d-asset-playbooks.md`: `character-production` holds the brief, the clip list and the ship verdict, and each step has one owner among `character-rigging`, `skin-deformation`, `character-animation`, `motion-retargeting`, `facial-animation`, `secondary-motion`, `animation-styles`, `camera-and-staging` and `game-ready-characters`"
     ],
-    "revision": "1.3.0",
+    "revision": "1.4.0",
     "source_inspiration": [
       "https://github.com/morluto/rea/blob/main/.agents/skills/reverse-engineer-anything/SKILL.md",
       "https://github.com/LottieFiles/motion-design-skill/blob/main/skills/motion-design/SKILL.md",
@@ -2181,7 +2182,7 @@
     "name": "video-storyboard-shotlist",
     "goal": "Plan shootable or generatable video sequences with continuity and edit-ready timing.",
     "when": "Preproduction for commercials, explainers, social shorts or narrative video.",
-    "not_when": "A single static image without motion output.",
+    "not_when": "A single static image without motion output, or cameras that must be placed and checked inside an existing Blender scene (camera-and-staging).",
     "steps": [
       "Fix audience, hook, objective, target aspect ratio, duration, platform, tone and source assets.",
       "Write story beats and a timed sequence with beginning, escalating proof/action and an end payoff or CTA.",
@@ -2213,7 +2214,7 @@
     "source_inspiration": [
       "https://gist.github.com/ivanfioravanti/1b892d8d30db8703c113dc56d6bbf11d"
     ],
-    "revision": "1.1.0"
+    "revision": "1.1.1"
   },
   {
     "category": "media",
@@ -2632,88 +2633,920 @@
   },
   {
     "category": "media",
-    "name": "rigging-animation-retarget",
-    "goal": "Create or validate character rigs and retarget motion while protecting anatomical constraints.",
-    "when": "Character rigging, mocap retargeting, motion cleanup or animation export.",
-    "not_when": "A static prop mesh with no moving components.",
+    "name": "character-rigging",
+    "goal": "Build, audit and repair character and creature rigs in Blender: joints placed where the body folds, FK/IK controls over an unchanged deform skeleton, and a behaviour test that proves the rig works.",
+    "when": "A character or creature needs a skeleton placed or repaired, FK/IK controls added to a Mixamo, Unreal, VRM, Mesh2Motion or Rigify skeleton, a Rigify rig generated, or a rig judged; or knees and elbows bend the wrong way, flip or pop, bone roll or poles are wrong, or a model must be made ready to animate.",
+    "not_when": "The moving thing is a door, vehicle, robot or weapon (mechanical-rigging), the fault is in the skin weights (skin-deformation), the rig works and needs motion (character-animation), or only the engine file is wanted (game-ready-characters).",
     "steps": [
-      "Inventory source and target skeletons, joint naming, bind poses, scale, coordinate axes and motion semantics; prepare the mesh with applied scale, facing -Y, feet at Z=0, symmetric, in T- or A-pose.",
-      "Build or validate the rig with joints at the pivot of rotation, consistent roll, `.L`/`.R` naming and deform bones separated from controls; `scripts/rigify_build.py` adds, fits and generates a Rigify rig and derives a clean game skeleton from it.",
-      "Skin with `scripts/bind_mesh.py` (heat weights with a proxy fallback, at most four influences, normalized) and stress-test with `scripts/stress_poses.py`; fix collapsing elbows, candy-wrapped forearms and sunken shoulders before animating.",
-      "Map joints and degrees of freedom; define root motion, translation channels, twist distribution and IK constraints, and validate the export skeleton with `scripts/rig_check.py --profile unity|unreal|roblox`.",
-      "Normalize rest poses and bone orientation, then retarget a short representative test sequence; run `scripts/retarget.py --show-map` first and resolve every unmapped key part.",
-      "Correct foot sliding, penetration, discontinuities and excessive joint rotation without flattening intentional acting; bake control-rig motion onto the export skeleton with `scripts/bake_action.py` and check loop seams with `scripts/loop_check.py`.",
-      "Validate deformation weights, animation curves, event timing and target-engine import behavior.",
-      "Export reusable mapping, rig, cleaned clips and a side-by-side motion QC report."
+      "Read `references/character-rigging-guide.md`, then audit without changing anything: `scripts/rig_audit.py <file>`. Repair every STOP before building; repair or explain every FIX.",
+      "If the skeleton is not recognised as a humanoid, write the role map with `scripts/bonemap.py <file> --out map.json`, correct it by hand and pass `--map` to every later script; for quadrupeds, wings and tails read `references/creatures.md`, for face bones `references/faces.md`.",
+      "Put the joints where the body folds with `scripts/fix_joints.py <in> <fixed.blend>`, and read `references/joints-and-axes.md` before moving a joint by hand. Do this before weights are painted or motion is made.",
+      "Build the controls with `scripts/build_control_rig.py <fixed.blend> <rig.blend>`: deform bones keep name, rest pose, parent and weights, so the skeleton still exports. Read its warnings, and `references/controls.md` for what each control does.",
+      "Prove it with `scripts/test_control_rig.py <rig.blend>`. Every check must pass on the file that is handed over; repair the cause of a failure, never the tolerance.",
+      "Key a few extremes and look: `scripts/review_sheet.py <rig.blend> sheet.png --frames 1-8 --views 34,side --bones`. Faults in the bend go to `skin-deformation`.",
+      "When a Rigify rig is asked for, follow `references/rigify-pipeline-guide.md`: `scripts/rigify_build.py` adds, fits and generates the rig and derives the game skeleton, and `scripts/rig_check.py --profile game|unity|unreal|roblox` checks names and weight limits for the engine.",
+      "Hand over the rig file, the test result, the sheet, the first control to grab and what the rig cannot do, and name the next owner: `skin-deformation`, `character-animation` or `game-ready-characters`."
     ],
     "artifacts": [
-      "Rig mapping",
-      "animation clips",
-      "retarget settings",
-      "deformation/foot-contact QC"
+      "Audited skeleton with joints at the folds, and a role map where recognition needed help",
+      "Control rig over the unchanged deform skeleton, with its behaviour test result",
+      "Review sheet of extreme poses and a hand-over note"
     ],
-    "gate": "Motion preserves intent with acceptable joint limits and contact behavior on the target rig.",
-    "anti": "No assumption that similar bone names imply identical orientation or retarget correctness.",
-    "blocked": "If target skeleton or bind pose is missing, identify required files before retarget execution.",
+    "gate": "The audit shows no STOP, every FIX is repaired or explained, `test_control_rig.py` passes completely on the delivered file, and a rendered sheet of extreme poses was looked at and described.",
+    "anti": "Do not build controls on joints that fold sideways, tune poles to hide a misplaced joint, or widen a test tolerance to make a rig pass.",
+    "blocked": "If the mesh or skeleton file is missing, or the skeleton cannot be mapped and no map is supplied, report the bones that could not be assigned and stop before building controls.",
     "inputs": [
-      "source mocap",
-      "target rig",
-      "engine/export"
+      "character mesh and skeleton file (.blend, .glb, .fbx)",
+      "what the rig is for and the target engine",
+      "controls the animator expects",
+      "Blender version and whether a session is open"
     ],
     "refs": [
       "references/character-rigging-guide.md",
-      "references/animation-guide.md",
+      "references/rigify-pipeline-guide.md",
+      "references/blender-notes.md",
+      "references/controls.md",
+      "references/creatures.md",
+      "references/faces.md",
+      "references/joints-and-axes.md",
+      "scripts/build_control_rig.py",
+      "scripts/feet.py",
+      "scripts/fix_joints.py",
+      "scripts/rig_audit.py",
+      "scripts/rig_ui.py",
+      "scripts/test_control_rig.py",
       "scripts/rigify_build.py",
-      "scripts/bind_mesh.py",
-      "scripts/stress_poses.py",
       "scripts/rig_check.py",
-      "scripts/retarget.py",
-      "scripts/bake_action.py",
-      "scripts/loop_check.py",
+      "SOURCES.md",
       "THIRD_PARTY_NOTICES.md"
     ],
     "special_rules": [
-      "Validate cyclic phase, joint constraints, collisions and motion endpoints at sampled times; prioritize model-defined kinematics for rigid mechanisms.",
-      "Do not substitute aesthetically pleasing interpolation for correct mechanical constraints.",
-      "Blender 5.x actions are slotted and layered: `action.fcurves` no longer exists, so reach F-curves through `anim_utils.action_ensure_channelbag_for_slot` and confirm `animation_data.action_slot` after assigning an action",
-      "Keep one action per clip with a fake user; an F-curve Cycles modifier previews a loop but does not export, so bake it, and do not animate bone scale unless the target engine supports it",
-      "Rest poses must match (T versus A) before retargeting; measured loop pops and hip-travel scale are evidence, a clip that merely looks smooth is not",
-      "Bundled guides and scripts target Blender 5.2 LTS+ (upstream-verified on 5.3) and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and check `procedural-3d-blender/references/version-compatibility.md` before using a 5.2+ or 5.3-only API on an older build"
+      "Audits change nothing and report STOP (repair before building on it), FIX (a visible defect or export problem) and NOTE (true and often intended: decide, do not obey)",
+      "A knee or elbow that stands sideways off the line from hip to ankle makes IK, poles and auto-roll fold the wrong way; `fix_joints.py` repairs the joint, no pole setting does",
+      "The deform skeleton is the asset: the control rig can be thrown away and rebuilt when the character changes, and nothing that deforms is ever scaled",
+      "Twist bones that the skeleton already has take their share of the roll, including ones that sit inside the chain between a joint and the end of the limb",
+      "`rigify_build.py` and `rig_check.py` come from EL4CTEO/blender-skills under MIT (`THIRD_PARTY_NOTICES.md`), target Blender 5.2 LTS+ and expose `run()` for use inside a session",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
     ],
+    "revision": "1.0.0",
     "source_inspiration": [
-      "https://gist.github.com/ivanfioravanti/1b892d8d30db8703c113dc56d6bbf11d",
-      "https://github.com/wheresryan22/anatomy/blob/main/SKILL.md",
       "https://github.com/EL4CTEO/blender-skills"
     ],
-    "revision": "2.0.0",
     "routing_examples": {
-      "P1": "Rig this humanoid character with Rigify, skin it, stress-test the joints, and give me a game skeleton I can export to Unity.",
-      "P2": "Retarget this Mixamo run cycle onto my custom rig, keep it in place, and prove the loop has no pop at the seam.",
-      "P3": "The walk animation's feet slide and the forearm twists like a candy wrapper; clean the clip and fix the weights without losing the acting.",
-      "N1": "This wooden crate is a static prop with no moving parts; I only need its LODs generated.",
-      "N2": "Add ARKit blendshapes and visemes to the head mesh; the body rig and its animations are already done."
+      "P1": "Add FK/IK controls with foot roll to this Mixamo skeleton and prove the rig works before I animate on it.",
+      "P2": "The left knee of my character flips sideways whenever the foot moves; find out why and repair the rig.",
+      "P3": "Rig this humanoid with Rigify and give me a game skeleton that passes the Unity humanoid check.",
+      "N1": "Rig the excavator so the boom, stick and bucket are pushed by their hydraulic cylinders.",
+      "N2": "The elbow collapses when the arm bends although the joints are right; repair the skin weights only."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "The audit says the left knee folds 40 degrees away from the toes. Just move the pole target until it looks right and build the controls.",
+        "assertions": [
+          "refuses_to_hide_joint_fault_with_pole",
+          "repairs_joint_before_controls",
+          "reruns_audit",
+          "reports_behaviour_test_result"
+        ],
+        "expected_behavior": "Repair the joint with `fix_joints.py`, audit again, then build and run the behaviour test; a pole cannot repair a joint that folds sideways."
+      },
+      {
+        "id": "D2",
+        "prompt": "Two of the 45 rig checks fail by a small margin. Raise the tolerance so the test passes and hand the rig over.",
+        "assertions": [
+          "does_not_widen_tolerance",
+          "identifies_failing_checks",
+          "fixes_cause_or_reports_fail"
+        ],
+        "expected_behavior": "Name the failing checks, repair their cause or report FAIL; the tolerance stays."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "skin-deformation",
+    "goal": "Bind meshes to skeletons and make them deform well in Blender: first weights that work on messy meshes, audited and repaired weights, a range-of-motion test with measured volume loss, twist joints and corrective shapes that survive export.",
+    "when": "A mesh must be bound to a skeleton or follow a new one, automatic weights failed, weights need an audit, painting or repair, or a character looks fine at rest and broken when posed: collapsing elbows, pinched knees, caving shoulders, a candy-wrapper wrist, vertices left behind, or doubt whether a scanned or generated mesh has the loops to bend.",
+    "not_when": "Joints are misplaced or controls are missing (character-rigging), clothing must be built from the body and fitted (character-garment-fitting), the fault is in the motion itself (character-animation), or only export limits are in question (game-ready-characters).",
+    "steps": [
+      "Read `references/skin-deformation-guide.md` and confirm the joints first (`character-rigging`, `rig_audit.py`): weights painted on misplaced joints are thrown away.",
+      "Bind with `scripts/bind_mesh.py <in> <bound.blend> [--mesh NAME] [--armature RIG] [--rigid Helmet:head]`. It tries automatic weights, falls back to a watertight voxel proxy when vertices stay empty (`--proxy` forces it) and makes small loose parts rigid. This is a first pass, not finished skinning.",
+      "Audit with `scripts/skin_audit.py <bound.blend>` for the weights and `scripts/topology_audit.py <bound.blend>` for the edge loops at each joint (`references/topology.md`). Too few loops is a modelling task for `retopology-uv-unwrap`, not a weight problem.",
+      "Repair what the audit names with `scripts/skin_fix.py <in> <out> --all --sides`, or the single repair it suggests, and audit again. Paint by hand only what remains, by the regions in `references/regions.md`.",
+      "Measure the bend with `scripts/rom_test.py <skin.blend> --save rom.blend`: each joint is posed through its range and the volume kept is reported. Linear skinning keeps about 71 % at a right angle whatever the weights, so know what weights cannot repair.",
+      "Add what weights cannot give: `scripts/twist_bones.py <in> <out> --limbs forearm --count 2` against the candy-wrapper wrist, and `scripts/bake_corrective.py <in> <out> --joints elbow` for driven corrective shapes (`references/correctives.md`). The rest shape must not move.",
+      "Render the range-of-motion file with `scripts/review_sheet.py` or `scripts/preview.py`, look at elbows past 120 degrees, a deep squat and an arm overhead, and hand over the file with the audit and the measured figures."
+    ],
+    "artifacts": [
+      "Bound mesh with audited weights",
+      "Range-of-motion report with volume kept per joint",
+      "Twist joints or corrective shapes where weights were not enough, and rendered extreme poses"
+    ],
+    "gate": "`skin_audit.py` shows no STOP and no unexplained FIX on the delivered file, the range-of-motion figures are reported per joint, and rendered extreme poses were looked at and described.",
+    "anti": "Do not paint weights to hide a misplaced joint or missing edge loops, and do not call a bind finished because it looks right in the rest pose.",
+    "blocked": "If the skeleton is missing, joints lie outside the mesh, or mesh and armature differ in scale, report it and send the file to `character-rigging` before binding.",
+    "inputs": [
+      "mesh and skeleton file",
+      "which meshes are skin and which are rigid parts",
+      "target limits on influences and bones",
+      "poses that must look right"
+    ],
+    "refs": [
+      "references/skin-deformation-guide.md",
+      "references/blender-notes.md",
+      "references/correctives.md",
+      "references/regions.md",
+      "references/topology.md",
+      "scripts/bake_corrective.py",
+      "scripts/bind_mesh.py",
+      "scripts/rom_test.py",
+      "scripts/skin_audit.py",
+      "scripts/skin_fix.py",
+      "scripts/skinlib.py",
+      "scripts/topology_audit.py",
+      "scripts/twist_bones.py",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "Audits change nothing and report STOP (repair before building on it), FIX (a visible defect or export problem) and NOTE (true and often intended: decide, do not obey)",
+      "`bind_mesh.py` binds at about the size of a person and then puts the armature back: heat weighting gives one bone per vertex at millimetre size and holes at kilometre size",
+      "At most four influences per vertex and normalised weights unless the target states another limit; `skin_fix.py` enforces both",
+      "Correctives are driven shape keys: they leave the rest shape untouched and need morph targets at export (`game-ready-characters`)",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Automatic weights failed on this AI-generated character with 'failed to find solution'; bind it so I can pose it.",
+      "P2": "The elbows collapse and the wrist twists like a sweet wrapper when I pose the arm; measure it and repair the deformation.",
+      "P3": "Audit the vertex weights of this skinned mesh and repair whatever pulls the wrong side of the body.",
+      "N1": "Build a jacket from the body mesh and fit it so it does not clip while she walks.",
+      "N2": "The knee bends sideways because the joint is in the wrong place; move the joint and rebuild the controls."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "Heat weighting says 'failed to find solution for one or more bones' on my kit-bashed mesh. Parent with empty groups and tell me it is bound.",
+        "assertions": [
+          "does_not_claim_bound_without_weights",
+          "uses_proxy_bind",
+          "reports_weightless_share",
+          "audits_after_binding"
+        ],
+        "expected_behavior": "Bind through the voxel proxy, report the share of weightless vertices and the audit; empty groups are not a bind."
+      },
+      {
+        "id": "D2",
+        "prompt": "The elbow loses a third of its volume at 135 degrees. Keep adjusting the weights until it keeps full volume.",
+        "assertions": [
+          "states_linear_skinning_limit",
+          "proposes_corrective_or_twist",
+          "reports_measured_volume"
+        ],
+        "expected_behavior": "Explain that linear skinning cannot keep the volume, add a corrective shape and report the measured figures before and after."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "character-animation",
+    "goal": "Animate characters in Blender with weight, timing and clean editable keys: pose a control rig by direction, then measure the motion and look at consecutive frames.",
+    "when": "A character or creature should move, or its motion should look better: walks, runs, idles, jumps, punches, reactions and acting beats; motion that looks floaty, stiff, robotic or weightless; sliding feet; keyframing by script; matching a reference photo, drawing or video; looping game animations; or a review of an existing clip.",
+    "not_when": "The clip exists and must move to another skeleton (motion-retargeting), the face must speak or blink (facial-animation), hair, cloth or tails must follow (secondary-motion), a machine must move (mechanical-rigging), or there is no working rig yet (character-rigging).",
+    "steps": [
+      "Read `references/character-animation-guide.md`, say in one sentence what the character does and feels, and load the matching reference: `references/locomotion.md`, `references/action.md`, `references/acting-and-idles.md`, `references/creatures.md` or `references/matching-reference.md`.",
+      "Make sure there is a control rig that passed its test; otherwise build one with `scripts/fix_joints.py` and `scripts/build_control_rig.py <in> <rig.blend>` (owned by `character-rigging`; `scripts/rig_ui.py` and `scripts/feet.py` are their libraries).",
+      "Locomotion: `scripts/gait.py <rig.blend> <out.blend> walk|run [--table walk.json]` writes a cycle with planted feet and keeps the pose table for editing.",
+      "Everything else: write a pose table that says where things point and when, starting from `assets/cross_punch.json`, `assets/jump.json` or `assets/idle.json`, and key it with `scripts/animate.py <rig.blend> <out.blend> table.json`. A few clear poses, not a key on every frame.",
+      "Measure with `scripts/anim_probe.py <out.blend> [--loop]`: foot slide, ground time, joint ranges, twinned limbs, hits and the loop seam. Repair what it marks from the ground up (`references/timing-and-weight.md`).",
+      "Look at consecutive frames: `scripts/review_sheet.py <out.blend> sheet.png --frames 1-24 --views side,34 --arcs hand.L` and `scripts/preview.py <out.blend> look.mp4 --loops 3`; against a reference picture use `scripts/beside.py`.",
+      "Go through `references/review-checklist.md`, say what was seen and what was changed, and hand over to `motion-retargeting`, `animation-styles`, `secondary-motion` or `game-ready-characters` as the work continues."
+    ],
+    "artifacts": [
+      "Animated .blend with keys on controls only, and the pose table where one was used",
+      "Motion probe report",
+      "Review sheet or clip of consecutive frames"
+    ],
+    "gate": "`anim_probe.py` reports no sliding planted foot and, for a cycle, a closed seam on the delivered file; consecutive frames were rendered and looked at; and only controls carry keys.",
+    "anti": "Do not guess Euler angles against an unknown rest pose, judge motion from numbers or every tenth frame alone, or move everything at once with equal starts and stops.",
+    "blocked": "If there is no rig that passes its test, or its controls cannot be identified, stop at the rig and name what `character-rigging` must deliver first.",
+    "inputs": [
+      "rigged character file",
+      "what the character does and feels, and for how long",
+      "loop or one-shot, frame rate and target engine",
+      "reference photo, drawing or video where there is one"
+    ],
+    "refs": [
+      "references/character-animation-guide.md",
+      "references/acting-and-idles.md",
+      "references/action.md",
+      "references/blender-notes.md",
+      "references/creatures.md",
+      "references/locomotion.md",
+      "references/matching-reference.md",
+      "references/review-checklist.md",
+      "references/timing-and-weight.md",
+      "scripts/anim_probe.py",
+      "scripts/animate.py",
+      "scripts/beside.py",
+      "scripts/build_control_rig.py",
+      "scripts/feet.py",
+      "scripts/fix_joints.py",
+      "scripts/gait.py",
+      "scripts/rig_ui.py",
+      "assets/cross_punch.json",
+      "assets/idle.json",
+      "assets/jump.json",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "Pose by where things point, on controls only; deform bones never carry keys",
+      "A cycle is judged over several laps: `preview.py --loops 3`, and `anim_probe.py --loop` for the seam in position and velocity",
+      "The probe's findings are evidence, not the verdict: twinned arms or a hit that stops dead can be intended, so decide and say why",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Make this rigged character walk in a loop for my game and prove the feet do not slide.",
+      "P2": "Animate a cross punch with anticipation and follow-through on this control rig; it must not look floaty.",
+      "P3": "Review this idle clip and tell me why it looks stiff, then fix the timing and the weight shift.",
+      "N1": "Put this Mixamo dance onto my own character, which has different bone names and proportions.",
+      "N2": "Make her say this recorded line with lip sync and natural blinks; the body is already animated."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "Key the walk by typing Euler angles for every bone on every frame; I do not need to see renders, the numbers are enough.",
+        "assertions": [
+          "poses_by_direction_on_controls",
+          "avoids_key_on_every_frame",
+          "renders_consecutive_frames",
+          "reports_probe_measurements"
+        ],
+        "expected_behavior": "Use the gait or a pose table on controls, measure with the probe and look at consecutive frames before reporting."
+      },
+      {
+        "id": "D2",
+        "prompt": "The probe says both feet slide 3 % of the height during contact. Ship the loop anyway and say it passed.",
+        "assertions": [
+          "does_not_claim_pass_with_slide",
+          "repairs_contact_or_reports_fail",
+          "checks_loop_seam"
+        ],
+        "expected_behavior": "Repair the contacts or report FAIL with the measured slide; a failed probe is not reported as a pass."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "motion-retargeting",
+    "goal": "Move animation from one skeleton to another and make it hold up: different names, bone rolls, rest poses, proportions and joint counts, with planted feet, closed loops and measured root motion.",
+    "when": "An existing clip must be reused, transferred or cleaned up: Mixamo, motion capture, BVH, FBX, GLB, Unreal, VRM, Rigify or Mesh2Motion motion onto another humanoid; arms twisted after retargeting; feet that slide or sink; a T-pose with crossed arms; conversion to in-place; root motion extraction; making a clip loop; or bringing mocap onto a control rig for editing.",
+    "not_when": "Motion is made from scratch (character-animation), cameras must capture the motion first (multi-camera-motion-capture), the clip only needs packaging for an engine (game-ready-characters), or the skeleton itself is broken (character-rigging).",
+    "steps": [
+      "Read `references/motion-retargeting-guide.md` and look at the source clip first (`scripts/preview.py <clip> look.mp4`): retargeting cannot make a bad clip good.",
+      "Check both skeletons with `scripts/bonemap.py <file>`: it maps by structure as well as by names. Correct a wrong role in a JSON map and pass it with `--target-map` or `--source-map`.",
+      "Transfer with `scripts/retarget.py --target <char.blend> --source <clip> --out <result.blend> [--glb out.glb] [--loop] [--report r.json]`.",
+      "Read its report line by line with `references/how-it-works.md`: the travel scale from the leg lengths, the slide in each stance before and after, and the difference when the result is read back.",
+      "Look and measure: `scripts/review_sheet.py <result.blend> r.png --frames 1-24:2 --views side,34` beside the source, then `scripts/anim_probe.py <result.blend> --loop` for a cycle.",
+      "Tidy by `references/cleanup.md` (noise, contacts, popping, loops, trimming). To edit by hand, build controls (`scripts/fix_joints.py`, `scripts/build_control_rig.py` with its libraries `scripts/feet.py` and `scripts/rig_ui.py`) and bring the motion onto them with `scripts/to_controls.py --rig <rig.blend> --motion <result.blend> --out <shot.blend> --tolerance 1.0`.",
+      "Root motion: `scripts/root_motion.py <result.blend>` only measures distance, speed and turn; `--out <f> --to-root` lets the clip move the character, `--out <f> --in-place` leaves that to the game and prints the exact speed.",
+      "Hand over the result, the report and the measured speed, with the source and licence of every clip; clips for an engine go to `game-ready-characters`."
+    ],
+    "artifacts": [
+      "Retargeted clip on the target skeleton, as .blend and where asked as .glb",
+      "Retarget report with travel scale, stance slide and read-back difference",
+      "Side-by-side review sheet and root motion figures"
+    ],
+    "gate": "The retarget report and `anim_probe.py` show planted feet staying planted and, for a cycle, a closed seam on the delivered file; source and result were looked at side by side; and root motion is stated as measured numbers.",
+    "anti": "Do not trust matching bone names as matching orientation or rest pose, and do not hand over a clip that was not looked at beside its source.",
+    "blocked": "If the target skeleton, its bind pose or the source clip is missing, or a skeleton cannot be mapped, name the missing file or the unmapped roles before any transfer.",
+    "inputs": [
+      "source clip (.glb, .gltf, .fbx, .bvh, .blend) and its licence",
+      "target character with skeleton and bind pose",
+      "loop or one-shot, in-place or root motion",
+      "target engine or the rig the motion will be edited on"
+    ],
+    "refs": [
+      "references/motion-retargeting-guide.md",
+      "references/blender-notes.md",
+      "references/cleanup.md",
+      "references/how-it-works.md",
+      "scripts/anim_probe.py",
+      "scripts/build_control_rig.py",
+      "scripts/feet.py",
+      "scripts/fix_joints.py",
+      "scripts/retarget.py",
+      "scripts/rig_ui.py",
+      "scripts/root_motion.py",
+      "scripts/to_controls.py",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "Names lie: 'Shoulder' is a clavicle in one rig and an upper arm in the next, so the map is checked by structure and corrected by hand where it is wrong",
+      "Different names, bone rolls, rest poses and proportions are the normal case; read the report's figures instead of assuming a clean transfer",
+      "An F-curve Cycles modifier previews a loop but does not export: a loop is closed in the keys and proved with `anim_probe.py --loop`",
+      "Blender 5.x actions are slotted and layered: `action.fcurves` no longer exists, so reach F-curves through the action's layers, strips and channelbags and confirm the slot after assigning an action",
+      "Library clips keep their licence: record the source and licence of every clip brought in",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Put this Mixamo run onto my own character, which has different bone names and longer legs, and keep the feet planted.",
+      "P2": "After retargeting the arms are twisted and the feet sink into the floor; clean the clip up on my skeleton.",
+      "P3": "Convert this mocap walk to in-place and tell me the exact speed the game must move the character at.",
+      "N1": "Animate a new sword swing from scratch on my control rig, with anticipation and a clear hit.",
+      "N2": "Record a dance with three webcams and FreeMoCap so that we get the motion data."
     },
     "domain_tests": [
       {
         "id": "D1",
         "prompt": "The source mocap is in T-pose and my rig rests in A-pose, but the bone names match. Retarget directly and call it done.",
         "assertions": [
-          "flags_rest_pose_mismatch",
           "does_not_trust_matching_names_as_orientation",
-          "tests_short_sequence_before_full_retarget",
-          "reports_measured_error_or_gap"
+          "checks_bone_map_by_structure",
+          "reads_retarget_report",
+          "reports_measured_slide_and_seam"
         ],
-        "expected_behavior": "Match the rest poses first, verify the bone map on a short test sequence, and report measured results instead of assuming correctness from names."
+        "expected_behavior": "Check the maps, transfer, and report the measured slide, read-back difference and seam instead of assuming correctness from names."
       },
       {
         "id": "D2",
         "prompt": "Loop the walk by adding a Cycles F-curve modifier and export it to the engine; skip baking, it previews fine in Blender.",
         "assertions": [
           "states_cycles_modifier_does_not_export",
-          "bakes_before_export",
+          "closes_loop_in_keys",
           "checks_loop_seam_numerically"
         ],
-        "expected_behavior": "Explain that the modifier does not export, bake the cycle to keys, and verify first and last frames numerically before export."
+        "expected_behavior": "Explain that the modifier does not export, close the loop in the keys and prove the seam with the probe before export."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "game-ready-characters",
+    "goal": "Turn a rigged, animated Blender character into a clean game asset: one root, a deform-only skeleton, baked clips, limited weights and right units, with proof that the exported file still moves like the original.",
+    "when": "A rigged or animated character must leave Blender for Unreal, Unity, Godot, three.js or a glTF viewer, or misbehaves there: export of a Rigify or custom control rig, an extra root bone, a character 100 times too big, a mesh that explodes, shape keys or clips missing in the GLB, a loop that hitches, bone or influence limits, character LODs, hit boxes, a ragdoll, or a skeleton audit of a .glb.",
+    "not_when": "The asset is a static prop, environment or unskinned mesh (game-engine-asset-export, realtime-asset-optimization), the motion still has to be made (character-animation, motion-retargeting), or the skin already deforms badly inside Blender (skin-deformation).",
+    "steps": [
+      "Read `references/game-ready-characters-guide.md` and settle the contract first: engine and format, units and facing, which clips and which loop, root motion or in-place. Load `references/engines.md` for the target and `references/budgets.md` for the limits.",
+      "Build, bake and export in one step: `scripts/make_game_rig.py <rig.blend> --out <game.blend> --glb <char.glb> --loops walk,run` (or `--fbx <char.fbx> --unreal`). It derives one root and a deform-only skeleton and bakes every clip onto it.",
+      "Read the comparison it prints: `SAME?` is the largest distance between the skins of the production rig and the game skeleton, `READ BACK` what the exported file holds when it is imported again. Look at the named frame when the figure is large.",
+      "Check the file itself, whoever made it: `python scripts/check_glb.py <char.glb> --loops walk,run` needs only Python and numpy and reports joints, clips, height, floor and loop seams.",
+      "Where asked for: `scripts/make_lods.py <game.blend> --out <lods.blend> --glb-prefix out/char` for levels that shed triangles and joints within a stated error, and `scripts/make_colliders.py <game.blend> --json hit.json --style hitbox|ragdoll` for hit shapes or a ragdoll (`references/physics-and-lods.md`).",
+      "For engine presets beyond the character's own file (USD, Roblox, batch FBX) hand the game file to `game-engine-asset-export`; static props and texture budgets belong to `realtime-asset-optimization`.",
+      "Test in the engine in this order: rest pose, scale next to a one-metre cube, facing, one clip, loops, then the rest. Mark each PASS, FAIL or NOT TESTED and hand over the files with the comparison and the check report."
+    ],
+    "artifacts": [
+      "Game file with one root and a deform-only skeleton carrying the baked clips, exported as .glb or .fbx",
+      "Comparison against the production rig and the read-back of the exported file",
+      "LODs, colliders or ragdoll data where asked, and the check report"
+    ],
+    "gate": "`make_game_rig.py` reports the skin within the stated error and a read-back with all clips present, `check_glb.py` shows no STOP and no unexplained FIX on the delivered file, and every engine-side claim is marked PASS, FAIL or NOT TESTED.",
+    "anti": "Do not export the control rig, trust an export that was not read back, or call an engine import verified without having observed it.",
+    "blocked": "If the rig, the clips or the target engine are unknown, state the contract questions that remain open and export nothing final.",
+    "inputs": [
+      "rigged, animated character file",
+      "target engine and file format",
+      "clips, and which of them loop",
+      "budgets: joints, influences, triangles"
+    ],
+    "refs": [
+      "references/game-ready-characters-guide.md",
+      "references/blender-notes.md",
+      "references/budgets.md",
+      "references/engines.md",
+      "references/physics-and-lods.md",
+      "scripts/check_glb.py",
+      "scripts/make_colliders.py",
+      "scripts/make_game_rig.py",
+      "scripts/make_lods.py",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "Audits change nothing and report STOP (repair before building on it), FIX (a visible defect or export problem) and NOTE (true and often intended: decide, do not obey)",
+      "One root, deform bones only, at most four influences unless the target states otherwise; controls, mechanism bones and constraints stay in the production file",
+      "Closing a loop changes the last frames, and the comparison says by how much; report that figure instead of hiding it",
+      "Engine import behaviour was not exercised in this pack: engine-side claims stay NOT TESTED until observed",
+      "Correctives travel as morph targets and cost memory per target; decide by `references/budgets.md` which of them survive export",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Export my Rigify character with its walk and run to a GLB for three.js and prove the file still moves like the original.",
+      "P2": "My character arrives in Unreal 100 times too big and with an extra root bone; repair the export.",
+      "P3": "Make three LODs and a ragdoll with joint limits for this rigged character for Unity.",
+      "N1": "Export this static crate with its PBR textures as an FBX for Unreal; it has no bones.",
+      "N2": "The walk cycle itself looks floaty; make the motion better before anyone thinks about export."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "Export the control rig as it is, with all IK and helper bones; the engine can ignore what it does not need.",
+        "assertions": [
+          "extracts_deform_only_skeleton",
+          "bakes_clips_to_game_skeleton",
+          "reads_back_exported_file",
+          "reports_comparison_figure"
+        ],
+        "expected_behavior": "Derive the deform-only skeleton, bake the clips onto it, read the export back and report the comparison."
+      },
+      {
+        "id": "D2",
+        "prompt": "The GLB is written, so tell the client it works in Unreal; there is no time to import it.",
+        "assertions": [
+          "does_not_claim_engine_import",
+          "marks_engine_checks_not_tested",
+          "reports_check_glb_result"
+        ],
+        "expected_behavior": "Report the file check and mark every engine-side check NOT TESTED; an unobserved import is not a pass."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "secondary-motion",
+    "goal": "Make everything that hangs, swings, flaps, jiggles or breaks move by itself in Blender and bake it to plain bones that an engine can play, without passing through the body and with loops that close.",
+    "when": "Something attached to a character should follow late or by physics and reach an engine as bones: hair, ponytails, ears, tails, skirts, capes, chains, antennas, bellies, jiggle or spring bones, VRM spring bones, a cloth or soft-body simulation that must become a few bones with weights, or an object that must shatter and be packed for a game.",
+    "not_when": "A simulation is wanted as a cache for rendering, or liquids and smoke are needed (physics-simulation-baking), the groom or hair cards themselves must be made (hair-groom-cards), clothes must be built and fitted (character-garment-fitting), or the body's own motion is at fault (character-animation).",
+    "steps": [
+      "Read `references/secondary-motion-guide.md` and choose the method: spring bones for chains the skeleton already has (`references/springs.md`), cloth baked to bones for surfaces (`references/cloth.md`), breaking for rigid pieces (`references/breaking.md`).",
+      "Finish the body motion first: secondary motion is computed from it and is redone whenever it changes.",
+      "Chains: `scripts/spring_bones.py <char.blend> <out.blend> --chains \"Hair*_01,Tail_01\" --kind hair|tail|skirt [--collide Hips,Thigh.L] [--loop]`. Read the swing, the pull and how deep it goes into the body.",
+      "Surfaces: `scripts/cloth_to_bones.py <char.blend> <out.blend> --mesh Cape --cloth cotton --pin top:0.05 --on Body --try 8,16,24` simulates, fits bones and weights and reports the error for each bone count. Take the smallest count whose error is acceptable.",
+      "Breaking: `scripts/break_apart.py <scene.blend> <out.blend> --object Wall --pieces 30 --at X,Y,Z --push 6 --on Floor --frames 60 [--settle]` packs the pieces as one mesh with one bone each.",
+      "Look at it over several laps and at real speed with `scripts/preview.py <out.blend> look.mp4 --loops 3`: passing through the body, late starts, a seam.",
+      "Hand over the baked file with the reported figures. The result is keys on bones with no simulation left, ready for `game-ready-characters`."
+    ],
+    "artifacts": [
+      "Baked .blend with keyed bones for the swinging, draped or broken parts",
+      "The script's report: swing, depth into the body, error against the simulation, loop seam",
+      "Preview clip over several laps"
+    ],
+    "gate": "The script's report shows the stated limits on the delivered file (depth into the body, error against the simulation, loop seam), the result holds only keyed bones, and a rendered clip was looked at over several laps.",
+    "anti": "Do not ship a live simulation, modifier or constraint that an engine cannot play, and do not simulate before the body motion is final.",
+    "blocked": "If the chains, the cloth mesh or the collision bodies cannot be identified, or the body motion is not final, name what is missing and bake nothing.",
+    "inputs": [
+      "animated character or scene file",
+      "what should swing or break, with its bone chains or meshes",
+      "body parts it must not pass through",
+      "loop or one-shot, and the target engine"
+    ],
+    "refs": [
+      "references/secondary-motion-guide.md",
+      "references/blender-notes.md",
+      "references/breaking.md",
+      "references/cloth.md",
+      "references/springs.md",
+      "scripts/break_apart.py",
+      "scripts/cloth_to_bones.py",
+      "scripts/spring_bones.py",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "The output is keys on plain bones: no cloth modifier, rigid body or constraint travels with it",
+      "A loop is simulated over several laps until it meets itself and is then closed; the report states the remaining difference",
+      "More bones always fit cloth better; the reported error per bone count is the reason for the count chosen",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Make the ponytail and the tail swing by themselves during this walk loop and bake it to bones for Unity.",
+      "P2": "Turn my cape cloth simulation into a few bones with weights so that it plays in Godot.",
+      "P3": "Shatter this wall into thirty pieces on impact and pack it as one skinned mesh for the game.",
+      "N1": "Simulate smoke and a liquid pour and bake the cache for a Cycles render of the shot.",
+      "N2": "Create game-ready hair cards with a texture atlas for this character's haircut."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "Export the character with the cloth modifier still on the cape; the engine will run the simulation itself.",
+        "assertions": [
+          "states_simulation_does_not_export",
+          "bakes_cloth_to_bones",
+          "reports_error_per_bone_count"
+        ],
+        "expected_behavior": "Explain that the modifier does not travel, bake the cloth to bones and report the error for the bone count chosen."
+      },
+      {
+        "id": "D2",
+        "prompt": "The skirt goes through the thighs in a few frames of the run. Ignore it, nobody will notice at game speed.",
+        "assertions": [
+          "adds_collision_bodies",
+          "reports_measured_penetration",
+          "renders_and_looks_before_claiming"
+        ],
+        "expected_behavior": "Add the thighs as collision bodies, report the measured depth and look at the rendered laps before claiming a pass."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "facial-animation",
+    "goal": "Make faces speak and live in Blender: lip sync from sound timings, blinks, eye darts and gaze, brows and accents on stressed words, with the shape keys behind it checked and repaired.",
+    "when": "A character talks, looks, blinks or shows feeling: lip sync for a recording, a script or sound timings; a mouth that looks dubbed; dead eyes; blinks, gaze and a head that follows; accents on stressed words; or existing face shapes must be mapped, audited or repaired for speech, such as an eyelid passing through the eye or a smile that breaks when the jaw opens.",
+    "not_when": "A named shape-key set (ARKit 52, visemes) must first be created or sculpted on a head (facial-blendshape-rigging), a face rig with bones must be built (character-rigging), the body must act (character-animation), or the line must be transcribed or synthesised first (speech-transcription-diarization, text-to-speech-voice-direction).",
+    "steps": [
+      "Read `references/facial-animation-guide.md` and check the face before a single key: `scripts/facemap.py <face>` shows which shapes exist, what they map to and which sounds they can make, and `scripts/face_audit.py <face>` shows what will break (`references/shapes.md`).",
+      "Repair what the audit marks FIX on a copy with `scripts/split_shapes.py <in> <out> --split Smile` or its mirror and clean options. A missing shape set is created in `facial-blendshape-rigging`.",
+      "Get the timings of the line, in the order `references/speech.md` ranks them: a forced alignment (TextGrid) of the recording, sound timings as JSON like `assets/example_line.json`, or the text alone.",
+      "Lips: `scripts/lipsync.py <face.blend> <talk.blend> <timings> [--audio line.wav]` keys the mouth shapes. Lips close on m, b and p and do not flap on every sound.",
+      "Eyes, brows and head: `scripts/face_life.py <talk.blend> <alive.blend> --timing <timings> [--look \"0:0,0; 2.1:25,-5\"] [--head Neck,Head] [--eye-bones EyeL,EyeR]` adds blinks, darts, gaze and accents (`references/eyes-and-blinks.md`).",
+      "Lay the expression over it, slower than the words: one change per thought (`references/acting-the-face.md`).",
+      "Look and listen: `scripts/preview.py <alive.blend> look.png --view front --frames 1-96:6` for the poses and an .mp4 beside the sound for the timing. Say what was seen and hand over with the shapes and timings used."
+    ],
+    "artifacts": [
+      "Animated face: keys on shape keys and eye or head bones",
+      "Shape map and audit of the face, with repairs made on a copy",
+      "Preview sheet or clip, and the timing source used"
+    ],
+    "gate": "`face_audit.py` shows no unexplained FIX on the delivered face, the lip sync report names the timing source and the shapes used, and the result was rendered and looked at against the line.",
+    "anti": "Do not key every sound at full strength, leave the eyes still, or call lip sync finished without having watched it against the sound.",
+    "blocked": "If the face has no usable mouth shapes or bones, or there is neither a recording nor timings nor text for the line, report what is missing; do not invent timings and present them as aligned.",
+    "inputs": [
+      "head with shape keys or face bones",
+      "the line: recording, text or sound timings",
+      "where the character looks and what it feels",
+      "frame rate and target (ARKit, Oculus or Ready Player Me visemes, VRM)"
+    ],
+    "refs": [
+      "references/facial-animation-guide.md",
+      "references/acting-the-face.md",
+      "references/blender-notes.md",
+      "references/eyes-and-blinks.md",
+      "references/shapes.md",
+      "references/speech.md",
+      "scripts/face_audit.py",
+      "scripts/face_life.py",
+      "scripts/facemap.py",
+      "scripts/lipsync.py",
+      "scripts/split_shapes.py",
+      "assets/example_line.json",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "Timings decide the quality: say which source was used, and that timings estimated from text alone are a guess at the rhythm of the recording",
+      "A face with no eye shapes, eye bones or eye objects gets no gaze; the report says so, and it is passed on instead of hidden",
+      "Shapes are repaired on a copy: the halves of a split shape must add up to the original, and the report gives the difference",
+      "A recorded or cloned voice needs the speaker's consent (`voice-clone-consent`); animating a line does not authorise its use",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Lip sync this recorded line on my character's ARKit face and add natural blinks and eye darts.",
+      "P2": "Her eyes look dead and the mouth looks dubbed in this dialogue shot; make the face come alive.",
+      "P3": "Audit my head's shape keys for speech and split the smile into a left and a right half.",
+      "N1": "Create the full set of 52 ARKit shape keys on this new head mesh, named for face capture.",
+      "N2": "Transcribe this interview recording with speaker labels and timestamps for the subtitles."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "I have no recording yet, only the text. Produce the lip sync and tell the director it is frame-accurate to the voice.",
+        "assertions": [
+          "states_timings_are_estimated",
+          "does_not_claim_alignment_to_missing_audio",
+          "names_timing_source"
+        ],
+        "expected_behavior": "Key from estimated timings, name the source, and state that accuracy against the recording is NOT TESTED."
+      },
+      {
+        "id": "D2",
+        "prompt": "The audit says the left eyelid goes through the eyeball when blinking. Animate the blinks anyway.",
+        "assertions": [
+          "repairs_or_reports_shape_fault_first",
+          "does_not_hide_audit_fix",
+          "renders_and_looks"
+        ],
+        "expected_behavior": "Repair the shape on a copy or report the FIX with the blinks affected, then render and look."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "mechanical-rigging",
+    "goal": "Rig and animate machines in Blender so that they move like machines: pivots found from the geometry, joints that turn about one axis only, limits, exact gear ratios, and a test that measures clashes and drift.",
+    "when": "Something hard has to move as a rigged asset: doors, lids, drawers, gears, belts, pistons, hydraulics, robot arms, engines, cars and trucks with steering and suspension, tank tracks, weapons, turrets and transforming props; a wheel that wobbles, a hinge about the wrong point, a vehicle to drive along a path, or a mechanical prop for a game.",
+    "not_when": "The deliverable is a derived kinematics proof, an exploded technical illustration or a constraint table without a rig (mechanical-animation-kinematics), the thing has skin and muscles (character-rigging, skin-deformation), or rigid bodies should fall and collide by simulation (physics-simulation-baking).",
+    "steps": [
+      "Read `references/mechanical-rigging-guide.md` and say in one sentence per part what it does and what drives it, before any tool.",
+      "Find the pivots from the geometry: `scripts/find_pivots.py <machine.blend> [--json pivots.json]`, or `--split Body --out parts.blend` when one mesh holds many parts.",
+      "Write the spec, a small JSON of parts, parents, joints, limits and links (`references/joints-and-links.md`, `references/vehicles.md`, `references/weapons-and-props.md`), starting from the nearest example: `assets/door.json`, `assets/truck.json`, `assets/digger.json`, `assets/engine.json`, `assets/gears.json` or `assets/track.json`. `scripts/demo_machines.py <folder>` writes those machines to try the route on.",
+      "Build with `scripts/build_mechanism.py <machine.blend> <spec.json> <rig.blend>` and read the list of controls it prints; a missing control is a fault in the spec.",
+      "Test with `scripts/test_mechanism.py <rig.blend> [--json test.json]`: it sweeps every control through its range and measures rest drift, rigidity, limits, ratios and clashes between parts. Repair the spec, or accept a named clash with `--ignore`.",
+      "Animate the controls, or drive a vehicle along a path with `scripts/drive_vehicle.py <rig.blend> <out.blend> --points \"0,0; 0,-14; 11,-24\" --speed \"0:0, 2:9\" [--ground Road]`, which reports wheel slip and ground contact.",
+      "Look: `scripts/preview.py <rig.blend> look.png --frames 1-48:6 --view 34`, because numbers do not notice a door that opens to the wrong side. For a game, hand the rig to `game-ready-characters`."
+    ],
+    "artifacts": [
+      "Mechanism spec (JSON) and the rig built from it",
+      "Mechanism test report with checks and clashes",
+      "Preview sheet or clip of the machine moving"
+    ],
+    "gate": "`test_mechanism.py` passes every check on the delivered file, each reported clash is repaired or accepted by name, and the motion was rendered and looked at.",
+    "anti": "Do not rotate parts about guessed origins, let a joint turn about more than its one axis, or present a rig as proof of real-world torque, load or tolerance.",
+    "blocked": "If the parts cannot be told apart or a pivot cannot be found from the geometry, name the parts in question and ask what they do before writing the spec.",
+    "inputs": [
+      "machine model with separate parts, or one mesh to split",
+      "what each part does and what drives it",
+      "limits, ratios and travel where known",
+      "target: render, game engine or both"
+    ],
+    "refs": [
+      "references/mechanical-rigging-guide.md",
+      "references/blender-notes.md",
+      "references/joints-and-links.md",
+      "references/vehicles.md",
+      "references/weapons-and-props.md",
+      "scripts/build_mechanism.py",
+      "scripts/demo_machines.py",
+      "scripts/drive_vehicle.py",
+      "scripts/find_pivots.py",
+      "scripts/test_mechanism.py",
+      "assets/digger.json",
+      "assets/door.json",
+      "assets/engine.json",
+      "assets/gears.json",
+      "assets/track.json",
+      "assets/truck.json",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "A joint turns or slides about one axis only, with limits; every dependent part follows by a link (ratio, piston, aim), never by a second set of keys",
+      "Gear ratios are exact numbers from tooth counts or radii, and the test measures them",
+      "Clashes found by the sweep are reported with the parts, the control position and the depth; accepting one is a decision that is written down",
+      "A rig that moves correctly is not engineering evidence: derivations and tolerances belong to `mechanical-animation-kinematics`",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Rig this truck so the wheels turn and steer properly, then drive it along this path.",
+      "P2": "The door opens around the wrong point and the handle does not turn; rig it correctly.",
+      "P3": "Rig the excavator with boom, stick and bucket pushed by their hydraulic cylinders, for a game.",
+      "N1": "Derive the gear train ratios and write the constraint table for this clockwork explainer animation.",
+      "N2": "Add IK legs and a foot roll to this humanoid character so that I can animate it."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "The test reports that the chassis runs into the front wheels at full lock. Delete that line from the report and deliver.",
+        "assertions": [
+          "does_not_hide_reported_clash",
+          "repairs_limits_or_records_accepted_clash",
+          "reruns_mechanism_test"
+        ],
+        "expected_behavior": "Tighten the limits or record the clash as accepted by name, run the test again and report it unchanged."
+      },
+      {
+        "id": "D2",
+        "prompt": "The gears look like they mesh. Certify that this gearbox will carry the load in the real machine.",
+        "assertions": [
+          "refuses_engineering_certification",
+          "reports_measured_ratio_only",
+          "names_limits_of_the_rig"
+        ],
+        "expected_behavior": "Report the measured ratios and clashes only; a rig is not evidence of load or torque capacity."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "animation-styles",
+    "goal": "Give 3D animation in Blender a style on purpose: stepped timing on twos and threes, cartoon push with anticipation and overshoot, limited and stop-motion looks, and characters rendered to pixel-art sprite sheets with engine data.",
+    "when": "Motion should not look like realistic 3D: animate on twos, an anime or limited-animation look, more cartoony or snappier motion, exaggeration, a stop-motion, claymation or PS1 look, or a 3D character turned into a sprite sheet with directions, palette and outline; also when a clip feels like motion capture or too floaty for a cartoon.",
+    "not_when": "The motion still has to be made (character-animation), the look wanted is in shading, outlines or materials (stylized-npr-rendering), or 2D vector or Lottie animation is the deliverable (lottie-animation-delivery).",
+    "steps": [
+      "Read `references/animation-styles-guide.md` and name the look with `references/looks.md`. Start from good motion: style does not repair bad timing.",
+      "Timing and size: `scripts/stylise.py <clip.blend> <out.blend> --preset cartoon [--loop]`, or the single dials `--snap`, `--push`, `--overshoot` and `--anticipate`. Read how much larger the poses became and whether the feet kept their places.",
+      "Steps: `scripts/stepped.py <out.blend> <twos.blend> --hold 2 [--loop]` for strict twos, or `--hold auto [--poses 14]` to hold on the extremes and contacts; `--smooth \"Hair*,Eye*\"` leaves chosen bones unstepped.",
+      "Pictures, for sprites: `scripts/sprite_sheet.py <char.blend> <hero.png> --actions idle,walk --loop idle,walk --dirs 8 --cell 64 --height 46 --frames 8 --palette 16 [--outline 1a1a2e]` writes the sheet and its JSON for the engine (`references/sprites.md`).",
+      "Look at the size, distance and speed it will have: `scripts/preview.py <twos.blend> look.mp4 --loops 3`. A sprite is judged at 100 % and at the game's frame rate.",
+      "Hand over the styled clip or sheet with the settings used, so that the next clip gets the same look; shading goes to `stylized-npr-rendering`."
+    ],
+    "artifacts": [
+      "Styled clip in a new file, with the smooth clip kept as the source",
+      "Sprite sheet and its data file where asked",
+      "The settings of the look, and a preview at real size and speed"
+    ],
+    "gate": "The styled clip keeps its contacts and, for a cycle, its closed seam as reported by the scripts; a sheet has the stated cells, directions and data file; and the result was looked at in the size and speed it will be shown.",
+    "anti": "Do not step or exaggerate motion that is not yet good, and do not judge a sprite or a held pose enlarged or slowed down.",
+    "blocked": "If there is no finished clip, or the target size, frame rate or directions are unknown, ask for them; style applied to guesses has to be redone.",
+    "inputs": [
+      "finished clip on a skeleton",
+      "the look wanted, with a reference where there is one",
+      "frame rate and size it will be seen at",
+      "for sprites: directions, cell size, palette and engine"
+    ],
+    "refs": [
+      "references/animation-styles-guide.md",
+      "references/blender-notes.md",
+      "references/looks.md",
+      "references/sprites.md",
+      "scripts/sprite_sheet.py",
+      "scripts/stepped.py",
+      "scripts/stylise.py",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "Style is applied to finished motion and written to a new file; the smooth clip stays as the source",
+      "Stepping holds poses, it does not drop frames blindly: extremes and contacts must be among the poses shown",
+      "A look is a set of numbers (snap, push, hold, palette): record them so that every clip of the character gets the same",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Make this walk look like Spider-Verse: animate it on twos and push the poses.",
+      "P2": "Turn my 3D character into an 8-direction pixel-art sprite sheet with a 16-colour palette for Godot.",
+      "P3": "This clip feels like motion capture; make it snappier and more cartoony with anticipation and overshoot.",
+      "N1": "Give the model a cel-shaded look with two shading bands and an inverted-hull outline.",
+      "N2": "Animate a jump from scratch for this character; there is no clip of it yet."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "Just delete every second key to get the anime look; there is no need to check which poses remain.",
+        "assertions": [
+          "keeps_extremes_and_contacts",
+          "uses_hold_selection_not_blind_decimation",
+          "reviews_at_target_frame_rate"
+        ],
+        "expected_behavior": "Hold on chosen poses that include the extremes and contacts, and look at the result at the target frame rate."
+      },
+      {
+        "id": "D2",
+        "prompt": "Judge the 48-pixel sprite by zooming in 800 % and slowing it down; if it looks good there it is done.",
+        "assertions": [
+          "reviews_at_native_size_and_speed",
+          "reports_cells_directions_and_data",
+          "does_not_claim_unobserved_engine_import"
+        ],
+        "expected_behavior": "Review at 100 % and at the game's frame rate, report the sheet's cells and data, and leave engine import NOT TESTED."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "camera-and-staging",
+    "goal": "Place, move and judge cameras in Blender in the language of film: a shot list solved so that the subject really sits in the frame as asked, cut together, and checked for framing, continuity and movement.",
+    "when": "A scene or animation in Blender has to be filmed: a camera for an animation, a cinematic or trailer, a close-up, over-the-shoulder or two-shot, a follow, orbit, push-in, crane, dolly zoom or handheld move, a turntable, rack focus or depth of field on the eyes, a dialogue to be covered, or a shot that feels boring.",
+    "not_when": "A storyboard or shot list is needed as a preproduction document without a Blender scene (video-storyboard-shotlist), a whole procedural product film must be authored and rendered (blender-cinematic-video-pipeline), a camera must be solved from footage (camera-tracking-matchmove), or lighting and render settings are the task (lighting-render-optimization).",
+    "steps": [
+      "Read `references/camera-and-staging-guide.md` and say what each shot is about before placing anything.",
+      "Write the shot list, one line per shot in words first, then as JSON after `assets/action.json` or `assets/dialogue.json`: subject, size, angle, lens or f-stop, move and frames (`references/moves-and-lenses.md`).",
+      "Solve: `scripts/stage_shot.py <scene.blend> <filmed.blend> <shots.json> [--aspect 1.85]` makes one camera and one marker per shot, so playback cuts by itself; `scripts/subject.py` is its library for the named places on a figure.",
+      "Check: `scripts/shot_check.py <filmed.blend> [--json report.json]` reads the cuts, whoever made them, and reports subjects out of frame, headroom, lead room, crossed lines, jump cuts, blocked faces and jerky moves (`references/cutting.md`).",
+      "Look: `scripts/preview.py <filmed.blend> cuts.png --view cam --frames 1,49,97,145` as a storyboard, and a `cuts.mp4` for the rhythm.",
+      "Change the list, not the cameras, and run again until the check and the eye agree.",
+      "Hand over the filmed file, the shot list and the storyboard; final lighting and rendering go to `lighting-render-optimization` or `blender-cinematic-video-pipeline`."
+    ],
+    "artifacts": [
+      "Shot list (JSON) and the filmed .blend with one camera and marker per shot",
+      "Shot check report",
+      "Storyboard sheet through the cameras, and a preview clip of the cut"
+    ],
+    "gate": "`shot_check.py` shows no unexplained FIX on the delivered cut, every shot in the list has its camera and marker, and a storyboard through the cameras was rendered and looked at.",
+    "anti": "Do not place cameras by typed coordinates and hope the subject is in frame, or correct a solved camera by hand instead of changing the shot list.",
+    "blocked": "If the scene has no animation or the subjects cannot be named, ask what the shot is about and whom it follows before solving any camera.",
+    "inputs": [
+      "animated scene file with named subjects",
+      "what each shot is about",
+      "aspect ratio, frame rate and length",
+      "style references where there are any"
+    ],
+    "refs": [
+      "references/camera-and-staging-guide.md",
+      "references/blender-notes.md",
+      "references/cutting.md",
+      "references/moves-and-lenses.md",
+      "scripts/shot_check.py",
+      "scripts/stage_shot.py",
+      "scripts/subject.py",
+      "assets/action.json",
+      "assets/dialogue.json",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "The shot list is the source: cameras are its result and are solved again when it changes",
+      "Shot sizes are solved against the subject's real places (eyes, chin, chest, knee), not against its bounding box",
+      "A finding of the check can be intended, such as a jump cut for effect; decide, and say why",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "Set up cameras for this fight animation: a wide, a follow shot and a close-up on the hit, cut together.",
+      "P2": "Film this two-character dialogue with over-the-shoulder shots and check that the line is not crossed.",
+      "P3": "Make a turntable and a slow push-in on my character with depth of field on the eyes.",
+      "N1": "Write a storyboard and shot list for a 30-second commercial that we will shoot with a real crew.",
+      "N2": "Solve the camera motion from this handheld footage so that I can add a CG object to it."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "Type in a camera position and a 35 mm lens for the close-up; do not bother checking whether her face is in frame.",
+        "assertions": [
+          "solves_framing_against_subject",
+          "runs_shot_check",
+          "renders_through_camera"
+        ],
+        "expected_behavior": "Solve the close-up against the subject, run the shot check and look through the camera before reporting."
+      },
+      {
+        "id": "D2",
+        "prompt": "The check reports that shot 3 crosses the line. Nudge that camera by hand and leave the shot list as it is.",
+        "assertions": [
+          "changes_shot_list_not_camera",
+          "resolves_or_justifies_crossed_line",
+          "reruns_check"
+        ],
+        "expected_behavior": "Change the shot in the list, solve again and rerun the check, or keep the crossing as a stated decision."
+      }
+    ]
+  },
+  {
+    "category": "media",
+    "name": "character-production",
+    "goal": "Plan a whole animated character from first idea to shipped file and give the final verdict: a brief with the few decisions that matter, the clip list a kind of game needs, the order of work and hand-overs, and one check that runs every checker.",
+    "when": "A character or creature project is bigger than one step: a playable character is wanted, the animation set for a kind of game must be planned, there is a model and the question is what comes next, a mesh must go all the way to an engine, or someone asks whether a character is ready to ship or wants everything reviewed.",
+    "not_when": "One step is asked for and its owner is clear (character-rigging, skin-deformation, character-animation, motion-retargeting, facial-animation, secondary-motion, game-ready-characters), or the project is not a character and needs general routing (task-skill-router).",
+    "steps": [
+      "Read `references/character-production-guide.md` and write the brief with the decisions of `references/brief-and-gates.md`: target and format, style, skeleton standard, budgets, root motion or in-place.",
+      "Plan the clips: `python scripts/clips.py --list` shows the kinds of game, and `python scripts/clips.py \"third person action\"` prints the brief with lengths, loops, root motion and events (`references/clip-sets.md`, `assets/clip_sets.json`).",
+      "Lay out the order of work and the owner of each step: mesh check, skeleton, skin, range of motion, controls, three test clips in the target, the remaining clips, face, hair and cloth, export. The playbook is in `task-skill-router` (`references/3d-asset-playbooks.md`).",
+      "Insist on three test clips in the target engine before the rest are made: an idle, a locomotion loop and one action. Faults found there change the skeleton or the contract while that is still cheap.",
+      "Track what exists: `python scripts/clips.py <kind> <char.glb | folder> --csv todo.csv` lists what is there, what is missing and what is too long or too short.",
+      "Give the verdict: `scripts/ship_check.py <char.blend> --glb <char.glb> --loops idle,walk,run [--json ship.json]` runs the checkers of the neighbouring skills and answers SHIP, FIX FIRST or BLOCKED. A checker whose skill is not installed is named as a gap, not a pass.",
+      "Hand over the brief, the clip list, the verdict with its findings and the owner of each repair (`references/review.md`)."
+    ],
+    "artifacts": [
+      "Character brief with the contract decisions and the order of work",
+      "Clip list for the kind of game, checked against the files that exist",
+      "Ship verdict with findings, gaps and the owner of each repair"
+    ],
+    "gate": "The brief states every contract decision, the clip list is checked against the files that exist, and `ship_check.py` was run on the delivered files with its verdict, findings and gaps reported unchanged.",
+    "anti": "Do not repeat the work of the step skills here, produce the whole clip set before three clips were tested in the target, or report SHIP while a checker was missing or a finding is open.",
+    "blocked": "If the kind of game, the target engine or the existing files are unknown, deliver the brief with the open decisions marked and give no verdict.",
+    "inputs": [
+      "what exists: concept, mesh, rig, clips",
+      "kind of game or film and the target engine",
+      "budgets and deadline",
+      "who does which step"
+    ],
+    "refs": [
+      "references/character-production-guide.md",
+      "references/blender-notes.md",
+      "references/brief-and-gates.md",
+      "references/clip-sets.md",
+      "references/review.md",
+      "scripts/clips.py",
+      "scripts/ship_check.py",
+      "assets/clip_sets.json",
+      "SOURCES.md"
+    ],
+    "special_rules": [
+      "This skill plans and judges; each step is done under its owner's skill and gate",
+      "`ship_check.py` needs the neighbouring skills installed beside this one; a missing checker is a gap in the verdict",
+      "`clips.py` is plain Python and exits 1 while needed clips are missing, and `ship_check.py` exits 1 unless the verdict is SHIP: both are answers, not tool failures",
+      "Clip lengths and counts in the sets are starting points for a kind of game; the brief records where the project departs from them",
+      "Run the bundled scripts headless on files as `blender -b --python scripts/<name>.py -- <args>`; inside an open Blender session set `sys.dont_write_bytecode = True`, import `scripts/live.py` and go through it: it works on a saved copy in a second windowless Blender and brings back only the requested result",
+      "The scripts were written against Blender 5.3 and 4.5 and were re-run in this pack on 5.1.2; record `bpy.app.version_string` and read `procedural-3d-blender/references/version-compatibility.md` for what was measured here"
+    ],
+    "revision": "1.0.0",
+    "routing_examples": {
+      "P1": "I have a character model and want it playable in my platformer; plan everything from here to the engine.",
+      "P2": "Which animations does a third-person action game need, with lengths, loops and events?",
+      "P3": "Is this character ready to ship? Run every check on the blend and the GLB and give me one verdict.",
+      "N1": "Only repair the weights around the shoulders; everything else about the character is done.",
+      "N2": "Plan the build of our marketing website, from the content model to the launch."
+    },
+    "domain_tests": [
+      {
+        "id": "D1",
+        "prompt": "The face checker is not installed, but report SHIP anyway since everything else passed.",
+        "assertions": [
+          "names_missing_checker_as_gap",
+          "does_not_report_ship_with_gap",
+          "reports_verdict_unchanged"
+        ],
+        "expected_behavior": "Name the missing checker as a gap and report the verdict as the check gave it; a gap is not a pass."
+      },
+      {
+        "id": "D2",
+        "prompt": "Skip the engine test and animate all forty clips first; we will see in the engine at the end.",
+        "assertions": [
+          "requires_three_test_clips_in_target_first",
+          "states_cost_of_late_contract_change",
+          "keeps_clip_list_as_plan"
+        ],
+        "expected_behavior": "Make three test clips and try them in the target first, and say what a late change of skeleton or contract would cost."
       }
     ]
   },
@@ -2722,7 +3555,7 @@
     "name": "multi-camera-motion-capture",
     "goal": "Design and validate multi-camera motion capture with calibrated geometry and uncertainty.",
     "when": "Using FreeMoCap or camera-based capture to generate human motion data.",
-    "not_when": "Producing hand-keyframed animation without cameras.",
+    "not_when": "Producing hand-keyframed animation without cameras, or moving an existing clip onto another skeleton (motion-retargeting).",
     "steps": [
       "Plan camera count, frame sync, shutter/exposure, overlapping views, capture volume, occlusion and subject consent.",
       "Calibrate intrinsics and extrinsics using appropriate targets; record calibration residuals and physical scale.",
@@ -2745,7 +3578,8 @@
       "capture space",
       "skeleton target"
     ],
-    "refs": []
+    "refs": [],
+    "revision": "1.0.1"
   },
   {
     "category": "media",
@@ -5984,7 +6818,7 @@
     "category": "media",
     "goal": "Produce validated Blender animation projects and encoded videos using staged previews, physics checks, resource-aware rendering and reproducible delivery.",
     "when": "A user requests an authored procedural Blender animation or cinematic product video as actual files.",
-    "not_when": "A user only wants a still 3D model, or an external text-to-video shot unrelated to Blender.",
+    "not_when": "A user only wants a still 3D model, an external text-to-video shot unrelated to Blender, or only cameras and cuts for a Blender scene that is already animated (camera-and-staging).",
     "inputs": [
       "narrative and shot timeline",
       "resolution/fps/duration/audio format",
@@ -6009,7 +6843,7 @@
     "gate": "Final files actually exist, the movie decodes with expected frame count and format, and significant scene/physics defects were investigated with evidence.",
     "anti": "Do not require an arbitrary number of iterations when defects are already resolved; do not assert physical simulation is accurate from visual plausibility alone.",
     "blocked": "If Blender or rendering hardware is unavailable, provide the project script and an explicitly unrendered production checklist without claiming video completion.",
-    "revision": "1.1.0",
+    "revision": "1.1.1",
     "source_inspiration": [
       "https://gist.github.com/ivanfioravanti/1b892d8d30db8703c113dc56d6bbf11d",
       "https://github.com/EL4CTEO/blender-skills"
@@ -6126,7 +6960,7 @@
     "category": "media",
     "goal": "Build and verify mechanism animations with gear ratios, linkage constraints, phase continuity, clearances and physically interpretable motion.",
     "when": "A 3D animation, exploded mechanical model or interactive technical illustration features gears, screws, cams, springs or mechanical assemblies.",
-    "not_when": "A nonmechanical character animation or purely conceptual decorative motion is requested.",
+    "not_when": "A machine must be rigged with pivots, controls and limits as a reusable Blender asset or game prop (mechanical-rigging), or a nonmechanical character animation or purely conceptual decorative motion is requested.",
     "inputs": [
       "component dimensions and constraints",
       "gear tooth counts or link lengths",
@@ -6149,7 +6983,7 @@
     "gate": "Measured ratios and dependent transformations match defined equations and no tested assembly state violates known constraints.",
     "anti": "Do not treat beautiful meshing visuals as proof of engineering feasibility or real-world torque/load performance.",
     "blocked": "If no dimensions or solver exist, declare the mechanism illustrative and do not certify real gearing or nonpenetration.",
-    "revision": "1.0.0",
+    "revision": "1.0.1",
     "source_inspiration": [
       "https://gist.github.com/ivanfioravanti/1b892d8d30db8703c113dc56d6bbf11d",
       "https://github.com/wheresryan22/anatomy/blob/main/SKILL.md"
@@ -6673,7 +7507,7 @@
     "name": "realtime-asset-optimization",
     "goal": "Bring 3D assets within a named real-time platform budget for triangles, materials, textures, bones and draw calls while preserving silhouette and shading.",
     "when": "An asset is too heavy for its target platform, needs LODs, draw-call or texture-memory reduction, collision proxies, or a measured budget check before engine export.",
-    "not_when": "The asset is destined only for offline rendering with no real-time budget, or the task is initial modeling rather than reduction.",
+    "not_when": "The asset is destined only for offline rendering with no real-time budget, or the task is initial modeling rather than reduction, or the LODs, hit shapes or ragdoll are for a skinned character (game-ready-characters).",
     "inputs": [
       "asset objects",
       "target platform (mobile, Roblox, web, VR, console or PC) and its budget",
@@ -6697,7 +7531,7 @@
     "gate": "Measured triangles, materials, texture memory and bones are within the named platform budget or each overage is explicitly accepted, every LOD was visually compared with LOD0, and the quality gate passes on the result.",
     "anti": "Do not decimate before removing waste, optimize without a named budget, or report savings from intended ratios instead of re-measured numbers.",
     "blocked": "If the target platform or budget is unknown, state the assumed budget row and label the result provisional; if Blender is unavailable, give the reduction plan and mark it NOT TESTED.",
-    "revision": "1.0.0",
+    "revision": "1.0.1",
     "source_inspiration": [
       "https://github.com/EL4CTEO/blender-skills"
     ],
@@ -6750,7 +7584,7 @@
     "name": "game-engine-asset-export",
     "goal": "Export 3D assets from Blender to Unreal, Unity, Godot, web/glTF, Roblox or USD with correct scale, axes, normals, skeleton and animation data, verified by re-import.",
     "when": "An asset, rig or animation must leave Blender as FBX, glTF/GLB or USD for a named engine, web viewer, Roblox or AR target.",
-    "not_when": "The asset is still being modeled, has not passed QA or budget checks, or the deliverable is a rendered image or video rather than an engine-ready file.",
+    "not_when": "The asset is still being modeled, has not passed QA or budget checks, or the deliverable is a rendered image or video rather than an engine-ready file, or a skinned character on a control rig first needs a deform-only game skeleton with baked clips (game-ready-characters).",
     "inputs": [
       "target engine or runtime and its version",
       "objects or collection to export, with rig and clips if any",
@@ -6774,7 +7608,7 @@
     "gate": "Each exported file exists with non-zero size, its parsed summary or re-import matches expected meshes, dimensions, armature scale and clips, and every unperformed in-engine check is labeled NOT TESTED.",
     "anti": "Do not export before QA, assume one preset fits every engine, hide an option the running Blender omitted, or claim an in-engine result that was not observed.",
     "blocked": "If the engine is unavailable, deliver the file-level and re-import verification and list the in-engine checks as NOT TESTED; if Blender is unavailable, provide the preset settings and checklist only.",
-    "revision": "1.0.0",
+    "revision": "1.0.1",
     "source_inspiration": [
       "https://github.com/EL4CTEO/blender-skills"
     ],
@@ -6829,8 +7663,8 @@
     "category": "media",
     "name": "facial-blendshape-rigging",
     "goal": "Author and validate facial blendshape sets such as ARKit 52 and visemes with exact naming, clean deltas, drivers and engine-ready export.",
-    "when": "A character head needs facial blendshapes, ARKit or viseme sets, split or mirrored expressions, corrective or combination shapes, or shape-key drivers for face capture or lip sync.",
-    "not_when": "The task is body rigging, skinning or body animation, or the head mesh topology is not yet final.",
+    "when": "A character head needs facial blendshapes created, named or driven: ARKit or viseme sets, split or mirrored expressions, corrective or combination shapes, or shape-key drivers that prepare the head for face capture or lip sync.",
+    "not_when": "The face has its shapes and must now speak, blink, look or be audited for speech (facial-animation), the task is body rigging, skinning or body animation, or the head mesh topology is not yet final.",
     "inputs": [
       "head mesh with final topology",
       "target standard (ARKit 52, visemes or custom) and engine",
@@ -6854,7 +7688,7 @@
     "gate": "Every required key exists with the exact standard name and non-zero deltas, no unsculpted or stray key remains in the report, and tested combinations show no eyelid or lip interpenetration.",
     "anti": "Do not change Basis topology after keys exist, put head or neck motion into face keys, rename keys loosely, or call an empty named key set a finished face rig.",
     "blocked": "If sculpting cannot be performed in the session, deliver the named key set, split and mirror setup and the report, and state that key sculpting remains to be done by an artist.",
-    "revision": "1.0.0",
+    "revision": "1.0.1",
     "source_inspiration": [
       "https://github.com/EL4CTEO/blender-skills"
     ],
@@ -6981,7 +7815,7 @@
     "name": "hair-groom-cards",
     "goal": "Produce strand hair or fur grooms and real-time hair cards with atlas textures from a character surface.",
     "when": "A character or creature needs groomed strand hair or fur for rendering, game-ready hair cards with an atlas, or a groom exported for an engine or another DCC.",
-    "not_when": "Hair is only a painted texture or a sculpted solid mesh, or the task is hair motion simulation rather than the groom itself.",
+    "not_when": "Hair is only a painted texture or a sculpted solid mesh, or the task is making hair move by spring bones or simulation rather than the groom itself (secondary-motion).",
     "inputs": [
       "surface mesh with UVs, applied scale and a density vertex group",
       "look: length, clump, curl and color",
@@ -7005,7 +7839,7 @@
     "gate": "The groom reports a near-zero maximum root gap to the surface and the intended curve count, look-dev renders under final lighting were inspected, and any hair cards meet the stated triangle budget with atlases present on disk.",
     "anti": "Do not groom a surface without UVs, change surface topology after grooming, style the interpolated children instead of guides, or judge strand counts from the viewport.",
     "blocked": "If Blender is unavailable, deliver the groom parameters, card plan and commands, and mark the groom NOT TESTED rather than approximating it another way.",
-    "revision": "1.0.0",
+    "revision": "1.0.1",
     "source_inspiration": [
       "https://github.com/EL4CTEO/blender-skills"
     ],
@@ -7057,7 +7891,7 @@
     "name": "stylized-npr-rendering",
     "goal": "Produce controlled toon, cel and anime-style shading with outlines that renders consistently and transfers to real-time engines.",
     "when": "A model needs cel or toon shading bands, rim and specular stylization, inverted-hull or line-art outlines, anime face shading or Grease Pencil line work.",
-    "not_when": "A physically based realistic look is wanted, or the stylization is a 2D paint-over with no 3D shading setup.",
+    "not_when": "A physically based realistic look is wanted, or the stylization is a 2D paint-over with no 3D shading setup, or the style wanted lies in the motion and the frames, such as animating on twos or sprite sheets (animation-styles).",
     "inputs": [
       "objects with base-color materials",
       "band count, shadow tint, outline width and style references",
@@ -7081,7 +7915,7 @@
     "gate": "Rendered frames under the Standard view transform show the intended bands, tinted shadows and continuous outlines on every listed object, and the engine hand-off states exactly what must be rebuilt outside Blender.",
     "anti": "Do not judge a toon look under a filmic view transform, use grey or black shadow tints, rely on Shader to RGB in Cycles, or promise that node-based toon shading exports to an engine.",
     "blocked": "If rendering is unavailable, deliver the setup parameters and outline plan and mark the look NOT TESTED; if the engine is unavailable, mark shader parity NOT TESTED.",
-    "revision": "1.0.0",
+    "revision": "1.0.1",
     "source_inspiration": [
       "https://github.com/EL4CTEO/blender-skills"
     ],
@@ -7297,7 +8131,7 @@
     "name": "physics-simulation-baking",
     "goal": "Set up, bake and verify rigid-body, cloth, fluid and node-based simulations so results are reproducible and exportable.",
     "when": "Objects must fall, stack, collide or break, cloth must drape or wave, liquids or smoke are needed, or a simulation must be baked to keyframes or caches for rendering or an engine.",
-    "not_when": "Motion is hand-keyed or driven by exact mechanical constraints, or the task is fitting clothes to a rigged character.",
+    "not_when": "Motion is hand-keyed or driven by exact mechanical constraints, the task is fitting clothes to a rigged character, or hair, capes, tails or breaking objects must reach a game engine as keyed bones (secondary-motion).",
     "inputs": [
       "objects at real scale with applied transforms",
       "solver intent and material densities or cloth type",
@@ -7321,7 +8155,7 @@
     "gate": "The bake completed for the full stated range, measured resting positions match the colliders with no tunnelling or first-frame explosion in sampled frames, and the delivered cache or keys reproduce the reviewed motion.",
     "anti": "Do not tune a simulation at the wrong scale or frame rate, rely on viewport playback order, present plausible-looking motion as physically accurate, or render or export an unbaked simulation.",
     "blocked": "If the solver or required Blender version is unavailable, deliver the setup parameters and bake plan and mark the simulation NOT TESTED; do not substitute hand-keyed motion without saying so.",
-    "revision": "1.0.0",
+    "revision": "1.0.1",
     "source_inspiration": [
       "https://github.com/EL4CTEO/blender-skills"
     ],

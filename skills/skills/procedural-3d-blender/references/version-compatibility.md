@@ -1,7 +1,8 @@
 # Blender version compatibility for the bundled guides and scripts
 
-The Blender guides and scripts in this pack come from EL4CTEO/blender-skills, which targets
-**Blender 5.2 LTS+** and verified its scripts on **5.3**. This pack re-ran them on **Blender 5.1.2**
+Most Blender guides and scripts in this pack come from EL4CTEO/blender-skills, which targets
+**Blender 5.2 LTS+** and verified its scripts on **5.3**. The animation and rigging skills are the
+pack's own and have their own section below. This pack re-ran them on **Blender 5.1.2**
 (build `ec6e62d40fa9`, Python 3.13.9, Linux x64, `--factory-startup`, background mode except the
 tracking test) and patched what failed there. Nothing here was run on 5.2 or 5.3 by this pack.
 
@@ -18,10 +19,50 @@ A row that is only "Upstream" is **NOT TESTED** by this pack. Report it that way
 
 ## Bundled test suite on 5.1.2
 
-`tests/blender/run_all.py`: 80 tests (79 from upstream, 1 for this pack's own demo script),
-**79 passed, 0 failed, 1 skipped**. The skip is `test_simulation::test_gn_cloth_52_asset` (the
-node-based Cloth Dynamics asset file is not shipped before 5.2). Unmodified upstream scripts scored
-68 passed / 11 failed of 79 on the same build; the differences are the compatibility changes below.
+`tests/blender/run_all.py`: 103 tests, **102 passed, 0 failed, 1 skipped**. The skip is
+`test_simulation::test_gn_cloth_52_asset` (the node-based Cloth Dynamics asset file is not shipped
+before 5.2). 76 of the tests cover the EL4CTEO scripts (75 from upstream, 1 for this pack's own demo
+script) and 27 cover the animation and rigging pack (next section). Unmodified upstream scripts
+scored 68 passed / 11 failed of 79 on the same build; the differences are the compatibility changes
+below. Four upstream animation tests left with the scripts they covered when the pack's former
+combined rigging and animation skill was retired on 2026-12-26.
+
+## Animation and rigging pack on 5.1.2 (Measured)
+
+The eleven animation and rigging skills (`character-rigging`, `skin-deformation`,
+`character-animation`, `motion-retargeting`, `facial-animation`, `secondary-motion`,
+`mechanical-rigging`, `animation-styles`, `camera-and-staging`, `game-ready-characters`,
+`character-production`) are pack material, not EL4CTEO's. Their author ran the scripts on Blender
+5.3 and 4.5. This pack ran every command-line script on 5.1.2, each in its own background Blender
+as the guides call it, on generated characters, faces and machines
+(`tests/blender/test_pack_rigging.py`, `test_pack_animation.py`, `test_pack_delivery.py` and the
+Rigify tests in `test_rigging.py`): **27 passed, 0 failed**. Nothing was run on 4.5, 5.2 or 5.3 by
+this pack, and no engine import was exercised.
+
+| Found on 5.1.2 | As received | In this pack |
+|---|---|---|
+| `bonemap.py` run by itself | `ModuleNotFoundError: No module named 'bl'` | Puts its own folder on the import path first |
+| `preview.py` to `.mp4` with an ffmpeg that has `libopenh264` but no `libx264` | Stops with `CalledProcessError` from ffmpeg; no film | Asks ffmpeg which H.264 encoder it has and uses it; with neither, the numbered frames are kept |
+| `gait.py` on a rig without fingers | `KeyError` on the fist control | Keys fist controls only where the rig has them |
+| `build_control_rig.py` on a skeleton with a twist bone inside the chain (forearm, forearm twist, hand: DAZ-style, and Rigify's deform chains) | Dependency cycle; 40 of 45 rig checks, FK/IK snaps 7 to 10° off | The twist bone reads the roll from a hidden copy of the next joint; 45 of 45 |
+| `bind_mesh.py` on a figure 1.3 mm or 1.3 km tall | At millimetres every vertex got exactly one bone, so no joint blends; at kilometres heat left 8.6 % of the vertices empty and the proxy route was taken | Automatic weights are computed at the size of a person and the armature is put back; both sizes get the same blended weights |
+
+Limits measured and left as they are:
+
+- On a **generated Rigify control rig** the recogniser (`bonemap.py`) finds no head, because the
+  deform bones sit in eleven separate hierarchies; `anim_probe.py` then stops with `KeyError: 'head'`.
+  Extract the game skeleton first (`make_game_rig.py --armature RIG_...`, 36 joints under one root on
+  `basic_human`) and measure there, or pass a corrected `--map`.
+- Exit codes are verdicts, not failures: `clips.py` exits 1 while needed clips are missing and
+  `ship_check.py` exits 1 unless the verdict is SHIP. `topology_audit.py` and `check_glb.py` exit 0
+  with FIX findings in their report, so read the report.
+- `live.py` was run from a background session only: the open file, its objects and its saved state
+  were unchanged afterwards. A session with a window was **NOT TESTED**. The session compiles
+  `live.py` when it imports it: set `sys.dont_write_bytecode = True` first, or a `__pycache__`
+  stays beside it until the next install replaces the directory. Scripts started with
+  `blender -b --python` set the flag themselves.
+- Generated fixtures are voxel bodies with capsule limbs. Figures such as "71 % of the volume kept
+  at a right angle" hold for them; characters with real topology were not measured here.
 
 ## What differs before 5.2 (Measured 5.1.2)
 

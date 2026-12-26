@@ -157,7 +157,7 @@ def run(preset="gltf", objects=None, collection=None, out="", batch=False, no_an
         if foreign:
             kw["export_anim_single_armature"] = False
             warn.append(f"skipped actions that animate non-exported objects: {foreign[:10]}; only the "
-                        "exported objects' active action + NLA strips are exported (bake_action adds strips)")
+                        "exported objects' active action + NLA strips are exported (push each clip down as a strip)")
     out = bpy.path.abspath(out) if out else os.path.join(
         os.path.dirname(bpy.data.filepath) or os.getcwd(), "export", f"{obs[0].name}{EXT[fmt]}")
     if fmt == "usd" and not out.endswith((".usd", ".usda", ".usdc", ".usdz")):

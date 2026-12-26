@@ -1,6 +1,6 @@
 # Skill catalog
 
-**153 task skills**; regenerated from `catalog.json`.
+**163 task skills**; regenerated from `catalog.json`.
 
 ## delivery (5)
 
@@ -74,20 +74,27 @@
 - [`paid-media-measurement`](skills/paid-media-measurement/SKILL.md) — Evaluate paid acquisition efficiency with transparent attribution and uncertainty.
 - [`positioning-message-architecture`](skills/positioning-message-architecture/SKILL.md) — Translate competitive differentiation into provable audience-specific value propositions.
 
-## media (40)
+## media (50)
 
 - [`3d-asset-quality-gate`](skills/3d-asset-quality-gate/SKILL.md) — Gate a 3D mesh or asset on measured geometry, UV, weight and material checks plus a visual review before it is baked, rigged, exported or delivered.
 - [`3d-modeling-topology`](skills/3d-modeling-topology/SKILL.md) — Produce 3D meshes with correct scale, topology and downstream deformation/render use.
+- [`animation-styles`](skills/animation-styles/SKILL.md) — Give 3D animation in Blender a style on purpose: stepped timing on twos and threes, cartoon push with anticipation and overshoot, limited and stop-motion looks, and characters rendered to pixel-art sprite sheets with engine data.
 - [`asset-rights-content-authenticity`](skills/asset-rights-content-authenticity/SKILL.md) — Document creative media origin and rights while preventing misleading provenance claims.
 - [`atmosphere-weather-lighting`](skills/atmosphere-weather-lighting/SKILL.md) — Set physically grounded time-of-day, night, fog and weather looks for 3D scenes without altering the scene's own assets.
 - [`audio-design-mix`](skills/audio-design-mix/SKILL.md) — Deliver clear, balanced sound design and mixes for speech, music and effects.
 - [`blender-cinematic-video-pipeline`](skills/blender-cinematic-video-pipeline/SKILL.md) — Produce validated Blender animation projects and encoded videos using staged previews, physics checks, resource-aware rendering and reproducible delivery.
+- [`camera-and-staging`](skills/camera-and-staging/SKILL.md) — Place, move and judge cameras in Blender in the language of film: a shot list solved so that the subject really sits in the frame as asked, cut together, and checked for framing, continuity and movement.
 - [`camera-tracking-matchmove`](skills/camera-tracking-matchmove/SKILL.md) — Solve camera motion from footage with measured reprojection error and set up a matched 3D scene ready for integration.
+- [`character-animation`](skills/character-animation/SKILL.md) — Animate characters in Blender with weight, timing and clean editable keys: pose a control rig by direction, then measure the motion and look at consecutive frames.
 - [`character-garment-fitting`](skills/character-garment-fitting/SKILL.md) — Build fitted, skinned garments that follow a character body through poses and morphs without poke-through.
+- [`character-production`](skills/character-production/SKILL.md) — Plan a whole animated character from first idea to shipped file and give the final verdict: a brief with the few decisions that matter, the clip list a kind of game needs, the order of work and hand-overs, and one check that runs every checker.
+- [`character-rigging`](skills/character-rigging/SKILL.md) — Build, audit and repair character and creature rigs in Blender: joints placed where the body folds, FK/IK controls over an unchanged deform skeleton, and a behaviour test that proves the rig works.
 - [`comfyui-graph-engineering`](skills/comfyui-graph-engineering/SKILL.md) — Design portable, efficient ComfyUI node graphs with validated input/output contracts.
 - [`environment-terrain-scatter`](skills/environment-terrain-scatter/SKILL.md) — Build game- or render-ready environments from heightfield terrain, rule-based instance scatter and grid-consistent modular kits.
+- [`facial-animation`](skills/facial-animation/SKILL.md) — Make faces speak and live in Blender: lip sync from sound timings, blinks, eye darts and gaze, brows and accents on stressed words, with the shape keys behind it checked and repaired.
 - [`facial-blendshape-rigging`](skills/facial-blendshape-rigging/SKILL.md) — Author and validate facial blendshape sets such as ARKit 52 and visemes with exact naming, clean deltas, drivers and engine-ready export.
 - [`game-engine-asset-export`](skills/game-engine-asset-export/SKILL.md) — Export 3D assets from Blender to Unreal, Unity, Godot, web/glTF, Roblox or USD with correct scale, axes, normals, skeleton and animation data, verified by re-import.
+- [`game-ready-characters`](skills/game-ready-characters/SKILL.md) — Turn a rigged, animated Blender character into a clean game asset: one root, a deform-only skeleton, baked clips, limited weights and right units, with proof that the exported file still moves like the original.
 - [`generative-model-evaluation`](skills/generative-model-evaluation/SKILL.md) — Benchmark creative AI models for quality, latency, cost, controls and policy fit using blind tests.
 - [`greenscreen-keying`](skills/greenscreen-keying/SKILL.md) — Create clean transparent mattes with realistic edges, hair detail and spill suppression.
 - [`hair-groom-cards`](skills/hair-groom-cards/SKILL.md) — Produce strand hair or fur grooms and real-time hair cards with atlas textures from a character surface.
@@ -98,7 +105,9 @@
 - [`lighting-render-optimization`](skills/lighting-render-optimization/SKILL.md) — Design readable 3D lighting and optimize renders without unacceptable quality loss.
 - [`lottie-animation-delivery`](skills/lottie-animation-delivery/SKILL.md) — Produce and verify portable vector animation exports with explicit renderer, asset, compatibility and accessibility constraints.
 - [`mechanical-animation-kinematics`](skills/mechanical-animation-kinematics/SKILL.md) — Build and verify mechanism animations with gear ratios, linkage constraints, phase continuity, clearances and physically interpretable motion.
+- [`mechanical-rigging`](skills/mechanical-rigging/SKILL.md) — Rig and animate machines in Blender so that they move like machines: pivots found from the geometry, joints that turn about one axis only, limits, exact gear ratios, and a test that measures clashes and drift.
 - [`model-file-metadata-forensics`](skills/model-file-metadata-forensics/SKILL.md) — Inspect local model file declarations, tensors and header provenance without inferring generation quality or model safety from metadata alone
+- [`motion-retargeting`](skills/motion-retargeting/SKILL.md) — Move animation from one skeleton to another and make it hold up: different names, bone rolls, rest poses, proportions and joint counts, with planted feet, closed loops and measured root motion.
 - [`multi-camera-motion-capture`](skills/multi-camera-motion-capture/SKILL.md) — Design and validate multi-camera motion capture with calibrated geometry and uncertainty.
 - [`multilingual-dubbing-localization`](skills/multilingual-dubbing-localization/SKILL.md) — Adapt speech and timing to another language without mistranslating meaning or mismatching lip timing.
 - [`pbr-material-lookdev`](skills/pbr-material-lookdev/SKILL.md) — Create calibrated physically based materials and texture sets for consistent rendering.
@@ -106,7 +115,8 @@
 - [`procedural-3d-blender`](skills/procedural-3d-blender/SKILL.md) — Build parameterized 3D content with reproducible, version-checked Blender scripts, Geometry Nodes and non-destructive controls.
 - [`realtime-asset-optimization`](skills/realtime-asset-optimization/SKILL.md) — Bring 3D assets within a named real-time platform budget for triangles, materials, textures, bones and draw calls while preserving silhouette and shading.
 - [`retopology-uv-unwrap`](skills/retopology-uv-unwrap/SKILL.md) — Turn dense, sculpted, scanned or generated meshes into budgeted game or animation meshes with deformation-ready edge flow, clean UVs and consistent texel density.
-- [`rigging-animation-retarget`](skills/rigging-animation-retarget/SKILL.md) — Create or validate character rigs and retarget motion while protecting anatomical constraints.
+- [`secondary-motion`](skills/secondary-motion/SKILL.md) — Make everything that hangs, swings, flaps, jiggles or breaks move by itself in Blender and bake it to plain bones that an engine can play, without passing through the body and with loops that close.
+- [`skin-deformation`](skills/skin-deformation/SKILL.md) — Bind meshes to skeletons and make them deform well in Blender: first weights that work on messy meshes, audited and repaired weights, a range-of-motion test with measured volume loss, twist joints and corrective shapes that survive export.
 - [`speech-transcription-diarization`](skills/speech-transcription-diarization/SKILL.md) — Produce high-fidelity timestamped transcripts with speaker boundaries and privacy safeguards.
 - [`stylized-npr-rendering`](skills/stylized-npr-rendering/SKILL.md) — Produce controlled toon, cel and anime-style shading with outlines that renders consistently and transfers to real-time engines.
 - [`text-to-speech-voice-direction`](skills/text-to-speech-voice-direction/SKILL.md) — Produce natural synthetic voice using pronunciation, pacing and reproducible voice settings.

@@ -1,0 +1,5 @@
+[{"name":"1_two","frames":[1,48],"subject":"Ann","with":"Bea","size":"two"},
+ {"name":"2_ots_Ann","frames":[49,96],"subject":"Ann","over":"Bea","size":"mcu","angle":30,"fstop":2.8},
+ {"name":"3_ots_Bea","frames":[97,144],"subject":"Bea","over":"Ann","size":"mcu","angle":-30,"fstop":2.8},
+ {"name":"4_cu_Ann","frames":[145,192],"subject":"Ann","size":"cu","angle":30,"move":"push 0.15, handheld 0.3","fstop":1.8},
+ {"name":"5_cu_Bea","frames":[193,240],"subject":"Bea","size":"cu","angle":-30,"fstop":1.8}]

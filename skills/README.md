@@ -1,4 +1,4 @@
-# Skill Foundry 3.0 — 153 Agent Skills (131 supplied + 22 pi-harness local)
+# Skill Foundry 3.0 — 163 Agent Skills (130 supplied + 33 pi-harness local)
 
 **Updated:** 2026-11-18. A complete replacement for the October 27 Skill Foundry 2.0 library: all 121 prior supplied skills are preserved, 10 original motion, isometric, shader, Blender and kinematics skills are added, and 23 established workflows are strengthened. The library remains inspired by the original 18 repositories **plus** [`morluto/rea`](https://github.com/morluto/rea) (evidence discipline, target-first routing, scoped tool readiness and specialist reverse-engineering patterns); 3.0 adds three public motion sources whose coverage and limits are recorded in [research/motion-sources-2026-11-18.json](research/motion-sources-2026-11-18.json).
 
@@ -8,20 +8,37 @@ This project offers **portable task instructions** and local helper scripts. Ins
 
 > **pi-harness local additions:** eight restored legacy skills are not part of the supplied pack: `handoff` (meta); `git-checkpoint`, `change-verify`, `long-run`, `durable-bug-hunt`, `build` and `typesafe-ai` (engineering); and `experiment-gate-lifecycle` (research). Each is a catalog entry adapted to this standard plus a hand-maintained `skills/<name>/references/` contract that preserves the legacy workflow. `typesafe-ai` is third-party MIT material, Copyright (c) 2026 TypeSafe AI; its license stays in `skills/typesafe-ai/LICENSE`, one of two exceptions to the statement above that no third-party skill files are redistributed. Provenance and rationale: `docs/skill-bundle-migration.md` in the harness repository.
 
-> **Blender integration (2026-11-23):** fourteen further local skills cover the 3D asset pipeline, and seven supplied 3D skills were revised. Their entrypoints are original, but they bundle reference guides, Blender scripts, an add-on template and in-Blender tests adapted from [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills) (MIT, Copyright (c) 2026 EL4CTEO) — the second exception to the no-redistribution statement. Every affected skill directory carries `THIRD_PARTY_NOTICES.md`, and each file's origin, digest and changes are in [research/blender-skills-provenance.json](research/blender-skills-provenance.json). This repository copy holds **153 skills: 131 supplied (7 of them revised here) + 22 local**, and 1211 designed evaluation cases.
+> **Blender integration (2026-11-23):** fourteen further local skills cover the 3D asset pipeline, and seven supplied 3D skills were revised. Their entrypoints are original, but they bundle reference guides, Blender scripts, an add-on template and in-Blender tests adapted from [EL4CTEO/blender-skills](https://github.com/EL4CTEO/blender-skills) (MIT, Copyright (c) 2026 EL4CTEO) — the second exception to the no-redistribution statement. Every affected skill directory carries `THIRD_PARTY_NOTICES.md`, and each file's origin, digest and changes are in [research/blender-skills-provenance.json](research/blender-skills-provenance.json). After that integration this copy held 153 skills: 131 supplied (7 of them revised) + 22 local.
+
+> **Animation and rigging integration (2026-12-26):** eleven further local skills cover rigging, skinning, animation, retargeting, faces, secondary motion, machines, animation styles, cameras, game-ready characters and character production. They are the pack owner's own work under the pack's MIT license, so they carry no third-party notice; each keeps a `SOURCES.md` with the credits for what its author studied, and each file's digest and changes are in [research/animation-rigging-pack-provenance.json](research/animation-rigging-pack-provenance.json). The supplied skill `rigging-animation-retarget` was retired into four of them. This repository copy holds **163 skills: 130 supplied + 33 local**, and 1301 designed evaluation cases.
+
+## Animation and rigging integration (2026-12-26)
+
+- **11 skills added (media):** `character-rigging`, `skin-deformation`, `character-animation`, `motion-retargeting`, `facial-animation`, `secondary-motion`, `mechanical-rigging`, `animation-styles`, `camera-and-staging`, `game-ready-characters` and `character-production`.
+- **1 supplied skill retired:** `rigging-animation-retarget`. Rigging went to `character-rigging` (with the Rigify generator and the engine-profile check it bundled), weights to `skin-deformation`, making motion to `character-animation` and moving clips to `motion-retargeting`. Its other bundled scripts were replaced by the new skills' own.
+- **11 existing skills given boundaries** towards the new ones: `facial-blendshape-rigging`, `physics-simulation-baking`, `hair-groom-cards`, `mechanical-animation-kinematics`, `blender-cinematic-video-pipeline`, `video-storyboard-shotlist`, `stylized-npr-rendering`, `game-engine-asset-export`, `realtime-asset-optimization`, `multi-camera-motion-capture` and `task-skill-router` (1.4.0, with an animated-character playbook).
+- **Bundled per skill:** its field guide (the body of the author's `SKILL.md`), 47 further reference documents, 55 scripts (46 distinct; a few serve two or three skills) plus five helper modules copied into all eleven, and 13 example files. Scripts are command-line tools: `blender -b --python scripts/<name>.py -- <args>`, or `scripts/live.py` from an open session.
+- **Measured, not assumed:** the author ran the scripts on Blender 5.3 and 4.5. This pack ran every one on Blender 5.1.2: 22 of 27 in-Blender tests passed on the scripts as received, 27 of 27 after five repairs (a twist-bone dependency cycle, binding at very small and very large sizes, three smaller ones). A sixth change keeps the scripts from writing `__pycache__` into installed skill directories. Nothing was run on 4.5, 5.2 or 5.3, and no engine import was exercised.
+- Source review, coverage decisions and limits: [research/animation-rigging-pack-review.md](research/animation-rigging-pack-review.md). Change list: [CHANGES_2026-12-26.md](CHANGES_2026-12-26.md).
+
+### Character workflows
+
+- Animated character on a given skeleton: `character-rigging` (audit, joints) → `skin-deformation` → `character-rigging` (controls, test) → `character-animation` or `motion-retargeting` → `facial-animation`, `secondary-motion`, `animation-styles` as needed → `game-ready-characters`.
+- Whole character project: `character-production` writes the brief and the clip list, and gives the ship verdict at the end.
+- Machine: `mechanical-rigging` → `game-ready-characters`. Filming an animated scene: `camera-and-staging`.
 
 ## Blender integration (2026-11-23)
 
 - **14 skills added:** `3d-asset-quality-gate`, `retopology-uv-unwrap`, `texture-map-baking`, `realtime-asset-optimization`, `game-engine-asset-export`, `facial-blendshape-rigging`, `character-garment-fitting`, `hair-groom-cards`, `stylized-npr-rendering`, `environment-terrain-scatter`, `atmosphere-weather-lighting`, `physics-simulation-baking`, `camera-tracking-matchmove` (media) and `blender-extension-development` (engineering).
-- **7 existing skills revised:** `procedural-3d-blender`, `3d-modeling-topology`, `pbr-material-lookdev`, `lighting-render-optimization` and `rigging-animation-retarget` (2.0.0), `blender-cinematic-video-pipeline` (1.1.0) and `task-skill-router` (1.3.0, with end-to-end 3D asset playbooks).
+- **7 existing skills revised:** `procedural-3d-blender`, `3d-modeling-topology`, `pbr-material-lookdev`, `lighting-render-optimization` and `rigging-animation-retarget` (2.0.0; retired on 2026-12-26), `blender-cinematic-video-pipeline` (1.1.0) and `task-skill-router` (1.3.0, with end-to-end 3D asset playbooks).
 - **Bundled per skill:** 29 field guides, 15 reference documents, 42 Blender scripts with a shared helper, and an extension template. Each script exposes `run(**kwargs)` and prints one JSON result line.
-- **Measured, not assumed:** the scripts target Blender 5.2 LTS+ upstream. This pack ran them on Blender 5.1.2, fixed what failed there and records what is 5.2+ or 5.3-only in [version-compatibility.md](skills/procedural-3d-blender/references/version-compatibility.md). Result on 5.1.2: 79 passed, 0 failed, 1 skipped (needs 5.2) of 80 in-Blender tests. Nothing was run on 5.2 or 5.3, and no engine import was exercised.
+- **Measured, not assumed:** the scripts target Blender 5.2 LTS+ upstream. This pack ran them on Blender 5.1.2, fixed what failed there and records what is 5.2+ or 5.3-only in [version-compatibility.md](skills/procedural-3d-blender/references/version-compatibility.md). Result on 5.1.2 at that date: 79 passed, 0 failed, 1 skipped (needs 5.2) of 80 in-Blender tests. Nothing was run on 5.2 or 5.3, and no engine import was exercised.
 - Source review, coverage decisions and limits: [research/blender-skills-review.md](research/blender-skills-review.md). Change list: [CHANGES_2026-11-23.md](CHANGES_2026-11-23.md).
 
 ### 3D asset workflows
 
 - Game prop: `3d-modeling-topology` → `retopology-uv-unwrap` → `texture-map-baking` → `pbr-material-lookdev` → `3d-asset-quality-gate` → `realtime-asset-optimization` → `game-engine-asset-export`.
-- Game character: modeling → retopology → baking → `rigging-animation-retarget` → `facial-blendshape-rigging`, `character-garment-fitting`, `hair-groom-cards` as needed → optimization → export.
+- Game character: modeling → retopology → baking → `character-rigging` and `skin-deformation` → `facial-blendshape-rigging`, `character-garment-fitting`, `hair-groom-cards` as needed → animation (workflows above) → `game-ready-characters`.
 - Environment or mood shot: `environment-terrain-scatter` → `atmosphere-weather-lighting` → `lighting-render-optimization`.
 - Every geometry-changing stage is gated by `3d-asset-quality-gate`; `task-skill-router` orders the stages from `references/3d-asset-playbooks.md`.
 
@@ -53,14 +70,15 @@ This project offers **portable task instructions** and local helper scripts. Ins
 
 | Work | Actual status |
 | --- | --- |
-| 153 `SKILL.md` files exist and satisfy this package's structural contracts | **PASS** |
-| 153 evaluation suites contain the intended designed cases | **PASS: generated and validated as data** |
-| Offline generator/installer/Git fixture/evidence-ledger/release-manifest/motion, SEO helper and Blender bundle tests | **PASS: 32 tests** (23 supplied + 9 local); the opt-in native Blender test is skipped unless `SKILL_FOUNDRY_BLENDER` is set |
-| 124 supplied entrypoints and 126 supplied evaluation suites are unchanged since the 3.0 parity check against the supplied pack; the 7 entrypoints and 5 suites revised on 2026-11-23 differ from it by design | **PASS** (git history) |
+| 163 `SKILL.md` files exist and satisfy this package's structural contracts | **PASS** |
+| 163 evaluation suites contain the intended designed cases | **PASS: generated and validated as data** |
+| Offline generator/installer/Git fixture/evidence-ledger/release-manifest/motion, SEO helper, Blender bundle and animation pack tests | **PASS: 37 tests** (23 supplied + 14 local); the opt-in native Blender test is skipped unless `SKILL_FOUNDRY_BLENDER` is set |
+| 121 supplied entrypoints and 124 supplied evaluation suites are unchanged since the 3.0 parity check against the supplied pack; 9 entrypoints and 6 suites revised on 2026-11-23 or 2026-12-26 differ from it by design, and one supplied skill is retired | **PASS** (git history) |
 | 23 revised skill entrypoints and 10 new skill entrypoints | **CREATED** |
 | 7 revised and 14 new 3D/Blender skill entrypoints (2026-11-23) | **CREATED** |
-| Bundled Blender scripts on Blender 5.1.2 (`tests/blender/run_all.py`, one build on one machine) | **PASS: 79 passed, 0 failed, 1 skipped** of 80 (the skipped test needs 5.2) |
-| Bundled Blender scripts on Blender 5.2 or 5.3; any engine import of exported assets | **NOT TESTED** by this pack (upstream statements only) |
+| 11 new animation and rigging skill entrypoints, 11 entrypoints with new boundaries, 1 retired (2026-12-26) | **CREATED** |
+| Bundled Blender scripts on Blender 5.1.2 (`tests/blender/run_all.py`, one build on one machine) | **PASS: 102 passed, 0 failed, 1 skipped** of 103 (the skipped test needs 5.2); 27 of them cover the animation and rigging pack |
+| Bundled Blender scripts on Blender 4.5, 5.2 or 5.3; any engine import of exported assets; `live.py` in a session with a window | **NOT TESTED** by this pack (upstream and author statements only) |
 | REA installed, MCP connected, native providers exercised | **NOT TESTED** (not available here) |
 | All evaluation cases run against real agents and scored | **NOT TESTED** |
 | All 19 full repository Git trees and the three motion sources exhaustively audited | **NOT DONE** (needs network access or local clones) |
@@ -68,7 +86,7 @@ This project offers **portable task instructions** and local helper scripts. Ins
 
 An installed skill **never** implies an MCP tool, engine, application account, runtime or permission exists. Check the live tool list and obtain approvals where required.
 
-## Inventory (153 total: 131 supplied + 22 local)
+## Inventory (163 total: 130 supplied + 33 local)
 
 | Domain | Supplied | Local | Total |
 | --- | ---: | ---: | ---: |
@@ -76,12 +94,12 @@ An installed skill **never** implies an MCP tool, engine, application account, r
 | Research | 8 | 1 | 9 |
 | Web / SEO | 16 | 0 | 16 |
 | Design | 13 | 0 | 13 |
-| Image / video / 3D / audio | 27 | 13 | 40 |
+| Image / video / 3D / audio | 26 | 24 | 50 |
 | Marketing / advertising | 12 | 0 | 12 |
 | Cybersecurity | 19 | 0 | 19 |
 | Delivery / operations | 5 | 0 | 5 |
 | Skill architecture / orchestration | 8 | 1 | 9 |
-| **Total** | **131** | **22** | **153** |
+| **Total** | **130** | **33** | **163** |
 
 See [CATALOG.md](CATALOG.md) for the exact names and descriptions; choose a skill from the **requested deliverable**, not incidental topic vocabulary.
 
@@ -89,14 +107,14 @@ See [CATALOG.md](CATALOG.md) for the exact names and descriptions; choose a skil
 
 ```text
 skills/
-├── skills/               # 153 independently usable directories with SKILL.md
+├── skills/               # 163 independently usable directories with SKILL.md
 │   ├── rea-capability-routing/
 │   ├── shipped-artifact-provenance/
 │   ├── ui-motion-direction/
 │   ├── skill-factory/
 │   ├── handoff/
 │   └── ...
-├── evals/                # 153 unexecuted routing + behavioral test specifications
+├── evals/                # 163 unexecuted routing + behavioral test specifications
 ├── catalog.json          # single structured editable source for skills
 ├── specialists.json      # generated subagent roster rendered into every skill
 ├── CATALOG.md            # all names with summaries and links
@@ -138,7 +156,7 @@ python tools/install.py --target /path/to/project/.agents/skills \
 python tools/install.py --target /path/to/project/.agents/skills --all --dry-run
 ```
 
-Existing target folders are not overwritten without `--force`. Use `--force` only if intentionally replacing your existing local skill folders. Installing all 153 may worsen activation quality if your agent indiscriminately loads instructions; prefer selecting by current project domain. Never pretend installation also grants web accounts, GPU tools, model weights, external APIs or publishing rights.
+Existing target folders are not overwritten without `--force`. Use `--force` only if intentionally replacing your existing local skill folders. Installing all 163 may worsen activation quality if your agent indiscriminately loads instructions; prefer selecting by current project domain. Never pretend installation also grants web accounts, GPU tools, model weights, external APIs or publishing rights.
 
 The Pi harness installs its managed catalog through `scripts/install-agent-skills.mjs`, which reconciles `skills/skills/managed-skills.txt` into `~/.claude/skills` and `~/.agents/skills` and preserves unmanaged entries.
 

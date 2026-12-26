@@ -26,7 +26,7 @@ Presets: `roblox`, `roblox_gltf`, `unity`, `unity_skeletal`, `unreal`, `unreal_s
 5. **Triangulation**: FBX presets triangulate (`use_triangles`) so the bake and engine tangents match. glTF always triangulates.
 6. **Materials**: image-texture → Principled chains only, with names `M_*` and textures `T_*`. Procedural nodes don't export, so bake them first.
 7. **Armature**: deform bones only, no leaf bones, rest pose = bind pose, 4 weights per vertex max, and the root at the origin.
-8. **Animation**: one action per clip, named `Rig_Clip`. Bake constraints/IK to keys (`rigging-animation-retarget`). FBX exports the active/NLA action per preset settings; glTF `ACTIONS` mode exports every action that has a slot for the armature.
+8. **Animation**: one action per clip, named `Rig_Clip`. Bake constraints/IK to keys on a deform-only skeleton (`game-ready-characters`, `make_game_rig.py`). FBX exports the active/NLA action per preset settings; glTF `ACTIONS` mode exports every action that has a slot for the armature.
 9. **Naming**: unique, ASCII, no spaces. Engines key materials/meshes by name across reimports.
 
 ## Format choice
