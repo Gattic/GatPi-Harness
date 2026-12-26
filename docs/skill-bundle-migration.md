@@ -1339,16 +1339,17 @@ not committed at that point; `skills/` matched the staged content.
 
 | Destination | Before | After | Manifest SHA-256 | Managed content digest |
 |---|---:|---:|---|---|
-| `~/.agents/skills` | 153 | 163 | `f79e52ca…8f2e` | `8fc8ae26…440a` |
-| `~/.claude/skills` | 153 | 163 | `f79e52ca…8f2e` | `8fc8ae26…440a` |
+| `~/.agents/skills` | 153 | 163 | `f79e52ca…8f2e` | `d86fdf56…89b8` |
+| `~/.claude/skills` | 153 | 163 | `f79e52ca…8f2e` | `d86fdf56…89b8` |
 
 Both values equal the source manifest
 (`f79e52ca0b8a81a6dc5c43e9cc736f5d6e702248c031b06205a194fe672f8f2e`) and the
 source managed content digest
-(`8fc8ae264fa2bff21e10b63d291a16503f54e8a0136db2ec613b484a7c72440a`, the
-`managed_digest` definition in `scripts/fleet-host-update.sh`). Before the
-install both destinations held `06acaf71…1db7`, the digest of `main` at
-`be425a4`. The one unmanaged entry, `~/.agents/skills/trello-use`, has the same
+(`d86fdf56ccde83f99239d5312a051919bc68921c3a201f0a9d0bc8f52add89b8`, the
+`managed_digest` definition in `scripts/fleet-host-update.sh`, which sorts file
+names under `LC_ALL=C`; another locale orders them differently and gives a
+different value for the same content). Before the install both destinations
+held `6a719f23…f665`, the digest of `main` at `be425a4`. The one unmanaged entry, `~/.agents/skills/trello-use`, has the same
 digest before and after. Pi's loader reads 164 skills from `~/.agents/skills`
 and 163 from `~/.claude/skills` with no diagnostics; the eleven new names are
 present and the retired one is absent in both.
@@ -1359,7 +1360,10 @@ Two installed scripts were run from their installed locations on Blender 5.1.2:
 of its five neighbouring skills and returned a verdict. Neither left a
 `__pycache__` in `~/.agents/skills` or `~/.claude/skills`.
 
-The installed copies come from the unmerged task branch. Until it is merged, a
-refresh run from a checkout that still holds the 153-skill catalog prunes the
-eleven added skills and restores `rigging-animation-retarget`. The fleet hosts
-were not updated.
+The branch was merged as `061c39d`, and `scripts/update-fleet.sh` then brought
+the twelve fleet hosts to that commit: both destinations on every host hold the
+manifest and digest above, and each host's unmanaged skill directories are
+unchanged. `scripts/check-all.mjs` passes 406 test files on each host at that
+commit. Two hosts needed a second run, one for the single-sample timing in
+`tests/skill-performance.test.js` and one for a `tests/bg-jobs.test.js` failure
+that did not recur, and RedMachine first needed ripgrep and a system Node.js.

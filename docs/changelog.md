@@ -6,6 +6,8 @@
   timed one retrieval, which on the oldest fleet machines ranged from 120 to
   297 ms against the 250 ms budget. It now takes the fastest of five, each on a
   new boundary; the budget is unchanged.
+- `docs/skill-bundle-migration.md` quotes the managed content digest as the
+  fleet tooling computes it, under `LC_ALL=C`.
 
 ## animation-rigging-skills - 2026-12-26
 
