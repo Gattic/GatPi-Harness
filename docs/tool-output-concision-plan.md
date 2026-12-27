@@ -29,7 +29,7 @@ is dominated by `bash` (48.0%) and `read` (29.6%). Two live sessions showed
 
 | # | Issue | Fix |
 |---|---|---|
-| 1 | No per-call bound on `read`/`bash` beyond pi core's 2000 lines / 50KB | `src/tool-output-bounds.js` caps `read` at 8,000 chars (`head`, with a `read offset=` continuation) and `bash` at 8,000 chars (`tail`, so errors and pi's truncation footer survive) |
+| 1 | No per-call bound on `read`/`bash` beyond pi core's 2000 lines / 50KB | `src/tool-output-bounds.js` caps `read` at 8,000 chars (`head`, with a `read offset=` continuation) and `bash` at 4,000 chars (`tail`, so errors and pi's truncation footer survive). `bash` was 8,000 until 2026-12-27; see the note under claim limits |
 | 2 | `roadmap_update` pretty-printed every mutation (26.6% of its output was indentation) | Mutations render as compact text lines; `details` keeps the full envelope |
 | 3 | `debug_ledger` show/resolve printed every attempt, unbounded | Last 8 attempts by default (`attemptLimit` opt-in), 240-char field cap, explicit omission count |
 | 4 | Injected open-thread summary grew with attempt text | Each `change` clipped to 200 chars |
@@ -80,6 +80,13 @@ is dominated by `bash` (48.0%) and `read` (29.6%). Two live sessions showed
   negative unattributed residual, so part shares are approximate.
 - Caps trade one large result for a possible follow-up call. The continuation
   marker makes that explicit; a model that needs the omitted text must ask for it.
+- That follow-up is a whole extra request, so a cap only pays where it is rare.
+  Measured on 14 days of sessions from three hosts (62,105 `bash` and 17,974
+  `read` results, 2026-12-27): 9% of capped `bash` results were followed within
+  two requests by a re-run of the same command (3-4% for uncapped results of
+  similar size), against 60% of capped `read` results followed by a
+  continuation read (22-27% uncapped). `bash` was therefore lowered to 4,000
+  chars, which removes 22.8% of its characters, and `read` was left at 8,000.
 - Duplicate-call dedupe (9,505 repeated calls, ~7.4% of corpus characters) is
   not implemented. Collapsing a repeated result to "same as before" would drop
   model-visible content with no retrieval path in the current turn, so it needs

@@ -1,5 +1,14 @@
 # Changelog
 
+## token-usage-levers - 2026-12-27
+
+- `bash` results are cut to their last 4,000 characters instead of 8,000
+  (`src/tool-output-bounds.js`). Across 14 days of sessions on three hosts,
+  results over 4,000 characters were 24% of `bash` results and the cap removes
+  22.8% of `bash` output characters. The `read` cap stays at 8,000: 60% of
+  capped reads were followed by a continuation read, and each of those is a
+  request that re-reads the whole context.
+
 ## antigravity-acp-question-log-race - 2026-12-26
 
 - `tests/antigravity-acp.test.js` no longer fails on a busy host. Its mock
