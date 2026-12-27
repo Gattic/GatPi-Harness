@@ -44,7 +44,9 @@ function ownProcessGroup(child) {
   if (!Number.isInteger(pgid) || pgid <= 0) throw new Error("owned process group requires a spawned child pid");
   // Windows stops a job with taskkill /T from the leader pid, so there is no group to verify.
   if (WINDOWS) return Object.freeze({ [OWNED_GROUP]: true, processGroupId: pgid, startTime: null });
-  const identity = processIdentity(pgid);
+  // A short command can exit before this runs. Until its parent reaps it the pid
+  // is still its own, and its group can hold what the command left running.
+  const identity = processIdentity(pgid, { unreaped: true });
   if (!identity || identity.processGroupId !== pgid) throw new Error("owned process group requires a detached group-leader child");
   return Object.freeze({ [OWNED_GROUP]: true, processGroupId: pgid, startTime: identity.startTime });
 }
