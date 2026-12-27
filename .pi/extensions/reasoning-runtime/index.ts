@@ -2476,6 +2476,10 @@ export default function cognitiveAutomation(pi: ExtensionAPI) {
       if (!runtime) return ctx.ui.notify("Reasoning runtime is not initialized", "warning");
       const swarms = swarmAdapter();
       if (!swarms?.enabled) return ctx.ui.notify("Swarm runtime is disabled: set integration config swarm.enabled (PI_SWARM_ENABLED=1).", "warning");
+      // The tool-surface router keeps swarm_orchestrate off the default surface; an operator working
+      // with swarm runs needs the model to be able to inspect and drive them in this session.
+      const activeTools = pi.getActiveTools?.() || [];
+      if (!activeTools.includes("swarm_orchestrate")) pi.setActiveTools([...activeTools, "swarm_orchestrate"]);
       const tokens = String(args || "").trim().split(/\s+/).filter(Boolean);
       const verb = (tokens[0] || "").toLowerCase();
       const operations = new Set(["status", "board", "members", "graph", "message", "pause", "resume", "cancel", "artifacts", "recover", "export", "doctor", "create", "readonly", "candidate"]);

@@ -8,6 +8,10 @@
   22.8% of `bash` output characters. The `read` cap stays at 8,000: 60% of
   capped reads were followed by a continuation read, and each of those is a
   request that re-reads the whole context.
+- `swarm_orchestrate` and `media_runtime` are no longer sent to every session.
+  The tool-surface router activates them when a prompt is about a swarm or
+  about generating media, and `activate_tools` activates them by name.
+  `/swarm` activates `swarm_orchestrate` for the session it is used in.
 
 ## antigravity-acp-question-log-race - 2026-12-26
 
