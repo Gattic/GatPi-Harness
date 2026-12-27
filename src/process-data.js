@@ -73,8 +73,11 @@ function numericPid(pid) {
   return Number.isInteger(value) && value > 0 ? value : null;
 }
 
-/** Identity of a live process, or null when it is gone. */
-function processIdentity(pid) {
+/**
+ * Identity of a live process, or null when it is gone. With `unreaped`, a process
+ * that has exited but that its parent has not reaped yet is returned too.
+ */
+function processIdentity(pid, { unreaped = false } = {}) {
   const target = numericPid(pid);
   if (!target) return null;
   if (WINDOWS) {
@@ -85,8 +88,8 @@ function processIdentity(pid) {
   try {
     const parsed = parseProcStat(fs.readFileSync(`/proc/${target}/stat`, "utf8"));
     // A zombie has exited; it holds no address space and cannot be signalled,
-    // so it is not a live identity for ownership checks.
-    if (!parsed || parsed.state === "Z") return null;
+    // so it is not a live identity. It still holds its pid and its group.
+    if (!parsed || (parsed.state === "Z" && !unreaped)) return null;
     return { pid: target, startTime: parsed.startTime, state: parsed.state, processGroupId: parsed.processGroupId };
   } catch {
     return null;

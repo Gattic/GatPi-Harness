@@ -1364,6 +1364,8 @@ The branch was merged as `061c39d`, and `scripts/update-fleet.sh` then brought
 the twelve fleet hosts to that commit: both destinations on every host hold the
 manifest and digest above, and each host's unmanaged skill directories are
 unchanged. `scripts/check-all.mjs` passes 406 test files on each host at that
-commit. Two hosts needed a second run, one for the single-sample timing in
-`tests/skill-performance.test.js` and one for a `tests/bg-jobs.test.js` failure
-that did not recur, and RedMachine first needed ripgrep and a system Node.js.
+commit. Two hosts needed a second run. One failed the single-sample timing in
+`tests/skill-performance.test.js`. The other failed `tests/bg-jobs.test.js`: a
+background job whose command exits before its supervisor owns the process group
+was recorded with exit code 1. Both are fixed since. RedMachine first needed
+ripgrep and a system Node.js.

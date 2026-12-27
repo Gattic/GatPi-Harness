@@ -1,5 +1,18 @@
 # Changelog
 
+## bg-job-exit-code-race - 2026-12-26
+
+- A background job reports its command's own exit code when the command
+  finishes before the job's supervisor has taken ownership of the process
+  group. It was recorded as exit code 1 with `supervisor failed: owned process
+  group requires a detached group-leader child`; on a busy host that happened
+  to 9 of 40 `exit 7` jobs. What such a command leaves running in its group is
+  still stopped.
+- The fix is in `ownProcessGroup`, which now accepts a child that has exited and
+  is not reaped yet. Specialist commands and Pi RPC subagents call it too and
+  reported the same early exit as a failed launch; that was not reproduced
+  separately.
+
 ## skill-performance-timing - 2026-12-26
 
 - `tests/skill-performance.test.js` no longer fails on a slow or busy host. It

@@ -13,6 +13,7 @@ const {
 const { startJob, jobStatus, stopJob } = require("../src/bg-jobs.js");
 const { tmpFixture } = require("./helpers/tmp-fixture");
 const { configureTestShell } = require("./helpers/shell-config");
+const { CAPABILITIES } = require("./helpers/capabilities");
 
 if (!configureTestShell()) {
   console.log("resource-guard tests skipped (no shell configuration available)");
@@ -20,6 +21,11 @@ if (!configureTestShell()) {
 }
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Whether a process has exited but its parent has not reaped it yet. */
+function hasExited(pid) {
+  const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+  return stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+}
 async function waitFor(predicate, timeoutMs = 8_000, intervalMs = 20) {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
@@ -84,6 +90,48 @@ setInterval(() => {}, 1000);
   assert.equal(stopJob(jobCwd, stopped.jobId).stopped, true);
   await waitFor(() => jobStatus(jobCwd, stopped.jobId).status === "killed");
   assert.deepEqual(jobStatus(jobCwd, stopped.jobId).resourceGuard.signals, ["SIGTERM", "SIGKILL"]);
+
+  // A command can exit before its process group is owned; on a busy host one
+  // `exit 7` in four did. Zombies exist only where /proc does.
+  if (CAPABILITIES.proc) {
+    const brief = spawn(process.execPath, ["-e", ""], { detached: true, stdio: "ignore" });
+    // Synchronous on purpose: the exit cannot be reaped while this loop runs.
+    const deadline = Date.now() + 10_000;
+    while (!hasExited(brief.pid)) assert.ok(Date.now() < deadline, "the fixture command exits");
+    assert.equal(ownProcessGroup(brief).processGroupId, brief.pid, "a command that has exited and is not reaped yet still leads its group");
+
+    // A job's supervisor is its own process. The preload holds its ownership
+    // back until the command has exited, so the job does not depend on scheduling.
+    const lateOwnership = path.join(tmp, "late-ownership.js");
+    const exitedFirst = path.join(tmp, "exited-first");
+    fs.writeFileSync(lateOwnership, `
+const fs = require("node:fs");
+const guard = require(${JSON.stringify(require.resolve("../src/resource-guard.js"))});
+const ownProcessGroup = guard.ownProcessGroup;
+const hasExited = ${hasExited};
+guard.ownProcessGroup = (child) => {
+  const deadline = Date.now() + 10_000;
+  while (!hasExited(child.pid) && Date.now() < deadline) {}
+  if (hasExited(child.pid)) fs.writeFileSync(${JSON.stringify(exitedFirst)}, "");
+  return ownProcessGroup(child);
+};
+`);
+    const nodeOptions = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = `${nodeOptions || ""} --require ${JSON.stringify(lateOwnership)}`.trim();
+    let early;
+    try {
+      early = startJob(jobCwd, "sleep 30 & exit 7", { resourceGuard: guard });
+    } finally {
+      if (nodeOptions === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = nodeOptions;
+    }
+    await waitFor(() => jobStatus(jobCwd, early.jobId).status === "exited");
+    const earlyStatus = jobStatus(jobCwd, early.jobId);
+    assert.ok(fs.existsSync(exitedFirst), "the command had exited before its supervisor took ownership");
+    assert.equal(earlyStatus.exitCode, 7, `the job reports the command's own exit code: ${JSON.stringify(earlyStatus.resourceGuard)}`);
+    assert.deepEqual(earlyStatus.resourceGuard.signals, ["SIGTERM"], "what the command left running in its group is stopped");
+    assert.equal(processGroupAlive(earlyStatus.resourceGuard.processGroupId), false);
+  }
 
   console.log("resource guard tests passed");
 })().catch((error) => {
