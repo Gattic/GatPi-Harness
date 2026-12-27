@@ -1,5 +1,13 @@
 # Changelog
 
+## antigravity-acp-question-log-race - 2026-12-26
+
+- `tests/antigravity-acp.test.js` no longer fails on a busy host. Its mock
+  server ended a cancelled turn before it had read the decline Pi sends right
+  after the cancel, and Pi stops the server when the turn ends, so the decline
+  was sometimes never logged. The mock now ends such a turn once its open
+  question is answered. The extension is unchanged.
+
 ## bg-job-exit-code-race - 2026-12-26
 
 - A background job reports its command's own exit code when the command
