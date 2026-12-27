@@ -23,6 +23,7 @@ const all = [
   "extension_ops", "privacy_guard", "runtime_doctor", "performance_optimizer", "roadmap_update",
   "run_deck", "run_monitor", "ci_pr_companion", "commit_plan", "evidence_binder",
   "pi_queue_status", "pi_queue_list",
+  "swarm_orchestrate", "media_runtime",
 ];
 const initial = [...all];
 // After session start only the unmanaged baseline is active.
@@ -55,6 +56,12 @@ assert.deepEqual(explicitToolNames("Please use run_topology, not bash.", all), [
 
 const baseline = route("Explain this local function");
 assert.deepEqual(baseline.selectedTools, []);
+assert(!baseline.activeTools.includes("swarm_orchestrate") && !baseline.activeTools.includes("media_runtime"), "swarm and media schemas are not sent to sessions that never use them");
+assert.deepEqual(route("What is on the swarm board for the last run?").selectedTools, ["swarm_orchestrate"]);
+assert.deepEqual(route("Generate an image of a red fox for the title screen").selectedTools, ["media_runtime"]);
+assert.deepEqual(route("Start a text-to-video job for the intro").selectedTools, ["media_runtime"]);
+assert.deepEqual(route("Build the Docker image and make the images load faster").selectedTools, [], "an image that is not generated is not a media task");
+assert.deepEqual(activateManagedTools({ cwd: process.cwd(), env: {}, allToolNames: all, initialActiveToolNames: initial, currentActiveToolNames: fresh, tools: ["media_runtime", "swarm_orchestrate"] }).activated, ["media_runtime", "swarm_orchestrate"], "both activate by name mid-session");
 assert(baseline.activeTools.includes("read") && baseline.activeTools.includes("test_runner"));
 assert(!baseline.activeTools.includes("run_topology"));
 assert(!Object.prototype.hasOwnProperty.call(baseline, "prompt"), "router does not return or persist prompt text");

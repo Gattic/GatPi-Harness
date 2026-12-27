@@ -45,6 +45,15 @@ assert(bash.text.trimEnd().endsWith("[Showing lines 1-300 of 300]"), "the tail k
 assert.match(bash.text, /chars omitted from the start/);
 assert.match(bash.text, /re-run with a narrower command/);
 
+// --- bash is capped tighter than read: a cut bash result is rarely re-run, a cut read is usually continued ---
+const midSized = lines(75);
+assert(midSized.length > 4000 && midSized.length < 8000);
+const midBash = boundToolResult({ toolName: "bash", content: [{ type: "text", text: midSized }], input: { command: "git log" } });
+assert.equal(midBash.changed, true, "a bash result between the two caps is cut to its tail");
+assert(midBash.text.endsWith(midSized.slice(-1000)), "the end of the output survives");
+const midRead = boundToolResult({ toolName: "read", content: [{ type: "text", text: midSized }], input: { path: "src/mid.js" } });
+assert.equal(midRead.changed, false, "the same text read from a file is returned whole");
+
 // --- structured cap: JSON payloads compact field-first ---
 const matches = Array.from({ length: 120 }, (_, index) => ({ file: `src/file-${index}.js`, line: index + 1, kind: "function", snippet: `function f${index}() { return ${index}; }` }));
 const astDetails = { generatedAt: new Date().toISOString(), projectPath: "/repo", matches, summary: { matches: matches.length, files: matches.length }, truncated: true };

@@ -23,16 +23,25 @@ const GROUPS = Object.freeze([
   },
   {
     id: "delegation",
-    pattern: /\b(subagents?|delegate|delegation|fan[ -]?out|parallel agents?|multi[ -]?agent|roles?|topolog(?:y|ies)|skill synthesis)\b/i,
+    pattern: /\b(subagents?|delegate|delegation|fan[ -]?out|parallel agents?|multi[ -]?agent|roles?|topolog(?:y|ies)|skill synthesis|swarms?)\b/i,
     primary: "create_subagent",
     selectors: [
+      { tool: "swarm_orchestrate", pattern: /\bswarms?\b/i },
       { tool: "run_topology", pattern: /\b(topolog(?:y|ies)|recipe catalog)\b/i },
       { tool: "auto_role_router", pattern: /\b(role router|auto[- ]?role)\b/i },
       { tool: "skill_synthesis", pattern: /\bskill synthesis\b/i },
       { tool: "role_diff", pattern: /\brole diff\b/i },
       { tool: "role_verify", pattern: /\brole verify\b/i },
     ],
-    tools: ["create_subagent", "auto_role_router", "run_topology", "skill_synthesis", "role_diff", "role_verify", "submit_role_result"],
+    tools: ["create_subagent", "auto_role_router", "run_topology", "skill_synthesis", "role_diff", "role_verify", "submit_role_result", "swarm_orchestrate"],
+  },
+  {
+    // media_runtime comes from the GatPi-Media-Runtime package; it is routed here because most sessions never generate media.
+    id: "media",
+    pattern: /\b(media (?:runtime|fleet)|generative (?:media|ai)|(?:image|video|music|audio|sfx|3d(?: model| asset)?) generation|generat(?:e|es|ed|ing)\b[^.?!]{0,60}\b(?:images?|videos?|clips?|music|songs?|sfx|sound effects?|3d (?:models?|assets?))|text[- ]to[- ](?:image|video|music|speech|3d)|image[- ]to[- ](?:video|3d))\b/i,
+    primary: "media_runtime",
+    selectors: [],
+    tools: ["media_runtime"],
   },
   {
     id: "automation",

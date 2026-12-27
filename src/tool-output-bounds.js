@@ -13,9 +13,16 @@ const MIN_MAX_CHARS = 1200;
 // (files and paged views continue by offset), `tail` keeps the end (failures and
 // pi's truncation footer live there), `structured` compacts JSON field-first
 // instead of cutting through a record.
+//
+// A cap only pays when the omitted text is rarely fetched afterwards: every
+// follow-up is one more request that re-reads the whole context. In 14 days of
+// sessions on three hosts (62,105 bash and 17,974 read results), 9% of capped
+// bash results were followed by a re-run of the same command against 60% of
+// capped reads followed by a continuation read. So bash is cut to 4,000 chars
+// (22.8% of its characters) and read stays at 8,000.
 const DEFAULT_POLICIES = Object.freeze({
   read: { mode: "head", maxChars: 8000, continuation: "read" },
-  bash: { mode: "tail", maxChars: 8000, continuation: "bash" },
+  bash: { mode: "tail", maxChars: 4000, continuation: "bash" },
   test_runner: { mode: "tail", maxChars: 8000, continuation: "bash" },
   docs_lookup: { mode: "head", maxChars: 8000, continuation: "docs" },
   ast_refactor: { mode: "structured", maxChars: 6000, continuation: "generic" },
