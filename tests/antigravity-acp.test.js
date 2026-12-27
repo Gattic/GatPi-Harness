@@ -2501,6 +2501,9 @@ const configOptions = [
 ];
 let promptId;
 let prompts = 0;
+// The turn's question is open until Pi answers or declines it.
+let asking = false;
+let cancelled = false;
 const text = (value) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: value } });
 const endTurn = (stopReason) => {
   if (promptId === undefined) return;
@@ -2512,6 +2515,7 @@ rl.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.id !== undefined && message.method === undefined) {
     log({ permissionResponse: message.result });
+    asking = false;
     const outcome = message.result && message.result.outcome;
     const answered = outcome && outcome.outcome === "selected";
     const toolCallId = question.toolCall.toolCallId;
@@ -2531,12 +2535,17 @@ rl.on("line", (line) => {
       text("Continuing without the workspace hooks.");
       endTurn("end_turn");
     }
+    if (cancelled) endTurn("cancelled");
     return;
   }
   switch (message.method) {
     case "session/cancel":
       log({ cancel: message.params });
-      endTurn("cancelled");
+      cancelled = true;
+      // Pi declines the open question right after it cancels, and stops this
+      // server when the turn ends. Ending the turn before the decline is read
+      // would let that stop come first, and the log would miss the decline.
+      if (!asking) endTurn("cancelled");
       break;
     case "initialize":
       send({
@@ -2568,6 +2577,7 @@ rl.on("line", (line) => {
     case "session/prompt":
       promptId = message.id;
       prompts++;
+      cancelled = false;
       log({ prompt: prompts });
       // With ACP_MOCK_SECOND_PROMPT=cancelled the server ends its second turn itself.
       if (prompts === 2 && process.env.ACP_MOCK_SECOND_PROMPT === "cancelled") {
@@ -2584,6 +2594,7 @@ rl.on("line", (line) => {
         method: "session/request_permission",
         params: { sessionId: "session-1", toolCall: question.toolCall, options: question.options },
       });
+      asking = true;
       break;
     default:
       if (message.id !== undefined) {
