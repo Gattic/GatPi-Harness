@@ -50,6 +50,19 @@ fs.mkdirSync(nested, { recursive: true });
     }
     assert.equal(calls.filter((args) => args[0] === "status").length, 2, "each project gets its own working-tree revision");
 
+    const plain = path.join(sandbox, "plain");
+    fs.mkdirSync(path.join(plain, "src"), { recursive: true });
+    for (let index = 0; index < 400; index++) {
+      fs.writeFileSync(path.join(plain, "src", `file-${String(index).padStart(4, "0")}.js`), `module.exports = ${index};\n`);
+    }
+    let plainTimerFired = false;
+    const plainTimer = setTimeout(() => { plainTimerFired = true; }, 10);
+    const plainSnapshot = await toolMutationSnapshot(plain, "bash", { command: "custom-script" }, { allowOutsideCwd: false, autoSync: false });
+    clearTimeout(plainTimer);
+    assert.equal(plainTimerFired, true, "filesystem mutation snapshot must not block the event loop");
+    assert.equal(plainSnapshot.get(plain).available, false);
+    assert.match(plainSnapshot.get(plain).mutationFingerprint, /^[a-f0-9]{64}$/);
+
     passed = true;
     console.log("codegraph async mutation snapshot checks passed");
   } finally {

@@ -173,12 +173,32 @@ function readChangeSet(cwd = process.cwd(), options = {}) {
   const scope = status.ok ? runGit(root, ["rev-parse", "--show-prefix"], options) : status;
   return changeSetFromStatus(root, status, scope, readHead(root, options), options);
 }
+function changeSetFromPorcelainAsync(root, options) {
+  return buildChangeSetAsync(root, parsePorcelainV2(options.porcelain, root), options.head ?? null, options.configuration);
+}
+async function changeSetFromStatusAsync(root, status, scope, head, options) {
+  if (!status.ok || !scope.ok) return { available: false, root, head, configurationHash: configurationHash(options.configuration), statusFingerprint: sha256("unavailable").slice(0, 24), dirty: false, changes: [], changedPaths: [], error: !status.ok ? status.stderr : scope.stderr };
+  let changes = parsePorcelainV2(status.stdout, root);
+  const prefix = scope.stdout.replace(/\r?\n$/, "").replace(/\/$/, "");
+  if (prefix) {
+    const localPath = file => file?.startsWith(`${prefix}/`) ? file.slice(prefix.length + 1) : null;
+    changes = changes.flatMap(change => {
+      if (change.kind === "malformed") return [change];
+      const file = localPath(change.path);
+      const originalPath = localPath(change.originalPath);
+      if (!file && (!originalPath || change.kind === "copied")) return [];
+      const kind = !file ? "deleted" : change.originalPath && !originalPath ? "added" : change.kind;
+      return [normalizeChange(root, { ...change, kind, path: file || originalPath, originalPath: file ? originalPath : null })];
+    });
+  }
+  return buildChangeSetAsync(root, changes, head, options.configuration);
+}
 async function readChangeSetAsync(cwd = process.cwd(), options = {}) {
   const root = path.resolve(cwd);
-  if (options.porcelain != null) return changeSetFromPorcelain(root, options);
+  if (options.porcelain != null) return changeSetFromPorcelainAsync(root, options);
   const status = await runGitAsync(root, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--", "."], options);
   const scope = status.ok ? await runGitAsync(root, ["rev-parse", "--show-prefix"], options) : status;
-  return changeSetFromStatus(root, status, scope, await readHeadAsync(root, options), options);
+  return changeSetFromStatusAsync(root, status, scope, await readHeadAsync(root, options), options);
 }
 function fileContentIdentity(root, file) {
   if (!file) return null;
@@ -190,8 +210,17 @@ function fileContentIdentity(root, file) {
     return `sha256:${sha256(fs.readFileSync(full))}`;
   } catch { return "missing"; }
 }
-function buildChangeSet(root, changes, head, configuration) {
-  const enriched = changes.map((change) => ({ ...change, contentHash: fileContentIdentity(root, change.path), originalContentHash: fileContentIdentity(root, change.originalPath) }));
+async function fileContentIdentityAsync(root, file) {
+  if (!file) return null;
+  try {
+    const full = path.join(root, file);
+    const stat = await fs.promises.lstat(full);
+    if (stat.isSymbolicLink()) return `symlink:${await fs.promises.readlink(full)}`;
+    if (!stat.isFile()) return stat.isDirectory() ? "directory" : "special";
+    return `sha256:${sha256(await fs.promises.readFile(full))}`;
+  } catch { return "missing"; }
+}
+function changeSetResult(root, enriched, head, configuration) {
   const identity = enriched.map((change) => ({ kind: change.kind, path: change.path, originalPath: change.originalPath, indexStatus: change.indexStatus, worktreeStatus: change.worktreeStatus, score: change.score, contentHash: change.contentHash, originalContentHash: change.originalContentHash }));
   const changedPaths = Array.from(new Set(enriched.flatMap((change) => [change.path, change.originalPath]).filter(Boolean))).sort();
   return {
@@ -200,10 +229,25 @@ function buildChangeSet(root, changes, head, configuration) {
     head: head || null,
     configurationHash: configurationHash(configuration),
     statusFingerprint: sha256(identity).slice(0, 24),
-    dirty: changes.length > 0,
+    dirty: enriched.length > 0,
     changes: enriched,
     changedPaths,
   };
+}
+function buildChangeSet(root, changes, head, configuration) {
+  const enriched = changes.map((change) => ({ ...change, contentHash: fileContentIdentity(root, change.path), originalContentHash: fileContentIdentity(root, change.originalPath) }));
+  return changeSetResult(root, enriched, head, configuration);
+}
+async function buildChangeSetAsync(root, changes, head, configuration) {
+  const enriched = [];
+  for (const change of changes) {
+    enriched.push({
+      ...change,
+      contentHash: await fileContentIdentityAsync(root, change.path),
+      originalContentHash: await fileContentIdentityAsync(root, change.originalPath),
+    });
+  }
+  return changeSetResult(root, enriched, head, configuration);
 }
 function workingTreeRevision(cwd = process.cwd(), options = {}) {
   const changeSet = readChangeSet(cwd, options);
@@ -230,6 +274,7 @@ module.exports = {
   readChangeSet,
   readChangeSetAsync,
   fileContentIdentity,
+  fileContentIdentityAsync,
   workingTreeRevision,
   revisionId,
   configurationHash,

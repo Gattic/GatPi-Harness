@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFile, execFileSync, spawnSync } = require("node:child_process");
-const { readChangeSet, readChangeSetAsync, runGitAsync, workingTreeRevision, revisionId, fileContentIdentity, sourceKindForPath, isUntrackedRuntimeState } = require("./code-context-revision.js");
+const { readChangeSet, readChangeSetAsync, runGitAsync, workingTreeRevision, revisionId, sourceKindForPath, isUntrackedRuntimeState } = require("./code-context-revision.js");
 const { assertProjectScope, projectScope, owningRoot } = require("./project-scope.js");
 const { isShellTool, isUnstructuredShellTool } = require("./shell-tools.js");
 const {
@@ -31,6 +31,9 @@ const DEFAULT_MAX_BYTES = 50 * 1024;
 const STATE_DIR = path.join(".pi", "codegraph");
 const MAX_STATE_EVENTS = 30;
 const MODIFYING_BASH_RE = /(^|[;&|]\s*)(touch|mv|cp|rm|mkdir|rmdir|ln|chmod|chown|patch\b|tee\b|perl\s+-pi|sed\s+-i|git\s+(apply|checkout|reset|clean|merge|rebase|am|cherry-pick|commit)|npm\s+(install|update|dedupe|audit\s+fix)|pnpm\s+(add|install|update)|yarn\s+(add|install|upgrade)|python\d?\s+.*(-c|scripts?\/)|node\s+.*(-e|scripts?\/))/i;
+const FILESYSTEM_SNAPSHOT_MAX_FILES = 5000;
+const FILESYSTEM_SNAPSHOT_MAX_FILE_BYTES = 4 * 1024 * 1024;
+const FILESYSTEM_SNAPSHOT_DEADLINE_MS = 1000;
 
 function clampNumber(value, min, max) {
   if (!Number.isFinite(value)) return min;
@@ -716,12 +719,34 @@ function touchedFilesFromTool(cwd, toolName, input = {}) {
   }).filter(Boolean)));
 }
 
-function filesystemMutationObservation(projectPath, explicitFiles) {
+async function filesystemFileIdentity(projectPath, file, deadline) {
+  if (Date.now() > deadline) return "unavailable:deadline";
+  try {
+    const full = path.join(projectPath, file);
+    const stat = await fs.promises.lstat(full);
+    if (stat.isSymbolicLink()) return `symlink:${await fs.promises.readlink(full)}`;
+    if (!stat.isFile()) return stat.isDirectory() ? "directory" : "special";
+    if (stat.size > FILESYSTEM_SNAPSHOT_MAX_FILE_BYTES) return `large-file:${stat.size}:${stat.mtimeMs}`;
+    return `sha256:${sha256(await fs.promises.readFile(full))}`;
+  } catch {
+    return "missing";
+  }
+}
+async function filesystemMutationObservation(projectPath, explicitFiles) {
   const files = new Map();
   const ignored = new Set([".git", ".pi", ".codegraph", ".worktrees", ".cache", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]);
-  function walk(directory) {
+  const deadline = Date.now() + FILESYSTEM_SNAPSHOT_DEADLINE_MS;
+  let stopped = false;
+  const stop = (reason) => {
+    if (stopped) return;
+    stopped = true;
+    files.set("__snapshot__", `unavailable:${reason}`);
+  };
+  async function walk(directory) {
+    if (stopped) return;
+    if (Date.now() > deadline) return stop("deadline");
     let entries;
-    try { entries = fs.readdirSync(path.join(projectPath, directory), { withFileTypes: true }); }
+    try { entries = await fs.promises.readdir(path.join(projectPath, directory), { withFileTypes: true }); }
     catch (error) {
       if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(error.code)) throw error;
       // Advisory observation must not block a tool on inaccessible or removed
@@ -730,15 +755,34 @@ function filesystemMutationObservation(projectPath, explicitFiles) {
       return;
     }
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (stopped) return;
+      if (Date.now() > deadline) return stop("deadline");
       const file = directory ? `${directory}/${entry.name}` : entry.name;
       if (ignored.has(entry.name) || sourceKindForPath(file) !== "first_party") continue;
-      if (entry.isDirectory()) walk(file);
-      else if (entry.isFile() || entry.isSymbolicLink()) files.set(file, fileContentIdentity(projectPath, file));
+      if (entry.isDirectory()) {
+        await walk(file);
+        continue;
+      }
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      if (files.size >= FILESYSTEM_SNAPSHOT_MAX_FILES) return stop("file-limit");
+      files.set(file, await filesystemFileIdentity(projectPath, file, deadline));
     }
   }
   if (explicitFiles) {
-    for (const file of [...new Set(explicitFiles)].sort()) files.set(file, fileContentIdentity(projectPath, file));
-  } else walk("");
+    for (const file of [...new Set(explicitFiles)].sort()) {
+      if (files.size >= FILESYSTEM_SNAPSHOT_MAX_FILES) {
+        stop("file-limit");
+        break;
+      }
+      if (Date.now() > deadline) {
+        stop("deadline");
+        break;
+      }
+      files.set(file, await filesystemFileIdentity(projectPath, file, deadline));
+    }
+  } else {
+    await walk("");
+  }
   return { mutationFingerprint: sha256([...files]), fileIdentities: files, changedPaths: [...files.keys()] };
 }
 async function toolMutationSnapshot(cwd, toolName, input = {}, config = configFromEnv(), options = {}) {
@@ -774,7 +818,7 @@ async function toolMutationSnapshot(cwd, toolName, input = {}, config = configFr
   const snapshot = new Map();
   for (const [project, files] of targets) {
     const revision = await readChangeSetAsync(project, options);
-    const observation = revision.available ? { mutationFingerprint: revisionId(revision) } : filesystemMutationObservation(project, files);
+    const observation = revision.available ? { mutationFingerprint: revisionId(revision) } : await filesystemMutationObservation(project, files);
     snapshot.set(project, { ...revision, ...observation });
   }
   return snapshot;
